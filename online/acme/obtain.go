@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"net"
 	"net/netip"
+	"net/url"
 	"strings"
 
 	"recursiveai.org/go/onecrypto/online/internal/enroll"
@@ -138,12 +139,12 @@ type Chain []*x509.Certificate
 
 const maxChain = 10
 
-// Download reads the chain at url, the certificate URL of a valid order, and
+// Download reads the chain at certificateURL, the certificate URL of a valid order, and
 // checks its first certificate against want. With alternates, the other chains
 // the server links to (RFC 8555 7.4.2) are read and checked the same way.
 // Nothing here says the chain is trusted.
-func (c *Client) Download(ctx context.Context, url string, want Expected, alternates bool) (Chain, []Chain, error) {
-	res, err := c.post(ctx, signed{url: url, accept: "application/pem-certificate-chain"})
+func (c *Client) Download(ctx context.Context, certificateURL string, want Expected, alternates bool) (Chain, []Chain, error) {
+	res, err := c.post(ctx, signed{url: certificateURL, accept: "application/pem-certificate-chain"})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -152,7 +153,7 @@ func (c *Client) Download(ctx context.Context, url string, want Expected, altern
 		return chain, nil, err
 	}
 	var others []Chain
-	for _, link := range alternateLinks(res.Header.Values("Link"), url) {
+	for _, link := range alternateLinks(res.Header.Values("Link"), certificateURL) {
 		res, err := c.post(ctx, signed{url: link, accept: "application/pem-certificate-chain"})
 		if err != nil {
 			return nil, nil, err
@@ -167,10 +168,11 @@ func (c *Client) Download(ctx context.Context, url string, want Expected, altern
 }
 
 // alternateLinks reads the rel="alternate" targets of Link fields (RFC 8288),
-// at most five.
+// at most five. A relative target is resolved against self (RFC 8288 3.1).
 func alternateLinks(values []string, self string) []string {
 	var out []string
 	seen := map[string]bool{self: true}
+	base, _ := url.Parse(self)
 	for _, v := range values {
 		for len(out) < 5 {
 			start := strings.IndexByte(v, '<')
@@ -183,6 +185,9 @@ func alternateLinks(values []string, self string) []string {
 			}
 			target := v[start+1 : start+end]
 			v = v[start+end+1:]
+			if ref, err := url.Parse(target); err == nil && base != nil {
+				target = base.ResolveReference(ref).String()
+			}
 			params := v
 			if next := strings.IndexByte(params, '<'); next >= 0 {
 				params = params[:next]

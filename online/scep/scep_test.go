@@ -65,6 +65,20 @@ type authority struct {
 	t     testing.TB
 	ca    *pkix.Certificate
 	fault fault
+	// list, when set, is what GetCACert answers, in place of ca alone.
+	list []*pkix.Certificate
+	// second is a further certificate with its key. It can read what is
+	// encrypted to it, and signs the replies when secondSigns.
+	second      *pkix.Certificate
+	secondKey   *rsa.PrivateKey
+	secondSigns bool
+	// from, when set, issues in place of ca.
+	from    *pkix.Certificate
+	fromKey *rsa.PrivateKey
+	// cipher, when set, encrypts the reply in place of the default.
+	cipher func(content []byte, to *pkix.Certificate, key *rsa.PublicKey) []byte
+	// readBySecond is set when a request was encrypted to second.
+	readBySecond bool
 	// sent counts the requests received, types the pkiMessages among them.
 	sent  int
 	types []string
@@ -78,6 +92,20 @@ func (a *authority) RoundTrip(r *http.Request) (*http.Response, error) {
 		body = []byte("POSTPKIOperation\nSHA-256\nAES\n")
 	case "GetCACert":
 		body = a.ca.Raw
+		if a.list != nil {
+			var certs []*x509.Certificate
+			for _, c := range a.list {
+				x, err := x509.ParseCertificate(c.Raw)
+				if err != nil {
+					a.t.Fatal(err)
+				}
+				certs = append(certs, x)
+			}
+			var err error
+			if body, err = cms.CertificatesOnly(certs, nil); err != nil {
+				a.t.Fatal(err)
+			}
+		}
 	case "PKIOperation":
 		data, _ := io.ReadAll(r.Body)
 		body = a.reply(data)
@@ -98,6 +126,10 @@ func (a *authority) reply(message []byte) []byte {
 	messageType, _ := single(s, oidMessageType, der.TagPrintableString)
 	a.types = append(a.types, messageType)
 	csrDER, _, err := cms.DecryptBytes(sd.Content, []cms.RecipientKey{{PKIXCertificate: a.ca, Key: keys()[0]}}, nil)
+	if err != nil && a.second != nil {
+		csrDER, _, err = cms.DecryptBytes(sd.Content, []cms.RecipientKey{{PKIXCertificate: a.second, Key: a.secondKey}}, nil)
+		a.readBySecond = a.readBySecond || err == nil
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,9 +148,13 @@ func (a *authority) reply(message []byte) []byte {
 			t.Fatal(err)
 		}
 	}
+	parent, parentKey := a.ca, keys()[0]
+	if a.from != nil {
+		parent, parentKey = a.from, a.fromKey
+	}
 	issued, err := pkix.CreateCertificate(&pkix.CertificateTemplate{Subject: csr.Subject, PublicKey: info,
 		SerialNumber: big.NewInt(7),
-		NotBefore:    time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}, a.ca, keys()[0], nil)
+		NotBefore:    time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}, parent, parentKey, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +181,9 @@ func (a *authority) reply(message []byte) []byte {
 	content, err := envelope(certs, to, toKey.(*rsa.PublicKey))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if a.cipher != nil {
+		content = a.cipher(certs, to, toKey.(*rsa.PublicKey))
 	}
 	if a.fault.transaction {
 		transaction = "other"
@@ -176,6 +215,9 @@ func (a *authority) reply(message []byte) []byte {
 	signer, key := a.ca, keys()[0]
 	if a.fault.signer {
 		signer, key = certificate(t, "CA", keys()[2]), keys()[2]
+	}
+	if a.secondSigns {
+		signer, key = a.second, a.secondKey
 	}
 	if a.fault.sha1 {
 		return signSHA1(t, content, signer, key, attributes)

@@ -25,14 +25,25 @@
 //
 // # What is checked
 //
+// SCEP runs over plain http and its CA certificates arrive unprotected, so a
+// PKIOperation is refused until the authority can be told from anyone else
+// (RFC 8894 2.2). Set Client.Fingerprint to the SHA-256 of the CA certificate,
+// obtained another way, or set Client.TrustFirstAnswer to believe whatever
+// answers first.
+//
+// With a Fingerprint, requests are encrypted to, and replies are accepted
+// from, only these certificates of the answer to GetCACert: the pinned one;
+// CA certificates issued under it; registration authority certificates issued
+// under it, known by the extended key usage id-kp-cmcRA or Microsoft's
+// certificate request agent; and those named in Client.RAFingerprints. Other
+// certificates of the same CA, such as those of other devices, are not
+// believed. An issued or retrieved certificate must chain to the pinned CA.
+// Certificates outside their validity period are not used, with or without a
+// Fingerprint. Revocation is not checked.
+//
 // A reply is used only when it is signed by one of the authority's
 // certificates and carries the request's transaction identifier and nonce. An
 // issued certificate must hold the requested key, subject and names.
-//
-// SCEP runs over plain http and its CA certificates arrive unprotected. Set
-// Client.Fingerprint to the SHA-256 of the authority's certificate, obtained
-// another way: without it the first answer is believed (RFC 8894 4.2 asks for
-// the comparison).
 //
 // # Errors
 //
@@ -57,9 +68,11 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -72,7 +85,8 @@ import (
 )
 
 // Client speaks to one SCEP authority. Set URL, Fingerprint and
-// AllowPKCS1v15. The methods may be called concurrently.
+// AllowPKCS1v15. The methods may be called concurrently; the fields must not
+// change while one runs.
 type Client struct {
 	// URL is the authority's address, such as
 	// "http://ca.example/scep/pkiclient.exe". It is the caller's choice, so
@@ -82,10 +96,18 @@ type Client struct {
 	// CAIdentifier is sent with GetCACert and GetCACaps when the server has
 	// several authorities.
 	CAIdentifier string
-	// Fingerprint, if set, is the SHA-256 of the certificate of the authority.
-	// Only that certificate and those it has issued, directly or through
-	// further CA certificates, are used.
+	// Fingerprint is the SHA-256 of the authority's CA certificate. It is
+	// applied at every use, also to certificates fetched before it was set. See
+	// the package documentation for what it vouches for.
 	Fingerprint []byte
+	// RAFingerprints are the SHA-256 of registration authority certificates
+	// that do not say they are one by their extended key usage. Each is
+	// believed as if it did, so take them only from the authority's operator.
+	RAFingerprints [][]byte
+	// TrustFirstAnswer permits PKIOperation without a Fingerprint: every
+	// certificate the server lists is then believed, so anyone on the path can
+	// read the challenge password and issue the certificate.
+	TrustFirstAnswer bool
 	// ForceGet sends PKIOperation with GET although the server takes POST.
 	ForceGet bool
 	// AllowPKCS1v15 permits requests whose content key is carried with RSA
@@ -187,17 +209,21 @@ var (
 	oidChallengePassword = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 7}
 )
 
-const maxCertificates = 16
+const (
+	maxCertificates = 16
+	// maxRSABits bounds the work of encrypting to a key the server chose.
+	maxRSABits = 16384
+)
 
 var failNames = map[string]string{"0": "bad-alg", "1": "bad-message-check", "2": "bad-request", "3": "bad-time",
 	"4": "bad-cert-id"}
 
 // Enroll makes a 3072-bit RSA key, asks for a certificate for subject
 // (written as in RFC 4514) with the challenge password, if not empty, and
-// returns both. A pending answer is a [*PendingError]. c.AllowPKCS1v15 must be
-// set.
+// returns both. A pending answer is a [*PendingError]. c.AllowPKCS1v15 and
+// c.Fingerprint (or c.TrustFirstAnswer) must be set.
 func Enroll(ctx context.Context, c *Client, subject, challenge string) (*pkix.Certificate, crypto.Signer, error) {
-	if err := c.keyTransport(); err != nil {
+	if err := c.ready(); err != nil {
 		return nil, nil, err
 	}
 	name, err := pkix.ParseNameString(subject)
@@ -227,7 +253,7 @@ func Enroll(ctx context.Context, c *Client, subject, challenge string) (*pkix.Ce
 	case err != nil:
 		return nil, nil, err
 	case r.Status == Pending:
-		return nil, nil, &PendingError{r.Transaction}
+		return nil, nil, &PendingError{Transaction: r.Transaction, Key: key}
 	case r.Status != Success:
 		return nil, nil, &FailureError{r.FailInfo}
 	}
@@ -238,6 +264,9 @@ func Enroll(ctx context.Context, c *Client, subject, challenge string) (*pkix.Ce
 type PendingError struct {
 	// Transaction is what [Client.Poll] takes.
 	Transaction *Transaction
+	// Key is the private key the certificate is asked for, which [Enroll]
+	// made. It is secret: keep it until the certificate arrives.
+	Key crypto.Signer
 }
 
 // Error says that the request is pending.
@@ -324,9 +353,10 @@ func parseCapabilities(body []byte) Capabilities {
 	return c
 }
 
-// CACertificates asks GetCACert and keeps the certificates for later requests.
-// With a Fingerprint they are those it vouches for; without one they are
-// whatever the server said.
+// CACertificates asks GetCACert and keeps the answer for later requests. With
+// a Fingerprint it returns the certificates that are believed; without one it
+// returns whatever the server said, none of which is to be trusted for being
+// listed. A Fingerprint set later applies to the kept answer.
 func (c *Client) CACertificates(ctx context.Context) ([]*pkix.Certificate, error) {
 	res, err := c.get(ctx, "GetCACert", c.CAIdentifier)
 	if err != nil {
@@ -336,15 +366,18 @@ func (c *Client) CACertificates(ctx context.Context) ([]*pkix.Certificate, error
 	if err != nil {
 		return nil, err
 	}
+	out := certs
 	if c.Fingerprint != nil {
-		if certs, err = pinned(certs, c.Fingerprint); err != nil {
+		set, err := c.judge(certs, time.Now())
+		if err != nil {
 			return nil, err
 		}
+		out = set.use
 	}
 	c.mu.Lock()
 	c.ca = certs
 	c.mu.Unlock()
-	return certs, nil
+	return slices.Clone(out), nil
 }
 
 // parseCACert reads the answer to GetCACert: one certificate, or a certs-only
@@ -383,46 +416,156 @@ func isCA(c *pkix.Certificate) bool {
 	return err == nil && b != nil && b.CA
 }
 
-// pinned keeps the certificate with the fingerprint and those issued under it.
-func pinned(certs []*pkix.Certificate, fingerprint []byte) ([]*pkix.Certificate, error) {
-	var out, rest []*pkix.Certificate
-	for _, c := range certs {
-		sum := sha256.Sum256(c.Raw)
-		if bytes.Equal(sum[:], fingerprint) && out == nil {
-			out = append(out, c)
-		} else {
-			rest = append(rest, c)
-		}
-	}
-	if out == nil {
-		return nil, enroll.Unverified("scep: no CA certificate has the expected fingerprint")
-	}
-	for i := 0; i < len(out); i++ {
-		issuer := out[i]
-		if i > 0 && !isCA(issuer) {
-			continue
-		}
-		remaining := rest[:0]
-		for _, c := range rest {
-			if _, err := c.VerifySignature(issuer.PublicKey, nil); err == nil && c.Issuer.Match(issuer.Subject) {
-				out = append(out, c)
-			} else {
-				remaining = append(remaining, c)
-			}
-		}
-		rest = remaining
-	}
-	return out, nil
+// trustSet is what the client believes of one answer to GetCACert.
+type trustSet struct {
+	// use are the certificates requests may be encrypted to and replies may be
+	// signed by.
+	use []*pkix.Certificate
+	// cas may have issued certificates. It is empty without a Fingerprint.
+	cas []*pkix.Certificate
+	// refused are the listed certificates that are not believed, and why.
+	refused []refusedCertificate
 }
 
-func (c *Client) authority(ctx context.Context) ([]*pkix.Certificate, error) {
+type refusedCertificate struct {
+	cert *pkix.Certificate
+	why  string
+	// pinnable says that naming it in RAFingerprints would admit it.
+	pinnable bool
+}
+
+func valid(c *pkix.Certificate, now time.Time) bool {
+	return !now.Before(c.NotBefore) && !now.After(c.NotAfter)
+}
+
+func issuedBy(c, ca *pkix.Certificate) bool {
+	if !c.Issuer.Match(ca.Subject) {
+		return false
+	}
+	_, err := c.VerifySignature(ca.PublicKey, nil)
+	return err == nil
+}
+
+func issuedByAny(c *pkix.Certificate, cas []*pkix.Certificate) bool {
+	return slices.ContainsFunc(cas, func(ca *pkix.Certificate) bool { return issuedBy(c, ca) })
+}
+
+var (
+	// id-kp-cmcRA (RFC 6402 2.10).
+	oidCMCRA = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 28}
+	// Microsoft's certificate request agent, which NDES registration
+	// authority certificates carry.
+	oidRequestAgent = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 20, 2, 1}
+)
+
+func isRA(c *pkix.Certificate) bool {
+	usages, err := c.Extensions.ExtendedKeyUsage()
+	return err == nil && slices.ContainsFunc(usages, func(u asn1.ObjectIdentifier) bool {
+		return u.Equal(oidCMCRA) || u.Equal(oidRequestAgent)
+	})
+}
+
+func listed(c *pkix.Certificate, fingerprints ...[]byte) bool {
+	sum := sha256.Sum256(c.Raw)
+	return slices.ContainsFunc(fingerprints, func(f []byte) bool { return bytes.Equal(sum[:], f) })
+}
+
+// extend adds to cas the CA certificates of certs that were issued under one
+// of them, and returns it with the certificates it did not add.
+func extend(cas, certs []*pkix.Certificate, now time.Time) (grown, rest []*pkix.Certificate) {
+	grown, rest = slices.Clone(cas), slices.Clone(certs)
+	for i := 0; i < len(grown); i++ {
+		issuer := grown[i]
+		rest = slices.DeleteFunc(rest, func(c *pkix.Certificate) bool {
+			if !isCA(c) || !valid(c, now) || !issuedBy(c, issuer) {
+				return false
+			}
+			grown = append(grown, c)
+			return true
+		})
+	}
+	return grown, rest
+}
+
+// judge applies the client's pins to the listed certificates.
+func (c *Client) judge(certs []*pkix.Certificate, now time.Time) (*trustSet, error) {
+	set := &trustSet{}
+	if c.Fingerprint == nil {
+		for _, x := range certs {
+			if valid(x, now) {
+				set.use = append(set.use, x)
+			} else {
+				set.refused = append(set.refused, refusedCertificate{cert: x, why: "it is outside its validity period"})
+			}
+		}
+		return set, nil
+	}
+	at := slices.IndexFunc(certs, func(x *pkix.Certificate) bool { return listed(x, c.Fingerprint) })
+	if at < 0 {
+		return nil, enroll.Unverified("scep: no CA certificate has the expected fingerprint")
+	}
+	if !valid(certs[at], now) {
+		return nil, enroll.Unverified("scep: the certificate with the expected fingerprint is outside its validity period")
+	}
+	var rest []*pkix.Certificate
+	set.cas, rest = extend(certs[at:at+1], slices.Concat(certs[:at], certs[at+1:]), now)
+	set.use = slices.Clone(set.cas)
+	for _, x := range rest {
+		switch {
+		case !valid(x, now):
+			set.refused = append(set.refused, refusedCertificate{cert: x, why: "it is outside its validity period"})
+		case listed(x, c.RAFingerprints...) || isRA(x) && issuedByAny(x, set.cas):
+			set.use = append(set.use, x)
+		case issuedByAny(x, set.cas):
+			set.refused = append(set.refused, refusedCertificate{cert: x,
+				why: "it has no registration authority extended key usage", pinnable: true})
+		default:
+			set.refused = append(set.refused, refusedCertificate{cert: x, why: "the pinned CA did not issue it", pinnable: true})
+		}
+	}
+	return set, nil
+}
+
+// issued reports whether x chains to the pinned CA, through the CA
+// certificates listed or carried with it.
+func (s *trustSet) issued(x *pkix.Certificate, carried []*pkix.Certificate, now time.Time) bool {
+	cas, _ := extend(s.cas, carried, now)
+	return issuedByAny(x, cas)
+}
+
+func describe(c *pkix.Certificate) string {
+	return fmt.Sprintf("%q (SHA-256 %x)", enroll.Text(c.Subject.String()), sha256.Sum256(c.Raw))
+}
+
+// turnedDown says, for an error, which certificates were not believed and how
+// to pin one.
+func (s *trustSet) turnedDown() string {
+	var out strings.Builder
+	pinnable := false
+	for _, r := range s.refused[:min(len(s.refused), 3)] {
+		fmt.Fprintf(&out, "; turned down %s: %s", describe(r.cert), r.why)
+		pinnable = pinnable || r.pinnable
+	}
+	if pinnable {
+		out.WriteString("; only if the authority's operator confirms that it is the registration authority's, " +
+			"add its SHA-256 to Client.RAFingerprints")
+	}
+	return out.String()
+}
+
+func (c *Client) authority(ctx context.Context) (*trustSet, error) {
 	c.mu.Lock()
 	ca := c.ca
 	c.mu.Unlock()
-	if ca != nil {
-		return ca, nil
+	if ca == nil {
+		if _, err := c.CACertificates(ctx); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		ca = c.ca
+		c.mu.Unlock()
 	}
-	return c.CACertificates(ctx)
+	return c.judge(ca, time.Now())
 }
 
 // recipient picks the certificate requests are encrypted to: an RA's
@@ -437,7 +580,7 @@ func recipient(certs []*pkix.Certificate) (*pkix.Certificate, *rsa.PublicKey, er
 			continue
 		}
 		rk, ok := key.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rk.N.BitLen() > maxRSABits {
 			continue
 		}
 		usage, present, err := c.KeyUsage()
@@ -464,6 +607,9 @@ func recipient(certs []*pkix.Certificate) (*pkix.Certificate, *rsa.PublicKey, er
 }
 
 func issuer(certs []*pkix.Certificate) *pkix.Certificate {
+	if len(certs) == 0 {
+		return &pkix.Certificate{Subject: pkix.Name{Raw: []byte{0x30, 0}}}
+	}
 	for _, c := range certs {
 		if isCA(c) {
 			return c
@@ -550,7 +696,7 @@ func (c *Client) Poll(ctx context.Context, t *Transaction) (*Response, error) {
 	if t == nil {
 		return nil, enroll.Unsupported("scep: no transaction")
 	}
-	if err := c.keyTransport(); err != nil {
+	if err := c.ready(); err != nil {
 		return nil, err
 	}
 	ca, err := c.authority(ctx)
@@ -559,7 +705,7 @@ func (c *Client) Poll(ctx context.Context, t *Transaction) (*Response, error) {
 	}
 	var b der.Builder
 	b.Sequence(func(b *der.Builder) {
-		b.Raw(issuer(ca).Subject.Raw)
+		b.Raw(issuer(ca.use).Subject.Raw)
 		b.Raw(nameDER(t.subject))
 	})
 	data, err := b.Bytes()
@@ -581,7 +727,7 @@ func (c *Client) retrieve(ctx context.Context, messageType string, serial *big.I
 	if serial == nil || cert == nil || key == nil {
 		return nil, enroll.Unsupported("scep: a serial number, a certificate and its key are needed")
 	}
-	if err := c.keyTransport(); err != nil {
+	if err := c.ready(); err != nil {
 		return nil, err
 	}
 	ca, err := c.authority(ctx)
@@ -590,7 +736,7 @@ func (c *Client) retrieve(ctx context.Context, messageType string, serial *big.I
 	}
 	var b der.Builder
 	b.Sequence(func(b *der.Builder) {
-		b.Raw(issuer(ca).Subject.Raw)
+		b.Raw(issuer(ca.use).Subject.Raw)
 		b.BigInt(serial)
 	})
 	data, err := b.Bytes()
@@ -612,6 +758,9 @@ func (c *Client) retrieve(ctx context.Context, messageType string, serial *big.I
 	}
 	for _, x := range r.Certificates {
 		if x.SerialNumber.Cmp(serial) == 0 {
+			if c.Fingerprint != nil && !ca.issued(x, r.Certificates, time.Now()) {
+				return nil, enroll.Unverified("scep: the certificate was not issued under the pinned CA")
+			}
 			r.Certificate = x
 			return r, nil
 		}
@@ -640,9 +789,22 @@ func (c *Client) keyTransport() error {
 	return enroll.Refused("scep: the request needs RSA PKCS #1 v1.5 key transport; set Client.AllowPKCS1v15 to permit it")
 }
 
+// ready refuses a PKIOperation that was not permitted, or whose answer nothing
+// would authenticate.
+func (c *Client) ready() error {
+	if err := c.keyTransport(); err != nil {
+		return err
+	}
+	if c.Fingerprint == nil && !c.TrustFirstAnswer {
+		return enroll.Refused("scep: nothing authenticates the authority; set Client.Fingerprint to the SHA-256 of its CA " +
+			"certificate, or Client.TrustFirstAnswer to believe the first answer")
+	}
+	return nil
+}
+
 // operation sends one pkiMessage and reads the reply.
 func (c *Client) operation(ctx context.Context, messageType string, data []byte, t *Transaction) (*Response, error) {
-	if err := c.keyTransport(); err != nil {
+	if err := c.ready(); err != nil {
 		return nil, err
 	}
 	ca, err := c.authority(ctx)
@@ -659,7 +821,19 @@ func (c *Client) operation(ctx context.Context, messageType string, data []byte,
 		}
 		caps = &got
 	}
-	to, toKey, err := recipient(ca)
+	to, toKey, err := recipient(ca.use)
+	if len(ca.refused) > 0 {
+		// A registration authority that was turned down is the likely reason
+		// when what is left cannot take a key, so say so before sending.
+		fit := err == nil
+		if fit {
+			usage, present, uerr := to.KeyUsage()
+			fit = uerr == nil && (!present || usage&keyEncipherment != 0)
+		}
+		if !fit {
+			return nil, enroll.Refused("scep: no accepted certificate of the authority can receive the request" + ca.turnedDown())
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

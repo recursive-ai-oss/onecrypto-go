@@ -307,7 +307,12 @@ func (c *Client) verify(m *Message) error {
 		if !hmac.Equal(want, m.Protection) {
 			return enroll.Unverified("cmp: the protection of the reply does not verify")
 		}
-		return nil
+		return c.fromRecipient(m)
+	}
+	// RFC 9483 3.2: one kind of protection for all messages of an operation.
+	if len(c.Protection.Secret) > 0 && !c.AllowSignedReplies {
+		return enroll.Unverified("cmp: the reply is signed although the request was protected with a shared secret " +
+			"(see Client.AllowSignedReplies)")
 	}
 	if len(c.Trusted) == 0 {
 		return enroll.Unverified("cmp: the reply is signed and no certificate is trusted")
@@ -328,28 +333,42 @@ func (c *Client) verify(m *Message) error {
 				continue
 			}
 			if c.trusts(cert, m.ExtraCertificates) {
-				return nil
+				return c.fromRecipient(m)
 			}
 		}
 	}
-	return enroll.Unverified("cmp: the reply is not signed by a trusted server certificate")
+	return enroll.Unverified("cmp: the reply is not signed by a trusted server certificate; one that is not itself " +
+		"in Client.Trusted needs the extended key usage id-kp-cmcCA or id-kp-cmcRA")
+}
+
+// fromRecipient checks that an authenticated reply names the server the client
+// wrote to.
+func (c *Client) fromRecipient(m *Message) error {
+	if c.AllowOtherSender || len(c.Recipient.RDNs) == 0 {
+		return nil
+	}
+	if m.Sender.Kind != pkix.DirectoryName || !m.Sender.Directory.Match(c.Recipient) {
+		return enroll.Unverified("cmp: the sender of the reply is not Client.Recipient (see Client.AllowOtherSender)")
+	}
+	return nil
 }
 
 // mayProtect reports whether a certificate that is not itself trusted may
-// sign replies: it has no extended key usage, or one that names a certificate
-// management role (RFC 6402 2.10).
-func mayProtect(cert *pkix.Certificate) bool {
+// sign replies: it names a certificate management role (RFC 6402 2.10, RFC
+// 9483 3.4), or withoutRole is set and its extended key usage does not exclude
+// that.
+func mayProtect(cert *pkix.Certificate, withoutRole bool) bool {
 	usages, err := cert.Extensions.ExtendedKeyUsage()
 	if err != nil {
 		return false
 	}
 	for _, u := range usages {
-		if u.Equal(oidCMCCA) || u.Equal(oidCMCRA) || u.Equal(oidAnyUsage) {
+		if u.Equal(oidCMCCA) || u.Equal(oidCMCRA) || withoutRole && u.Equal(oidAnyUsage) {
 			return true
 		}
 	}
 	_, present := cert.Extensions.Find(oidExtKeyUsage)
-	return !present
+	return withoutRole && !present
 }
 
 var (
@@ -381,9 +400,9 @@ func (c *Client) trusts(cert *pkix.Certificate, extra []*pkix.Certificate) bool 
 			return true
 		}
 	}
-	// A certificate issued for something else, such as a TLS certificate of the
-	// same authority, does not speak for the server.
-	if !mayProtect(cert) {
+	// An authority also certifies devices and TLS servers, which do not speak
+	// for the management server.
+	if !mayProtect(cert, c.AllowSignerWithoutRole) {
 		return false
 	}
 	_, err := validate.Validate(cert, &validate.Options{Anchors: validate.Anchors(c.Trusted...), Intermediates: extra})

@@ -28,6 +28,8 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/rsa"
 	"encoding/asn1"
 	"encoding/base64"
 	"errors"
@@ -105,7 +107,15 @@ type Attribute struct {
 }
 
 // PendingError is returned by [Enroll] when the server has not issued yet.
-type PendingError struct{ RetryAfter time.Duration }
+// After RetryAfter, send Request again with [Client.Enroll] (RFC 7030 4.2.3).
+type PendingError struct {
+	RetryAfter time.Duration
+	// Request is the DER PKCS #10 request that was sent.
+	Request []byte
+	// Key is the private key [Enroll] made for it. It is secret: keep it, or the
+	// certificate that arrives later cannot be used.
+	Key crypto.Signer
+}
 
 // Error says that the request is pending.
 func (e *PendingError) Error() string { return "est: the server will issue later" }
@@ -125,7 +135,7 @@ func Enroll(ctx context.Context, c *Client, names ...string) (*pkix.Certificate,
 		return nil, nil, err
 	}
 	if r.Pending {
-		return nil, nil, &PendingError{r.RetryAfter}
+		return nil, nil, &PendingError{RetryAfter: r.RetryAfter, Request: csr.Raw, Key: key}
 	}
 	return r.Certificate, key, nil
 }
@@ -325,6 +335,10 @@ func (c *Client) enroll(ctx context.Context, operation string, csr []byte) (*Res
 // 4.4). csr carries the subject and names wanted; its key only signs the
 // request and is not certified.
 //
+// The generated key must be of the algorithm of the key in csr, and not
+// smaller: an RSA modulus or elliptic curve at least as large, and for other
+// algorithms the same parameter set.
+//
 // With a nil decrypt the key is protected by TLS alone. To have it encrypted
 // as well, say so in the attributes of csr (RFC 7030 4.4.1) and give the key
 // that opens the envelope; an answer that is not encrypted is then refused.
@@ -369,6 +383,9 @@ func (c *Client) ServerKeyGen(ctx context.Context, csr []byte, decrypt *cms.Reci
 	if err != nil {
 		return nil, err
 	}
+	if err := asAsked(want.PublicKey, public); err != nil {
+		return nil, err
+	}
 	var found error
 	for _, cert := range certs {
 		certKey, err := cert.PublicKey.Key()
@@ -394,6 +411,49 @@ func (c *Client) ServerKeyGen(ctx context.Context, csr []byte, decrypt *cms.Reci
 			PrivateKey: key, Encrypted: parts.encrypted}, nil
 	}
 	return nil, found
+}
+
+var oidECPublicKey = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}
+
+// asAsked checks a generated key against the one in the request, both
+// SubjectPublicKeyInfo: the same algorithm and at least the same size.
+func asAsked(asked, got []byte) error {
+	a, err := pkix.ParsePublicKeyInfo(asked)
+	if err != nil {
+		return err
+	}
+	g, err := pkix.ParsePublicKeyInfo(got)
+	if err != nil {
+		return err
+	}
+	refused := enroll.Unverified("est: the generated key is of another type or smaller than the request asked for")
+	if !a.Algorithm.Algorithm.Equal(g.Algorithm.Algorithm) {
+		return refused
+	}
+	aKey, err := a.Key()
+	if err != nil {
+		return err
+	}
+	gKey, err := g.Key()
+	if err != nil {
+		return err
+	}
+	switch k := aKey.(type) {
+	case *rsa.PublicKey:
+		if other, ok := gKey.(*rsa.PublicKey); !ok || other.N.BitLen() < k.N.BitLen() {
+			return refused
+		}
+	case *ecdsa.PublicKey:
+		if other, ok := gKey.(*ecdsa.PublicKey); !ok || other.Curve.Params().BitSize < k.Curve.Params().BitSize {
+			return refused
+		}
+	default:
+		// Parameters, where there are any, name the size.
+		if a.Algorithm.Algorithm.Equal(oidECPublicKey) && !bytes.Equal(a.Algorithm.Parameters, g.Algorithm.Parameters) {
+			return refused
+		}
+	}
+	return nil
 }
 
 // publicOf returns the SubjectPublicKeyInfo of a PKCS #8 key.

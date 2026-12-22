@@ -31,12 +31,27 @@ type Client struct {
 	Fetcher    *online.Fetcher
 	Protection Protection
 	// Trusted are the certificates that may sign replies, or anchor the path
-	// of one that does. A client that signs needs them; with a shared secret
-	// they are optional.
+	// of one that does. A signer that is not itself listed needs the extended
+	// key usage id-kp-cmcCA or id-kp-cmcRA. A client that signs needs them;
+	// with a shared secret they are used only with AllowSignedReplies.
 	Trusted []*pkix.Certificate
 	// Recipient is the name of the server or authority. The zero value is the
-	// empty name.
+	// empty name. When set, replies must name it as their sender.
 	Recipient pkix.Name
+	// AllowSignerWithoutRole also accepts replies signed by a certificate with
+	// a path to Trusted that has no extended key usage, or anyExtendedKeyUsage.
+	// Then every such certificate the authority issues, to any device, can
+	// answer for the server: put the server's certificate in Trusted instead
+	// where possible.
+	AllowSignerWithoutRole bool
+	// AllowSignedReplies accepts a reply protected by a signature although the
+	// client protects its requests with a shared secret, for a server that
+	// answers so. Whoever holds a key that may sign for the server then needs
+	// no knowledge of the secret.
+	AllowSignedReplies bool
+	// AllowOtherSender accepts replies whose sender is not Recipient, for a
+	// registration authority that answers in its own name.
+	AllowOtherSender bool
 	// ImplicitConfirm asks the server to do without a confirmation (RFC 9810
 	// 5.1.1.1).
 	ImplicitConfirm bool
