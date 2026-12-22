@@ -72,7 +72,7 @@ type Client struct {
 type Request struct {
 	// Key is the key to be certified. It signs the request, which shows that
 	// the client holds it.
-	Key        crypto.Signer
+	Key        crypto.Signer `json:"-"`
 	Subject    pkix.Name
 	Extensions pkix.Extensions
 	// OldCertificate is the certificate a key update replaces. Nil means the

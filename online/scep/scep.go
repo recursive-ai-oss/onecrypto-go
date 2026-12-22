@@ -261,12 +261,14 @@ func Enroll(ctx context.Context, c *Client, subject, challenge string) (*pkix.Ce
 }
 
 // PendingError is returned by [Enroll] when the authority has not issued yet.
+// It holds the private key: handle the error value as the secret it carries.
+// Encoding it as JSON leaves the key out.
 type PendingError struct {
 	// Transaction is what [Client.Poll] takes.
 	Transaction *Transaction
 	// Key is the private key the certificate is asked for, which [Enroll]
 	// made. It is secret: keep it until the certificate arrives.
-	Key crypto.Signer
+	Key crypto.Signer `json:"-"`
 }
 
 // Error says that the request is pending.
@@ -430,8 +432,6 @@ type trustSet struct {
 type refusedCertificate struct {
 	cert *pkix.Certificate
 	why  string
-	// pinnable says that naming it in RAFingerprints would admit it.
-	pinnable bool
 }
 
 func valid(c *pkix.Certificate, now time.Time) bool {
@@ -517,10 +517,14 @@ func (c *Client) judge(certs []*pkix.Certificate, now time.Time) (*trustSet, err
 		case listed(x, c.RAFingerprints...) || isRA(x) && issuedByAny(x, set.cas):
 			set.use = append(set.use, x)
 		case issuedByAny(x, set.cas):
+			// Only here is pinning suggested: anyone on the path can list a
+			// certificate the pinned CA did not issue.
 			set.refused = append(set.refused, refusedCertificate{cert: x,
-				why: "it has no registration authority extended key usage", pinnable: true})
+				why: "it has no registration authority extended key usage (only if the authority's " +
+					"operator confirms that it is the registration authority's, add its SHA-256 to " +
+					"Client.RAFingerprints)"})
 		default:
-			set.refused = append(set.refused, refusedCertificate{cert: x, why: "the pinned CA did not issue it", pinnable: true})
+			set.refused = append(set.refused, refusedCertificate{cert: x, why: "the pinned CA did not issue it"})
 		}
 	}
 	return set, nil
@@ -537,18 +541,11 @@ func describe(c *pkix.Certificate) string {
 	return fmt.Sprintf("%q (SHA-256 %x)", enroll.Text(c.Subject.String()), sha256.Sum256(c.Raw))
 }
 
-// turnedDown says, for an error, which certificates were not believed and how
-// to pin one.
+// turnedDown says, for an error, which certificates were not believed and why.
 func (s *trustSet) turnedDown() string {
 	var out strings.Builder
-	pinnable := false
 	for _, r := range s.refused[:min(len(s.refused), 3)] {
 		fmt.Fprintf(&out, "; turned down %s: %s", describe(r.cert), r.why)
-		pinnable = pinnable || r.pinnable
-	}
-	if pinnable {
-		out.WriteString("; only if the authority's operator confirms that it is the registration authority's, " +
-			"add its SHA-256 to Client.RAFingerprints")
 	}
 	return out.String()
 }

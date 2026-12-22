@@ -56,6 +56,10 @@ type Timestamp struct {
 	Status Check
 	// Error says why Status is Failed.
 	Error error
+	// Warnings lists weak or deprecated algorithms that the policy flags but
+	// accepts in the hash index of an archive time-stamp, such as SHA-1. They
+	// do not change Status.
+	Warnings []policy.Decision
 	// Time is the time the token states.
 	Time time.Time
 	// Certificate is that of the authority, when the token could be read.

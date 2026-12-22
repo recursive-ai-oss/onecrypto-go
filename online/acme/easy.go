@@ -27,8 +27,9 @@ type Config struct {
 	Solver    Solver
 	// AccountKey and Key are made (ECDSA P-256) when nil. The key of an
 	// existing account finds that account again.
-	AccountKey, Key crypto.Signer
-	Fetcher         *online.Fetcher
+	AccountKey crypto.Signer `json:"-"`
+	Key        crypto.Signer `json:"-"`
+	Fetcher    *online.Fetcher
 }
 
 // Certificate is an issued certificate with its keys. Keep both keys: Key
@@ -36,8 +37,8 @@ type Config struct {
 type Certificate struct {
 	Chain Chain
 	// Key is the private key of the certificate.
-	Key        crypto.Signer
-	AccountKey crypto.Signer
+	Key        crypto.Signer `json:"-"`
+	AccountKey crypto.Signer `json:"-"`
 }
 
 // GetCertificate makes keys, registers the account, proves control of the

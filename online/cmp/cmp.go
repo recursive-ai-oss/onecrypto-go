@@ -122,7 +122,7 @@ type Protection struct {
 	// Certificate and Key sign the client's messages. Key may be held
 	// elsewhere. Chain holds the issuers to send along.
 	Certificate *pkix.Certificate
-	Key         crypto.Signer
+	Key         crypto.Signer `json:"-"`
 	Chain       []*pkix.Certificate
 }
 

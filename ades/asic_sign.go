@@ -237,7 +237,9 @@ func requestToken(ctx context.Context, opts *AugmentOptions, data []byte) ([]byt
 }
 
 // Timestamp adds a time-stamp over the named data files, or all of them, with
-// no signature. opts needs a Timestamper.
+// no signature. opts needs a Timestamper. Nobody signs what is added this way:
+// [VerifyASiC] refuses a container that has time-stamps and no signature unless
+// VerifyOptions.AllowTimestampOnlyFiles is set.
 func (a *ASiC) Timestamp(ctx context.Context, names []string, opts *AugmentOptions) error {
 	var o AugmentOptions
 	if opts != nil {

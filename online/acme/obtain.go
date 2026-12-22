@@ -281,7 +281,7 @@ type Request struct {
 	Identifiers []Identifier
 	// Key is the key of the certificate. It must not be the account key (RFC
 	// 8555 11.1).
-	Key crypto.Signer
+	Key crypto.Signer `json:"-"`
 	// Challenge is the challenge type, "" meaning http-01.
 	Challenge string
 	Solver    Solver

@@ -108,13 +108,15 @@ type Attribute struct {
 
 // PendingError is returned by [Enroll] when the server has not issued yet.
 // After RetryAfter, send Request again with [Client.Enroll] (RFC 7030 4.2.3).
+// It holds the private key: handle the error value as the secret it carries.
+// Encoding it as JSON leaves the key out.
 type PendingError struct {
 	RetryAfter time.Duration
 	// Request is the DER PKCS #10 request that was sent.
 	Request []byte
 	// Key is the private key [Enroll] made for it. It is secret: keep it, or the
 	// certificate that arrives later cannot be used.
-	Key crypto.Signer
+	Key crypto.Signer `json:"-"`
 }
 
 // Error says that the request is pending.

@@ -27,7 +27,7 @@ type Client struct {
 	DirectoryURL string
 	// Key signs for the account: RSA of at least 2048 bits, ECDSA P-256,
 	// P-384 or P-521, or Ed25519.
-	Key crypto.Signer
+	Key crypto.Signer `json:"-"`
 	// Account is the URL of the account. NewAccount sets it; set it to use an
 	// account that exists.
 	Account string

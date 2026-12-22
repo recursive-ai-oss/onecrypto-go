@@ -100,13 +100,19 @@ func TestArchiveIndexHash(t *testing.T) {
 		{"SHA-256", crypto.SHA256, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}, nil, Passed},
 		{"MD5", crypto.MD5, asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 5}, allowing, Failed},
 		{"SHA-1, refused by the policy", crypto.SHA1, asn1.ObjectIdentifier{1, 3, 14, 3, 2, 26}, policy.Strict(), Failed},
+		{"SHA-1, flagged by the standard policy", crypto.SHA1, asn1.ObjectIdentifier{1, 3, 14, 3, 2, 26}, policy.Standard(), Passed},
 	} {
 		res, err := VerifyCAdES(archived(c.hash, c.oid), nil, &VerifyOptions{Roots: []*x509.Certificate{x(ca.Certificate)}, Policy: c.policy, AllowUnknownRevocation: true})
 		if res == nil || len(res.Signatures) != 1 || len(res.Signatures[0].Timestamps) != 1 {
 			t.Fatal(c.name, err)
 		}
-		if got := res.Signatures[0].Timestamps[0]; got.Status != c.status {
+		got := res.Signatures[0].Timestamps[0]
+		if got.Status != c.status {
 			t.Error(c.name, got.Status, got.Error)
+		}
+		flagged := len(got.Warnings) == 1 && got.Warnings[0].Algorithm == policy.SHA1 && got.Warnings[0].Verdict == policy.Flagged
+		if want := c.hash == crypto.SHA1 && c.status == Passed; flagged != want || !want && len(got.Warnings) != 0 {
+			t.Error(c.name, "warnings", got.Warnings)
 		}
 	}
 }
