@@ -77,6 +77,20 @@ type Limits struct {
 	MaxManifestReferences int
 	// MaxTransforms is the most transforms of one reference. Default 8.
 	MaxTransforms int
+	// MaxNamespaces is the most namespace declarations of a document. Default
+	// 10,000.
+	MaxNamespaces int
+	// MaxValueLength is the most characters of one attribute value, text run,
+	// comment or processing instruction. Default 32 Mi.
+	MaxValueLength int
+	// MaxPrefixes is the most prefixes of one InclusiveNamespaces list of a
+	// signature being verified. Default 64.
+	MaxPrefixes int
+	// AllowDuplicateIDs accepts a document in which two elements carry one ID.
+	// It is not a limit: it relaxes the reader for documents that are wrong in
+	// a part no signature names. A reference to such an ID still fails, and
+	// ElementByID does not find it.
+	AllowDuplicateIDs bool
 	// MaxDigested bounds the canonical and digested octets of one call, all
 	// references together. Default 1 GiB.
 	MaxDigested int64
@@ -95,6 +109,9 @@ func (l Limits) withDefaults() Limits {
 	def(&l.MaxReferences, 512)
 	def(&l.MaxManifestReferences, 10_000)
 	def(&l.MaxTransforms, 8)
+	def(&l.MaxNamespaces, 10_000)
+	def(&l.MaxValueLength, 32<<20)
+	def(&l.MaxPrefixes, 64)
 	if l.MaxSize <= 0 {
 		l.MaxSize = 64 << 20
 	}
@@ -107,12 +124,12 @@ func (l Limits) withDefaults() Limits {
 const (
 	maxBindings  = 1024
 	maxURILength = 4096
-	maxPrefixes  = 64
 )
 
 func (l Limits) tree() xmltree.Limits {
 	return xmltree.Limits{MaxSize: l.MaxSize, MaxDepth: l.MaxDepth, MaxNodes: l.MaxNodes,
-		MaxAttributes: l.MaxAttributes, MaxBindings: maxBindings, MaxURILength: maxURILength}
+		MaxAttributes: l.MaxAttributes, MaxBindings: maxBindings, MaxURILength: maxURILength,
+		MaxNamespaces: l.MaxNamespaces, MaxValue: l.MaxValueLength, AllowDuplicateIDs: l.AllowDuplicateIDs}
 }
 
 func formatError(msg string) error { return errs.New(errs.ErrFormat, "xmldsig: "+msg) }
@@ -202,9 +219,6 @@ func method(uri string, prefixes []string) (xmltree.Method, error) {
 	if len(prefixes) > 0 {
 		if m.Algorithm != xmltree.Exclusive {
 			return m, formatError("InclusiveNamespaces applies to exclusive canonicalization only")
-		}
-		if len(prefixes) > maxPrefixes {
-			return m, limited("InclusiveNamespaces prefix")
 		}
 		for _, p := range prefixes {
 			if p == "#default" {

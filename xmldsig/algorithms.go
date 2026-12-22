@@ -69,7 +69,11 @@ const (
 	kindPSS
 	kindECDSA
 	kindEd25519
+	kindEd448
 )
+
+// eddsa reports whether the scheme signs SignedInfo itself.
+func (s scheme) eddsa() bool { return s.kind == kindEd25519 || s.kind == kindEd448 }
 
 // rsaPSSParameters takes its parameters from an RSAPSSParams child (RFC 9231
 // section 2.3.9).
@@ -111,4 +115,6 @@ var signatureMethods = []struct {
 	{more2001 + "ecdsa-sha1", kindECDSA, crypto.SHA1},
 	// Ed25519 hashes with SHA-512 as part of the algorithm.
 	{more2021 + "eddsa-ed25519", kindEd25519, crypto.SHA512},
+	// Ed448 hashes with SHAKE256, which crypto.Hash has no value for.
+	{more2021 + "eddsa-ed448", kindEd448, 0},
 }
