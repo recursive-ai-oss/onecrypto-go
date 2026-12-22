@@ -235,7 +235,9 @@ func (c *examination) qualify() {
 	case lists == nil:
 	case c.out.Indication == TotalFailed:
 		c.out.Qualification = QualificationNotValid
-	case c.out.Indication != TotalPassed || c.signer == nil:
+	case c.out.Indication != TotalPassed || c.signer == nil || c.out.Revocation != RevocationGood:
+		// TS 119 615 builds on a validation that checked revocation, which
+		// AllowUnknownRevocation does without.
 		c.out.Qualification = QualificationIndeterminate
 	default:
 		var intermediates []*pkix.Certificate
