@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto"
+	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
@@ -147,5 +148,33 @@ func TestKeyUsageOfTheAuthority(t *testing.T) {
 		if (err == nil) != want || r.Failed(tsp.RuleCertificate) == want {
 			t.Errorf("key usage %d: %v", usage, err)
 		}
+	}
+}
+
+// A revocation the token itself carries counts beside the caller's older list.
+func TestRevocationInTheToken(t *testing.T) {
+	ca, c, response, _ := stamp(t, x509.KeyUsageDigitalSignature)
+	now := time.Now()
+	list := func(this time.Time, entries ...pkix.RevocationEntry) *pkix.CRL {
+		l, err := pkix.CreateCRL(&pkix.CRLTemplate{ThisUpdate: this, NextUpdate: now.AddDate(0, 0, 1), Number: big.NewInt(this.Unix()), Entries: entries},
+			ca.Certificate, ca.PrivateKey, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	revoked := list(now.Add(-time.Minute), pkix.RevocationEntry{SerialNumber: c.SerialNumber, RevocationDate: now.Add(-48 * time.Hour), Reason: pkix.ReasonKeyCompromise, HasReason: true})
+	parsed, err := tsp.ParseResponse(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := cms.Augment(parsed.Token, cms.Additions{CRLs: [][]byte{revoked.Raw}}, policy.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate), CRLs: []*pkix.CRL{list(now.AddDate(0, 0, -2))}}}
+	r, err := tsp.VerifyToken(token, []byte("data"), o)
+	if err == nil || r.Trust != tsp.Untrusted {
+		t.Errorf("%v, %v", r.Trust, err)
 	}
 }
