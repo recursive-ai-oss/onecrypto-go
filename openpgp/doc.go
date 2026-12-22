@@ -3,7 +3,7 @@
 //
 // Certificates (transferable keys) can be read, judged at a given time and
 // used to verify inline, detached and cleartext signatures made with RSA, DSA,
-// ECDSA on the NIST curves and Ed25519. Decryption, encryption, signing and
+// ECDSA on the NIST and Brainpool curves, Ed25519 and Ed448. Decryption, encryption, signing and
 // key generation and editing are declared here and return errors matching
 // onecrypto.ErrUnsupported until they are implemented.
 //
