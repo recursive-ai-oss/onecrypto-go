@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"encoding/asn1"
+	"fmt"
 	"io"
 	"slices"
 
@@ -120,7 +121,7 @@ func planDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOption
 		}
 	}
 	if len(digest) != hashSize(want) {
-		return nil, malformed("call: the digest does not have the length of its algorithm")
+		return nil, malformed("call: " + digestLength(want, len(digest)))
 	}
 	p.digests = map[crypto.Hash][]byte{want: bytes.Clone(digest)}
 	for _, s := range p.signers {
@@ -129,6 +130,23 @@ func planDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOption
 		}
 	}
 	return p, nil
+}
+
+// digestLength says what was wrong with a digest of n octets for h.
+func digestLength(h crypto.Hash, n int) string {
+	name := func(h crypto.Hash) string {
+		if h == hashSHAKE256 {
+			return "SHAKE256"
+		}
+		return h.String()
+	}
+	what := fmt.Sprintf("the digest has %d octets and %s gives %d", n, name(h), hashSize(h))
+	for _, other := range []crypto.Hash{crypto.SHA1, crypto.SHA224, crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+		if other != h && hashSize(other) == n {
+			return what + "; " + name(other) + " gives that many"
+		}
+	}
+	return what
 }
 
 // ToBeSigned returns what each signer has to sign, in the order of the

@@ -47,6 +47,8 @@ type SignerInfo struct {
 	SignatureAlgorithm pkix.AlgorithmIdentifier
 	Signature          []byte
 	UnsignedAttributes []Attribute
+	// Raw is the whole SignerInfo.
+	Raw []byte
 
 	// signedAttrs is the received [0] element, nil when there is none.
 	signedAttrs []byte
@@ -89,6 +91,18 @@ func (s *SignerInfo) SignedAttributesDER() []byte {
 	b := bytes.Clone(s.signedAttrs)
 	b[0] = 0x31
 	return b
+}
+
+// ParseSignerInfo reads one SignerInfo by itself, as it is kept apart from its
+// message or carried in a countersignature attribute. It checks structure only.
+// The zero Limits means the defaults. The result aliases data.
+func ParseSignerInfo(data []byte, limits policy.Limits) (*SignerInfo, error) {
+	l := limits.WithDefaults()
+	e, err := derOptions(l).Decode(data)
+	if err != nil {
+		return nil, err
+	}
+	return parseSignerInfo(e, l)
 }
 
 // ParseSignedData reads a whole ContentInfo holding SignedData. It checks
@@ -264,7 +278,7 @@ func parseSignerInfo(e der.Element, l policy.Limits) (*SignerInfo, error) {
 	if len(f) < 5 || len(f) > 7 || !f[0].IsUniversal(der.TagInteger) {
 		return nil, bad
 	}
-	s := &SignerInfo{}
+	s := &SignerInfo{Raw: e.Raw}
 	v, err := f[0].Int64()
 	if err != nil || v < 0 || v > 5 {
 		return nil, bad

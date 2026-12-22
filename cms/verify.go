@@ -3,9 +3,11 @@ package cms
 import (
 	"bytes"
 	"crypto"
+	"crypto/rsa"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -45,6 +47,11 @@ type VerifyOptions struct {
 	// allow one. Empty means any; S/MIME callers should set
 	// x509.ExtKeyUsageEmailProtection.
 	KeyUsages []x509.ExtKeyUsage
+	// SignerKeyUsage lists the key usage bits of which a signer certificate
+	// with that extension must have one. Nil means digitalSignature or
+	// contentCommitment; zero asks for none. It is applied where trust is
+	// decided, and reported in the "key-usage" check either way.
+	SignerKeyUsage *x509.KeyUsage
 	// Policy judges algorithms and keys and sets the limits. Nil means
 	// policy.Standard, which refuses MD5 signatures: see
 	// [policy.Policy.AllowExistingMD5].
@@ -101,6 +108,9 @@ type SignerResult struct {
 	SigningTime time.Time
 	// Warnings lists weak or deprecated algorithms that were accepted.
 	Warnings []policy.Decision
+	// Checks lists the rules that were looked at and how each came out, for
+	// showing to a person.
+	Checks []Check
 
 	Chain ChainStatus
 	// ChainError says why Chain is not ChainTrusted.
@@ -313,6 +323,7 @@ func (v *verifier) run(sd *SignedData, d *digests) (*Result, error) {
 			return nil, err
 		}
 	}
+	noteOutcomes(res.Signers, trust)
 
 	for _, r := range res.Signers {
 		if !r.SignatureValid {
@@ -331,6 +342,32 @@ func (v *verifier) run(sd *SignedData, d *digests) (*Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// noteOutcomes records the checks that need the whole verification: the chain
+// of every signer and countersigner, and their countersignatures.
+func noteOutcomes(signers []*SignerResult, trust bool) {
+	for todo := slices.Clone(signers); len(todo) > 0; todo = todo[1:] {
+		r := todo[0]
+		todo = append(todo, r.Countersignatures...)
+		if trust && r.SignatureValid {
+			switch r.Chain {
+			case ChainTrusted:
+				r.note("chain", "RFC 5280 6", CheckRevocationUnknown, nil)
+			case ChainUnknown:
+				r.note("chain", "RFC 5280 6", CheckUnsupported, r.ChainError)
+			default:
+				r.note("chain", "RFC 5280 6", CheckFailed, r.ChainError)
+			}
+		}
+		for _, c := range r.Countersignatures {
+			status := CheckPassed
+			if !c.SignatureValid {
+				status = CheckFailed
+			}
+			r.note("countersignatures", "RFC 5652 11.4", status, c.SignatureError)
+		}
+	}
 }
 
 // candidates returns the certificates the signer identifier names.
@@ -373,20 +410,44 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 	candidates := v.candidates(si)
 	if len(candidates) > 0 {
 		r.setCertificate(candidates[0])
+		r.note("signer-certificate", "RFC 5652 5.3", CheckPassed, nil)
+	} else {
+		r.note("signer-certificate", "RFC 5652 5.3", CheckFailed, errs.New(errs.ErrWrongKey, "cms: no certificate matches the signer identifier"))
 	}
-	reject := func(e *ruleError) *SignerResult {
-		r.SignatureError = &SignerError{what.index, what.contentType == nil, e.rule, e.reference, e.err}
+	// The first rule that fails is the reason given. The others are still
+	// looked at, so that the checks tell the whole story.
+	var first *ruleError
+	// judge records how a rule came out, e being nil when it holds.
+	judge := func(rule, ref string, e *ruleError) {
+		if e == nil {
+			r.note(rule, ref, CheckPassed, nil)
+			return
+		}
+		status := CheckFailed
+		if errors.Is(e.err, errs.ErrUnsupported) {
+			status = CheckUnsupported
+		}
+		r.note(e.rule, e.reference, status, e.err)
+		if first == nil {
+			first = e
+		}
+	}
+	reject := func() *SignerResult {
+		r.SignatureError = &SignerError{what.index, what.contentType == nil, first.rule, first.reference, first.err}
 		return r
 	}
 
 	hash, ok := signerDigestHash(si.DigestAlgorithm)
 	if !ok {
-		return reject(fail("digest-algorithm", "RFC 5652 5.3", errs.ErrUnsupported, "digest algorithm %v not supported", si.DigestAlgorithm.Algorithm))
+		judge("digest-algorithm", "RFC 5652 5.3", fail("digest-algorithm", "RFC 5652 5.3", errs.ErrUnsupported, "digest algorithm %v not supported", si.DigestAlgorithm.Algorithm))
+		return reject()
 	}
 	r.DigestAlgorithm = hashAlgorithm(hash)
+	r.note("digest-algorithm", "RFC 5652 5.3", CheckPassed, nil)
 	s, e := signatureScheme(si.SignatureAlgorithm, hash)
 	if e != nil {
-		return reject(e)
+		judge(e.rule, e.reference, e)
+		return reject()
 	}
 	r.RSAPSS = s.kind == kindPSS
 	hashes := []crypto.Hash{hash}
@@ -396,10 +457,12 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 	for _, h := range hashes {
 		decision := v.policy.Check(hashAlgorithm(h), policy.Verify, v.at)
 		if err := decision.Err(); err != nil {
-			return reject(&ruleError{"policy", "policy", err})
+			judge("policy", "policy", &ruleError{"policy", "policy", err})
+			return reject()
 		}
 		if decision.Verdict == policy.Flagged {
 			r.Warnings = append(r.Warnings, decision)
+			r.note("digest-algorithm", decision.Reference, CheckWarning, nil)
 		}
 	}
 
@@ -408,50 +471,116 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 	signed := si.SignedAttributesDER()
 	switch {
 	case signed != nil:
-		if e := v.checkAttributes(what, si, hash); e != nil {
-			return reject(e)
-		}
+		v.checkAttributes(what, si, hash, judge)
 	// RFC 5652 5.3: signed attributes are required for any content type
 	// other than id-data. A countersignature has no content type.
 	case what.contentType != nil && !what.contentType.Equal(OIDData):
-		return reject(fail("attributes", "RFC 5652 5.3", errs.ErrFormat, "signed attributes are required for this content type"))
+		judge("attributes", "RFC 5652 5.3", fail("attributes", "RFC 5652 5.3", errs.ErrFormat, "signed attributes are required for this content type"))
 	case d.isAttributeSet():
-		return reject(fail("stripped-attributes", "RFC 5652 5.4", errs.ErrTampered,
+		judge("stripped-attributes", "RFC 5652 5.4", fail("stripped-attributes", "RFC 5652 5.4", errs.ErrTampered,
 			"the content is a set of signed attributes: this can be another message's signature"))
 	}
 
 	if len(candidates) == 0 {
-		return reject(fail("signer-certificate", "RFC 5652 5.3", errs.ErrWrongKey, "no certificate matches the signer identifier"))
+		if first == nil {
+			first = fail("signer-certificate", "RFC 5652 5.3", errs.ErrWrongKey, "no certificate matches the signer identifier")
+		}
+		return reject()
 	}
-	var first *ruleError
+	var unverified *ruleError
+	verified := false
 	warnings := slices.Clip(r.Warnings)
 	for _, c := range candidates {
 		decision, e := v.checkSignature(si, c, s, signed, d)
 		if e != nil {
-			if first == nil {
-				first = e
+			if unverified == nil {
+				unverified = e
 			}
 			continue
 		}
+		verified = true
 		r.setCertificate(c)
 		r.KeyAlgorithm = decision.Algorithm
 		r.Warnings = warnings
 		if decision.Verdict == policy.Flagged {
 			r.Warnings = append(warnings, decision)
 		}
-		r.SignatureValid = true
-		if trust {
+		if trust && first == nil {
 			v.checkChain(r)
 		}
 		// Another certificate with the same identifier may be the trusted one.
-		if !trust || r.Chain == ChainTrusted {
+		if !trust || first != nil || r.Chain == ChainTrusted {
 			break
 		}
 	}
-	if !r.SignatureValid {
-		return reject(first)
+	if !verified {
+		judge(unverified.rule, unverified.reference, unverified)
+		return reject()
 	}
+	v.noteVerified(r, si)
+	if first != nil {
+		return reject()
+	}
+	r.SignatureValid = true
 	return r
+}
+
+// noteVerified records the checks on the certificate that verified.
+func (v *verifier) noteVerified(r *SignerResult, si *SignerInfo) {
+	r.note("signature", "RFC 5652 5.6", CheckPassed, nil)
+	_, v1 := si.SignedAttribute(OIDAttributeSigningCertificate)
+	_, v2 := si.SignedAttribute(OIDAttributeSigningCertificateV2)
+	if v1 || v2 {
+		r.note("signing-certificate", "RFC 5035", CheckPassed, nil)
+	}
+	r.note("policy", "policy", CheckPassed, nil)
+	for _, w := range r.Warnings {
+		r.note("policy", w.Reference, CheckWarning, nil)
+	}
+	if key, err := certificateKey(r.PKIXCertificate); err == nil {
+		if k, ok := key.pub.(*rsa.PublicKey); ok {
+			status := CheckPassed
+			if k.N.BitLen() < 2048 {
+				status = CheckWarning
+			}
+			r.note("key-strength", "NIST SP 800-131A", status, nil)
+		}
+	}
+	if err := v.keyUsage(r.PKIXCertificate); err != nil {
+		r.note("key-usage", "RFC 5280 4.2.1.3", CheckFailed, err)
+	} else if err := v.extendedKeyUsage(r.Certificate); err != nil {
+		r.note("key-usage", "RFC 5280 4.2.1.12", CheckFailed, err)
+	} else {
+		r.note("key-usage", "RFC 5280 4.2.1.3", CheckPassed, nil)
+	}
+}
+
+// keyUsage applies RFC 5280 4.2.1.3 and RFC 8550 4.4.2: a key usage extension
+// must allow one of the usages asked for, by default those for signing.
+func (v *verifier) keyUsage(c *pkix.Certificate) error {
+	required := x509.KeyUsageDigitalSignature | x509.KeyUsageContentCommitment
+	if v.opts.SignerKeyUsage != nil {
+		required = *v.opts.SignerKeyUsage
+	}
+	usage, present, err := c.KeyUsage()
+	if required != 0 && (err != nil || present && usage&required == 0) {
+		return errs.New(errs.ErrPolicy, "cms: the key usage of the certificate does not allow signing")
+	}
+	return nil
+}
+
+// extendedKeyUsage looks at the signer certificate alone. Path building applies
+// VerifyOptions.KeyUsages to the whole chain.
+func (v *verifier) extendedKeyUsage(c *x509.Certificate) error {
+	if len(v.opts.KeyUsages) == 0 || c == nil || len(c.ExtKeyUsage)+len(c.UnknownExtKeyUsage) == 0 {
+		return nil
+	}
+	for _, want := range v.opts.KeyUsages {
+		if want == x509.ExtKeyUsageAny || slices.Contains(c.ExtKeyUsage, want) || slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageAny) {
+			return nil
+		}
+	}
+	return errs.New(errs.ErrPolicy, "cms: the extended key usage of the certificate does not allow this use")
 }
 
 func (r *SignerResult) setCertificate(c *pkix.Certificate) {
@@ -459,81 +588,98 @@ func (r *SignerResult) setCertificate(c *pkix.Certificate) {
 	r.Certificate, _ = c.X509()
 }
 
-// checkAttributes applies RFC 5652 5.3 and 11 to the signed attributes.
-func (v *verifier) checkAttributes(what subject, si *SignerInfo, hash crypto.Hash) *ruleError {
-	d := what.d
-	seen := make(map[string]bool, len(si.SignedAttributes))
-	for _, a := range si.SignedAttributes {
+// checkAttributes applies RFC 5652 5.3 and 11 to the signed attributes, one
+// rule at a time.
+func (v *verifier) checkAttributes(what subject, si *SignerInfo, hash crypto.Hash, judge func(rule, ref string, e *ruleError)) {
+	judge("attributes", "RFC 5652 11", noRepeats(si.SignedAttributes))
+	if what.contentType != nil {
+		judge("content-type", "RFC 5652 11.1", checkContentType(si, what.contentType))
+	} else if _, ok := si.SignedAttribute(OIDAttributeContentType); ok {
+		// RFC 5652 11.4: a countersignature has no content type.
+		judge("content-type", "RFC 5652 11.4", fail("content-type", "RFC 5652 11.4", errs.ErrFormat, "a countersignature must not have this attribute"))
+	}
+	judge("message-digest", "RFC 5652 11.2", checkMessageDigest(what.d, si, hash))
+	if _, ok := si.SignedAttribute(OIDAttributeSigningTime); ok {
+		judge("signing-time", "RFC 5652 11.3", checkSigningTime(si))
+	}
+	if _, ok := si.SignedAttribute(OIDAttributeAlgorithmProtection); ok {
+		p, e := oneValue(si, OIDAttributeAlgorithmProtection, "algorithm-protection", "RFC 6211")
+		if e == nil {
+			e = checkAlgorithmProtection(p, si)
+		}
+		judge("algorithm-protection", "RFC 6211", e)
+	}
+}
+
+func noRepeats(attrs []Attribute) *ruleError {
+	seen := make(map[string]bool, len(attrs))
+	for _, a := range attrs {
 		t := a.Type.String()
 		if seen[t] {
 			return fail("attributes", "RFC 5652 11", errs.ErrFormat, "attribute %s appears twice", t)
 		}
 		seen[t] = true
 	}
-	// one returns the single value of a signed attribute.
-	one := func(t asn1.ObjectIdentifier, rule, ref string) (der.Element, *ruleError) {
-		values, ok := si.SignedAttribute(t)
-		if !ok {
-			return der.Element{}, fail(rule, ref, errs.ErrFormat, "the attribute is missing")
-		}
-		if len(values) != 1 {
-			return der.Element{}, fail(rule, ref, errs.ErrFormat, "the attribute does not have exactly one value")
-		}
-		e, err := der.Options{}.Decode(values[0])
-		if err != nil {
-			return der.Element{}, fail(rule, ref, errs.ErrFormat, "malformed value")
-		}
-		return e, nil
-	}
+	return nil
+}
 
-	if what.contentType == nil {
-		// RFC 5652 11.4: a countersignature has no content type.
-		if _, ok := si.SignedAttribute(OIDAttributeContentType); ok {
-			return fail("content-type", "RFC 5652 11.4", errs.ErrFormat, "a countersignature must not have this attribute")
-		}
-	} else {
-		ct, e := one(OIDAttributeContentType, "content-type", "RFC 5652 11.1")
-		if e != nil {
-			return e
-		}
-		if t, err := ct.OID(); err != nil || !ct.IsUniversal(der.TagOID) {
-			return fail("content-type", "RFC 5652 11.1", errs.ErrFormat, "malformed value")
-		} else if !t.Equal(what.contentType) {
-			return fail("content-type", "RFC 5652 11.1", errs.ErrTampered, "does not match the content type of the message")
-		}
+// oneValue returns the single value of a signed attribute.
+func oneValue(si *SignerInfo, t asn1.ObjectIdentifier, rule, ref string) (der.Element, *ruleError) {
+	values, ok := si.SignedAttribute(t)
+	if !ok {
+		return der.Element{}, fail(rule, ref, errs.ErrFormat, "the attribute is missing")
 	}
+	if len(values) != 1 {
+		return der.Element{}, fail(rule, ref, errs.ErrFormat, "the attribute does not have exactly one value")
+	}
+	e, err := der.Options{}.Decode(values[0])
+	if err != nil {
+		return der.Element{}, fail(rule, ref, errs.ErrFormat, "malformed value")
+	}
+	return e, nil
+}
 
-	md, e := one(OIDAttributeMessageDigest, "message-digest", "RFC 5652 11.2")
+func checkContentType(si *SignerInfo, want asn1.ObjectIdentifier) *ruleError {
+	const rule, ref = "content-type", "RFC 5652 11.1"
+	ct, e := oneValue(si, OIDAttributeContentType, rule, ref)
+	if e != nil {
+		return e
+	}
+	if t, err := ct.OID(); err != nil || !ct.IsUniversal(der.TagOID) {
+		return fail(rule, ref, errs.ErrFormat, "malformed value")
+	} else if !t.Equal(want) {
+		return fail(rule, ref, errs.ErrTampered, "does not match the content type of the message")
+	}
+	return nil
+}
+
+func checkMessageDigest(d *digests, si *SignerInfo, hash crypto.Hash) *ruleError {
+	const rule, ref = "message-digest", "RFC 5652 11.2"
+	md, e := oneValue(si, OIDAttributeMessageDigest, rule, ref)
 	if e != nil {
 		return e
 	}
 	if !md.IsUniversal(der.TagOctetString) || md.Constructed {
-		return fail("message-digest", "RFC 5652 11.2", errs.ErrFormat, "malformed value")
+		return fail(rule, ref, errs.ErrFormat, "malformed value")
 	}
 	sum, ok := d.sum(hash)
 	if !ok {
-		return fail("message-digest", "RFC 5652 5.1", errs.ErrFormat, "the digest algorithm is not listed ahead of the content")
+		return fail(rule, "RFC 5652 5.1", errs.ErrFormat, "the digest algorithm is not listed ahead of the content")
 	}
 	if subtle.ConstantTimeCompare(md.Content, sum) != 1 {
-		return fail("message-digest", "RFC 5652 11.2", errs.ErrTampered, "the content does not match the signed digest")
+		return fail(rule, ref, errs.ErrTampered, "the content does not match the signed digest")
 	}
+	return nil
+}
 
-	if _, ok := si.SignedAttribute(OIDAttributeSigningTime); ok {
-		st, e := one(OIDAttributeSigningTime, "signing-time", "RFC 5652 11.3")
-		if e != nil {
-			return e
-		}
-		if _, err := st.Time(); err != nil {
-			return fail("signing-time", "RFC 5652 11.3", errs.ErrFormat, "malformed value")
-		}
+func checkSigningTime(si *SignerInfo) *ruleError {
+	const rule, ref = "signing-time", "RFC 5652 11.3"
+	st, e := oneValue(si, OIDAttributeSigningTime, rule, ref)
+	if e != nil {
+		return e
 	}
-
-	if _, ok := si.SignedAttribute(OIDAttributeAlgorithmProtection); ok {
-		p, e := one(OIDAttributeAlgorithmProtection, "algorithm-protection", "RFC 6211")
-		if e != nil {
-			return e
-		}
-		return checkAlgorithmProtection(p, si)
+	if _, err := st.Time(); err != nil {
+		return fail(rule, ref, errs.ErrFormat, "malformed value")
 	}
 	return nil
 }
@@ -708,6 +854,7 @@ func (v *verifier) checkCountersignatures(index int, signer *SignerResult, trust
 				switch {
 				case err != nil:
 					r = &SignerResult{SignatureError: &SignerError{index, true, "countersignature", "RFC 5652 11.4", err}}
+					r.note("countersignature", "RFC 5652 11.4", CheckFailed, err)
 				case t.depth > v.limits.MaxCountersignatureDepth:
 					r = &SignerResult{Signer: si, SignatureError: &SignerError{index, true, "countersignature", "RFC 5652 11.4", limited("countersignature depth")}}
 				default:
@@ -754,12 +901,8 @@ func (v *verifier) checkChain(r *SignerResult) {
 		_, r.ChainError = r.PKIXCertificate.X509()
 		return
 	}
-	// RFC 5280 4.2.1.3, RFC 8550 4.4.2: a key usage extension must allow
-	// signing.
-	usage, present, err := r.PKIXCertificate.KeyUsage()
-	if err != nil || present && usage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
-		r.Chain = ChainUntrusted
-		r.ChainError = errs.New(errs.ErrPolicy, "cms: the key usage of the certificate does not allow signing")
+	if err := v.keyUsage(r.PKIXCertificate); err != nil {
+		r.Chain, r.ChainError = ChainUntrusted, err
 		return
 	}
 	usages := v.opts.KeyUsages
