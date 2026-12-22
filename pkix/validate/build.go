@@ -68,10 +68,14 @@ type engine struct {
 
 	steps, signatures, signers, paths int
 	limitHit                          bool
+	// limitCount counts the times a limit stopped something, so that a
+	// caller can tell whether one stopped it.
+	limitCount int
 
 	// For revocation.
 	crls      map[*pkix.CRL]*crlIndex
-	signerOK  map[string]bool
+	listIDs   map[*pkix.CRL][sha256.Size]byte
+	signerOK  map[string]signerResult
 	inUse     map[string]bool // identities of signers being validated
 	cycles    int
 	ownerName map[*node]string
@@ -94,7 +98,7 @@ func newEngine(o Options) *engine {
 		o: o, limits: o.Limits.withDefaults(),
 		byName: map[string][]*node{}, anchorBy: map[string][]*node{},
 		sigs: map[sigKey]sigResult{}, issuers: map[*node][]*node{},
-		crls: map[*pkix.CRL]*crlIndex{}, signerOK: map[string]bool{}, inUse: map[string]bool{},
+		crls: map[*pkix.CRL]*crlIndex{}, listIDs: map[*pkix.CRL][sha256.Size]byte{}, signerOK: map[string]signerResult{}, inUse: map[string]bool{},
 	}
 	if e.o.DataTime.IsZero() {
 		e.o.DataTime = e.o.Time
@@ -131,6 +135,7 @@ func newEngine(o Options) *engine {
 
 func (e *engine) limit() {
 	e.limitHit = true
+	e.limitCount++
 }
 
 // verify checks the signature of signed under key, once per pair.

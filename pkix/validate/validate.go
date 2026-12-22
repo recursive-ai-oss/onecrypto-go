@@ -8,6 +8,13 @@
 // and reference time given: nothing is fetched and no file is read. A program
 // that can fetch missing data passes a [Source] to [ValidateContext].
 //
+// Revocation data that was supplied and could not be read, because a work limit
+// was reached, its signature algorithm cannot be checked or is refused by the
+// policy, or it holds something that is not processed, is never passed over:
+// unless a revocation was found, the status is unknown and the verdict is not
+// Valid, whatever [Options.Revocation] and [Options.AllowUnknownRevocation]
+// say.
+//
 // The result is a [Report]. Chain, usage and revocation are separate answers:
 // a certificate whose revocation status is not known is reported as unknown,
 // never as good, whether or not the caller required it.
@@ -105,7 +112,7 @@ type Limits struct {
 	MaxPaths          int // complete paths validated. Default 32.
 	MaxPolicyNodes    int // nodes of the policy graph. Default 4000.
 	MaxNameChecks     int // comparisons of names with constraints per path. Default 2000000.
-	MaxRevocationData int // CRLs and responses considered per certificate. Default 64.
+	MaxRevocationData int // verified CRLs and responses read per certificate. Default 64.
 	MaxSourceRounds   int // rounds of asking a Source. Default 8.
 }
 
@@ -346,6 +353,12 @@ type Revocation struct {
 	CRLs    []*pkix.CRL
 	OCSP    []*pkix.OCSPBasicResponse
 	Signers []*pkix.Certificate
+
+	// unread says why supplied data about the certificate could not be read,
+	// and limited that a work limit was the reason. Either keeps a status
+	// that is not Revoked at Unknown.
+	unread  string
+	limited bool
 }
 
 // Certificate is one member of a path.
