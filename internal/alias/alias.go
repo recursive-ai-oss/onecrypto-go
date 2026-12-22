@@ -1,0 +1,26 @@
+// Package alias has the buffer helpers that the AEAD implementations share.
+package alias
+
+import "reflect"
+
+// InexactOverlap reports whether x and y share memory without starting at the
+// same place, which an in-place cipher cannot handle.
+func InexactOverlap(x, y []byte) bool {
+	if len(x) == 0 || len(y) == 0 || &x[0] == &y[0] {
+		return false
+	}
+	a, b := reflect.ValueOf(x).Pointer(), reflect.ValueOf(y).Pointer()
+	return a < b+uintptr(len(y)) && b < a+uintptr(len(x))
+}
+
+// Grow extends in by n bytes, reusing its capacity when it can. It returns the
+// whole slice and the n bytes that were added.
+func Grow(in []byte, n int) (whole, added []byte) {
+	if total := len(in) + n; cap(in) >= total {
+		whole = in[:total]
+	} else {
+		whole = make([]byte, total)
+		copy(whole, in)
+	}
+	return whole, whole[len(in):]
+}
