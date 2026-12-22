@@ -3,7 +3,7 @@ package validate
 import (
 	"bytes"
 	"cmp"
-	"crypto/sha256"
+	"crypto"
 	"encoding/asn1"
 	"encoding/binary"
 	"errors"
@@ -56,16 +56,6 @@ func serialKey(n *big.Int) string {
 		sign = "-"
 	}
 	return sign + string(n.Bytes())
-}
-
-// listID is the hash of the list, computed once.
-func (e *engine) listID(c *pkix.CRL) [sha256.Size]byte {
-	if id, ok := e.listIDs[c]; ok {
-		return id
-	}
-	id := sha256.Sum256(c.Raw)
-	e.listIDs[c] = id
-	return id
 }
 
 func (e *engine) index(c *pkix.CRL) *crlIndex {
@@ -188,6 +178,9 @@ func (e *engine) revocationStatus(a *attempt, req request) {
 	if n == 0 && !req.nested && a.path[0].cert != nil {
 		e.anchorTarget(a)
 	}
+	outside := e.cas
+	e.cas = a.path[1:]
+	defer func() { e.cas = outside }()
 	for p := range n {
 		// The target of a nested validation signed revocation data.
 		signer := req.nested && p == 0
@@ -240,10 +233,14 @@ func (e *engine) anchorTarget(a *attempt) {
 		}
 		return 0
 	}
-	tried := 0
+	tried, before := 0, e.limitCount
 	for i, list := range [2][]*node{e.anchorBy[name], e.byName[name]} {
 		for _, by := range list {
-			if tried >= e.limits.MaxCandidates || !e.signedBy(t, by) {
+			if tried >= e.limits.MaxCandidates {
+				e.limit()
+				break
+			}
+			if !e.signedBy(t, by) {
 				continue
 			}
 			tried++
@@ -257,6 +254,17 @@ func (e *engine) anchorTarget(a *attempt) {
 			}
 		}
 	}
+	// No key may have been at hand to check what was supplied, or a limit may
+	// have stopped the search for one. Where a key was tried, what it does not
+	// verify could have been made by anyone.
+	stopped := e.limitCount != before
+	if r.Status != Revoked && r.Unread == "" && (tried == 0 || stopped) && e.speaksAgainst(t) {
+		r.Status, r.LimitReached = Unknown, stopped
+		r.Unread = "no key at hand could check it"
+		if stopped {
+			r.Unread = "a work limit was reached"
+		}
+	}
 	a.revocation[0] = r
 	switch {
 	case r.Status == Revoked:
@@ -266,6 +274,35 @@ func (e *engine) anchorTarget(a *attempt) {
 	case r.Status == Unknown:
 		a.add(RuleRevocation, Warned, 0, "RFC 5280 6.3", "the certificate is itself trusted and no revocation data about it was read")
 	}
+}
+
+// speaksAgainst reports whether supplied revocation data, checked or not, says
+// that the certificate is revoked: a list of its issuer that lists it, or a
+// response with that answer for it.
+func (e *engine) speaksAgainst(n *node) bool {
+	cert := n.cert
+	for _, lists := range [2][]*pkix.CRL{e.o.CRLs, e.o.EmbeddedCRLs} {
+		for _, c := range lists {
+			if c != nil && (e.memo.sameName(c.Issuer, cert.Issuer) || e.delegatedTo(n, c.Issuer)) &&
+				e.index(c).find(c, cert.Issuer, cert.SerialNumber) != nil {
+				return true
+			}
+		}
+	}
+	for _, responses := range [2][]*pkix.OCSPBasicResponse{e.o.OCSP, e.o.EmbeddedOCSP} {
+		for _, r := range responses {
+			if r != nil && slices.ContainsFunc(r.Responses, func(s pkix.OCSPSingleResponse) bool {
+				if !saysRevoked(s) || s.CertID.SerialNumber == nil || s.CertID.SerialNumber.Cmp(cert.SerialNumber) != 0 {
+					return false
+				}
+				h := s.CertID.Hash()
+				return h == 0 || string(s.CertID.IssuerNameHash) == e.memo.digest(h, cert.Issuer.Raw)
+			}) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // evidence collects what the data says about one certificate.
@@ -421,6 +458,16 @@ func namesContain(list []pkix.GeneralName, name pkix.Name) bool {
 	})
 }
 
+// delegatedTo reports whether the certificate names the holder of a name as an
+// issuer of the lists about it.
+func (e *engine) delegatedTo(n *node, name pkix.Name) bool {
+	return slices.ContainsFunc(n.read().crldp, func(dp pkix.DistributionPoint) bool {
+		return slices.ContainsFunc(dp.CRLIssuer, func(g pkix.GeneralName) bool {
+			return g.Kind == pkix.DirectoryName && e.memo.sameName(g.Directory, name)
+		})
+	})
+}
+
 // scope returns the reasons a list covers for the certificate (RFC 5280 6.3.3
 // (b) and (d)), none when the certificate is outside it.
 func scope(c *pkix.CRL, x *crlIndex, n *node) pkix.ReasonFlags {
@@ -545,7 +592,7 @@ func delegatesToItself(n *node) bool {
 func (e *engine) fromCRLs(v *evidence, used *[2]int, n, issuer, anchor *node, depth int) {
 	cert := n.cert
 	var complete, deltas []usableCRL
-	seen := map[[sha256.Size]byte]bool{}
+	seen := map[string]bool{}
 	// The caller's lists first; what is embedded is charged to its own budget.
 	outside := e.source
 	for source, lists := range [2][]*pkix.CRL{e.o.CRLs, e.o.EmbeddedCRLs} {
@@ -554,13 +601,11 @@ func (e *engine) fromCRLs(v *evidence, used *[2]int, n, issuer, anchor *node, de
 			if c == nil {
 				continue
 			}
-			direct := c.Issuer.Match(cert.Issuer)
-			if !direct && !slices.ContainsFunc(n.read().crldp, func(dp pkix.DistributionPoint) bool {
-				return namesContain(dp.CRLIssuer, c.Issuer)
-			}) {
+			direct := e.memo.sameName(c.Issuer, cert.Issuer)
+			if !direct && !e.delegatedTo(n, c.Issuer) {
 				continue
 			}
-			sum := e.listID(c)
+			sum := e.memo.digest(crypto.SHA256, c.Raw)
 			if seen[sum] {
 				continue
 			}
@@ -742,14 +787,23 @@ func unchecked(r sigResult) string {
 
 // crlSigner finds who signed the list and whether that certificate may speak
 // about n (RFC 5280 6.3.3 (f) and (g)).
-func (e *engine) crlSigner(c *pkix.CRL, sum [sha256.Size]byte, n, issuer, anchor *node, depth int) crlSignature {
-	name := c.Issuer.MatchKey()
+func (e *engine) crlSigner(c *pkix.CRL, sum string, n, issuer, anchor *node, depth int) crlSignature {
+	name := e.memo.name(c.Issuer)
 	tried := 0
 	var cycle crlSignature
 	unread := ""
+	// Looked up once, however many signers are tried.
+	var found *bool
+	listed := func() bool {
+		if found == nil {
+			is := e.index(c).find(c, n.cert.Issuer, n.cert.SerialNumber) != nil
+			found = &is
+		}
+		return *found
+	}
 	try := func(s *node) (crlSignature, bool) {
 		var none crlSignature
-		if s.nameKey != name {
+		if e.memo.name(s.name).id != name.id {
 			return none, false
 		}
 		if s.cert != nil && !s.read().has(1<<6) {
@@ -762,15 +816,24 @@ func (e *engine) crlSigner(c *pkix.CRL, sum [sha256.Size]byte, n, issuer, anchor
 		tried++
 		onPath := s.identity == issuer.identity || s.identity == anchor.identity
 		// revoking reports whether the list names the certificate and its
-		// signer is one the issuer or the anchor certified, so that setting
-		// the list aside may lose a revocation.
+		// signer is one an authority of the path certified, so that setting the
+		// list aside may lose a revocation.
 		revoking := func() bool {
-			return s.cert != nil && (e.certified(s, issuer) || e.certified(s, anchor)) &&
-				e.index(c).find(c, n.cert.Issuer, n.cert.SerialNumber) != nil
+			by := func(ca *node) bool { return e.certified(s, ca) }
+			return s.cert != nil && listed() && (by(issuer) || by(anchor) || slices.ContainsFunc(e.cas, by))
 		}
-		if r := e.verify("crl"+string(sum[:]), s.key, c.SignatureAlgorithm, c.RawTBS, c.Signature, e.o.DataTime); r.err != nil {
+		// accepted reports the same of a signer certified by another authority,
+		// which has to be validated to tell.
+		accepted := func() bool {
+			if s.cert == nil || s.identity == n.identity || e.inUse[s.identity] || !listed() {
+				return false
+			}
+			r := e.authorisedSigner(s, anchor, c.ThisUpdate, depth)
+			return r.ok || r.undecided
+		}
+		if r := e.verify("crl"+sum, s.key, c.SignatureAlgorithm, c.RawTBS, c.Signature, e.o.DataTime); r.err != nil {
 			// Under any other key, anyone could have made such a list.
-			if why := unchecked(r); why != "" && (onPath || revoking()) {
+			if why := unchecked(r); why != "" && (onPath || revoking() || accepted()) {
 				unread = cmp.Or(unread, why)
 			}
 			return none, false
@@ -806,7 +869,11 @@ func (e *engine) crlSigner(c *pkix.CRL, sum [sha256.Size]byte, n, issuer, anchor
 	if by, ok := try(anchor); ok {
 		return by
 	}
-	for _, s := range e.byName[name] {
+	for _, s := range e.byName[name.key] {
+		// The sender of a message chooses both the lists and the certificates.
+		if !e.match() {
+			break
+		}
 		if by, ok := try(s); ok {
 			return by
 		}
@@ -892,6 +959,8 @@ func (e *engine) ocspFresh(s pkix.OCSPSingleResponse, expired bool) bool {
 	return e.fresh(current && !expired, s.ThisUpdate)
 }
 
+func saysRevoked(s pkix.OCSPSingleResponse) bool { return s.Status == pkix.OCSPRevoked }
+
 // directAnswers reads what the issuer, or a responder the caller trusts, says
 // about the certificate of a delegated responder. Nothing else is asked: it
 // would go round.
@@ -904,21 +973,37 @@ func (e *engine) directAnswers(v *evidence, s, issuer *node) {
 			if r == nil {
 				continue
 			}
-			mine, _ := about(r, s.cert, by)
-			if len(mine) == 0 {
+			if !e.match() {
+				v.limited = true
+				break
+			}
+			mine, unknownHash := about(r, s.cert, by)
+			if len(mine) == 0 && !unknownHash {
 				continue
 			}
-			sum := sha256.Sum256(r.Raw)
-			signed := func(c *pkix.Certificate, key pkix.PublicKeyInfo) bool {
-				return r.NamesResponder(c) && e.verify("ocsp"+string(sum[:]), key, r.SignatureAlgorithm, r.RawTBS, r.Signature, e.o.DataTime).err == nil
+			sum := e.memo.digest(crypto.SHA256, r.Raw)
+			unread := ""
+			signed := func(name pkix.Name, key pkix.PublicKeyInfo) bool {
+				if !e.memo.namesResponder(r, name, key) {
+					return false
+				}
+				res := e.verify("ocsp"+sum, key, r.SignatureAlgorithm, r.RawTBS, r.Signature, e.o.DataTime)
+				unread = cmp.Or(unread, unchecked(res))
+				return res.err == nil
 			}
 			before := e.limitCount
-			if !signed(by, issuer.key) && !slices.ContainsFunc(e.o.TrustedResponders, func(t *pkix.Certificate) bool {
-				return t != nil && signed(t, t.PublicKey)
+			if !signed(by.Subject, issuer.key) && !slices.ContainsFunc(e.o.TrustedResponders, func(t *pkix.Certificate) bool {
+				return t != nil && signed(t.Subject, t.PublicKey)
 			}) {
-				// An answer a limit kept from being checked may revoke.
+				// An answer that could not be checked may revoke.
 				v.limited = v.limited || e.limitCount != before
+				if unread != "" && (unknownHash || slices.ContainsFunc(mine, saysRevoked)) {
+					v.missed("an answer about a responder was not used: " + unread)
+				}
 				continue
+			}
+			if unknownHash {
+				v.missed("an answer about a responder names the issuer with an unknown hash")
 			}
 			for _, m := range mine {
 				switch {
@@ -939,7 +1024,7 @@ func (e *engine) directAnswers(v *evidence, s, issuer *node) {
 
 func (e *engine) fromOCSP(v *evidence, used *[2]int, n, issuer, anchor *node, depth int) {
 	cert, by := n.cert, issuer.certificate()
-	seen := map[[sha256.Size]byte]bool{}
+	seen := map[string]bool{}
 	outside := e.source
 	defer func() { e.source = outside }()
 	for source, responses := range [2][]*pkix.OCSPBasicResponse{e.o.OCSP, e.o.EmbeddedOCSP} {
@@ -952,7 +1037,7 @@ func (e *engine) fromOCSP(v *evidence, used *[2]int, n, issuer, anchor *node, de
 			if len(mine) == 0 && !unknownHash {
 				continue
 			}
-			sum := sha256.Sum256(r.Raw)
+			sum := e.memo.digest(crypto.SHA256, r.Raw)
 			if seen[sum] {
 				continue
 			}
@@ -961,7 +1046,7 @@ func (e *engine) fromOCSP(v *evidence, used *[2]int, n, issuer, anchor *node, de
 			signer := e.ocspSigner(v, r, n, issuer, anchor, depth)
 			// An answer that cannot be relied on leaves a status open when it says
 			// the certificate is revoked.
-			revoking := slices.ContainsFunc(mine, func(s pkix.OCSPSingleResponse) bool { return s.Status == pkix.OCSPRevoked })
+			revoking := slices.ContainsFunc(mine, saysRevoked)
 			reject := func(why string) {
 				if revoking {
 					v.missed(why)
@@ -1093,15 +1178,14 @@ const maxResponders = 8
 // for issuer's certificates (RFC 6960 4.2.2.2): the issuer, a responder the
 // caller trusts, or one the issuer delegated to.
 func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, anchor *node, depth int) responderResult {
-	sum := sha256.Sum256(r.Raw)
-	id := "ocsp" + string(sum[:])
+	id := "ocsp" + e.memo.digest(crypto.SHA256, r.Raw)
 	unread := ""
 	verify := func(key pkix.PublicKeyInfo) bool {
 		res := e.verify(id, key, r.SignatureAlgorithm, r.RawTBS, r.Signature, e.o.DataTime)
 		unread = cmp.Or(unread, unchecked(res))
 		return res.err == nil
 	}
-	if r.NamesResponder(issuer.certificate()) && verify(issuer.key) {
+	if e.memo.namesResponder(r, issuer.name, issuer.key) && verify(issuer.key) {
 		return responderResult{ok: true}
 	}
 	// A responder must have been valid when it signed; where only what is true
@@ -1116,7 +1200,7 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 	late := func(c *pkix.Certificate) bool { return !e.o.PastTime && !e.inTime(c, e.o.Time) }
 	disqualified := ""
 	for _, t := range e.o.TrustedResponders {
-		if t != nil && r.NamesResponder(t) && verify(t.PublicKey) {
+		if t != nil && e.memo.namesResponder(r, t.Subject, t.PublicKey) && verify(t.PublicKey) {
 			if valid(t) {
 				return responderResult{ok: true, responder: t, late: late(t), self: e.node(t).identity == n.identity}
 			}
@@ -1125,7 +1209,7 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 	}
 	var named []*node
 	if r.ResponderName != nil {
-		named = e.byName[r.ResponderName.MatchKey()]
+		named = e.byName[e.memo.name(*r.ResponderName).key]
 	}
 	tried, matched := 0, 0
 	seen := map[string]bool{}
@@ -1136,9 +1220,12 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 		} else {
 			c = named[i-len(r.Certificates)].cert
 		}
+		if !e.match() {
+			break
+		}
 		// The cheap tests come first: the list in the response is not signed,
 		// and whatever is added to it must not crowd out the responder.
-		if !r.NamesResponder(c) || !c.Issuer.Match(issuer.name) {
+		if c == nil || !e.memo.namesResponder(r, c.Subject, c.PublicKey) || !e.memo.sameName(c.Issuer, issuer.name) {
 			continue
 		}
 		// Every response is matched against every certificate of its
@@ -1196,10 +1283,10 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 		// RFC 6960 4.2.2.2.1: with no-check the status need not be asked,
 		// though what is known of it still counts.
 		v.limited = v.limited || status.limited
+		if status.unread != "" {
+			v.missed("an OCSP responder's own status: " + status.unread)
+		}
 		if nocheck, err := c.Extensions.OCSPNoCheck(); err != nil || !nocheck {
-			if status.unread != "" {
-				v.missed("an OCSP responder's own status: " + status.unread)
-			}
 			if status.result.Status != Revoked && status.reasons&allReasons != allReasons && !status.response {
 				v.note("an OCSP responder's own revocation status was not checked")
 				result.unchecked = true

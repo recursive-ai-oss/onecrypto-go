@@ -95,10 +95,11 @@ const (
 // [Strict] rejects it.
 const RSAOAEPSHA1 Algorithm = "RSAES-OAEP-SHA-1"
 
-// RSAPKCS1v15 is RSAES-PKCS1-v1_5 key transport, judged when it is written.
+// RSAPKCS1v15 is RSAES-PKCS1-v1_5 key transport, judged when it is written and
+// when CMS reads it.
 // Its padding is the one of Bleichenbacher's attack on the recipient:
-// [Standard] flags it and [Strict] rejects it. Reading it is controlled by
-// the decryption options of each format, not by this rule.
+// [Standard] flags it and [Strict] rejects it. Other formats control reading it
+// by their decryption options.
 const RSAPKCS1v15 Algorithm = "RSAES-PKCS1-v1_5"
 
 // Hash-based signature key types (FIPS 205, RFC 8554 and RFC 8391).

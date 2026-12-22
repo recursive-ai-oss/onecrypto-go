@@ -91,18 +91,19 @@ type engine struct {
 	nameConstraints map[*pkix.NameConstraints]*preparedConstraints
 
 	// For revocation.
-	nodes     map[*pkix.Certificate]*node
-	crls      map[*pkix.CRL]*crlIndex
-	listIDs   map[*pkix.CRL][sha256.Size]byte
-	wanted    map[string]bool // serial numbers lists are indexed by
-	signerOK  map[string]signerResult
-	inUse     map[string]bool // identities of signers being validated
-	cycles    int
-	ownerName map[*node]string
+	memo *memo
+	// cas are the authorities of the path whose revocation is being asked.
+	cas      []*node
+	nodes    map[*pkix.Certificate]*node
+	crls     map[*pkix.CRL]*crlIndex
+	wanted   map[string]bool // serial numbers lists are indexed by
+	signerOK map[string]signerResult
+	inUse    map[string]bool // identities of signers being validated
+	cycles   int
 }
 
 // work is what a validation has spent of its limits.
-type work struct{ steps, signatures, signers, paths int }
+type work struct{ steps, signatures, signers, paths, matches int }
 
 func (e *engine) work() *work { return &e.spent[e.source] }
 
@@ -125,12 +126,12 @@ func newEngine(o Options) *engine {
 		sigs: map[sigKey]sigResult{}, issuers: map[*node][]*node{},
 		nameConstraints: map[*pkix.NameConstraints]*preparedConstraints{},
 		wanted:          map[string]bool{},
-		crls:            map[*pkix.CRL]*crlIndex{}, listIDs: map[*pkix.CRL][sha256.Size]byte{}, signerOK: map[string]signerResult{}, inUse: map[string]bool{},
+		crls:            map[*pkix.CRL]*crlIndex{}, signerOK: map[string]signerResult{}, inUse: map[string]bool{},
 	}
 	if o.Budget != nil {
-		e.nodes = o.Budget.nodes
+		e.nodes, e.memo = o.Budget.nodes, o.Budget.memo
 	} else {
-		e.nodes = map[*pkix.Certificate]*node{}
+		e.nodes, e.memo = map[*pkix.Certificate]*node{}, newMemo()
 	}
 	if e.o.DataTime.IsZero() {
 		e.o.DataTime = e.o.Time
@@ -192,7 +193,7 @@ func (e *engine) limit() {
 
 // verify checks the signature of signed under key, once per pair.
 func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIdentifier, signed, signature []byte, at time.Time) sigResult {
-	k := sigKey{id, string(key.Raw), string(alg.Algorithm.String()) + string(alg.Parameters)}
+	k := sigKey{id, e.memo.digest(crypto.SHA256, key.Raw), string(alg.Algorithm.String()) + string(alg.Parameters)}
 	if r, ok := e.sigs[k]; ok {
 		return r
 	}
