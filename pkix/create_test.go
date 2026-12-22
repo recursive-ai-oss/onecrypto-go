@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -387,5 +388,42 @@ func TestPreparedWeakHash(t *testing.T) {
 	altered := bytes.Replace(state, sha256RSA, append(sha256RSA[:8:8], 5), 1)
 	if _, err := pkix.ParsePrepared(altered); !errors.Is(err, onecrypto.ErrPolicy) {
 		t.Fatal(err)
+	}
+}
+
+// The Standard policy ends SHA-1 on certificates with 2016, earlier than
+// elsewhere, for a caller that says it is checking a certificate. testdata/sha1-root.pem is a self-signed certificate made with
+// openssl req -x509 -sha1.
+func TestVerifySignatureSHA1CutOff(t *testing.T) {
+	data, err := os.ReadFile("testdata/sha1-root.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := pkix.FromPEMOrDER(data, "CERTIFICATE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := pkix.ParseCertificate(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(year int) *pkix.VerifyOptions {
+		return &pkix.VerifyOptions{At: time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC), PKI: true}
+	}
+	if _, err := root.VerifySignature(root.PublicKey, at(2026)); !errors.Is(err, onecrypto.ErrPolicy) {
+		t.Error("2026:", err)
+	}
+	if _, err := root.VerifySignature(root.PublicKey, at(2010)); err != nil {
+		t.Error("2010:", err)
+	}
+	plain := at(2026)
+	plain.PKI = false
+	if info, err := root.VerifySignature(root.PublicKey, plain); err != nil || len(info.Flagged) == 0 {
+		t.Error("without PKI:", err, info.Flagged)
+	}
+	permissive := at(2026)
+	permissive.Policy = policy.Permissive()
+	if _, err := root.VerifySignature(root.PublicKey, permissive); err != nil {
+		t.Error("permissive:", err)
 	}
 }

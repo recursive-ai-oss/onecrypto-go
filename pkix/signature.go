@@ -212,6 +212,12 @@ type VerifyOptions struct {
 	Policy *policy.Policy
 	// At is the time the algorithms are judged at. Zero means now.
 	At time.Time
+	// PKI judges the algorithms as those of a certificate authority
+	// (policy.VerifyPKI), for a signature on a certificate or on revocation
+	// data: policy.Standard then rejects SHA-1 from 2017 on. Without it, SHA-1
+	// is judged as on any existing data, which policy.Standard flags and still
+	// accepts.
+	PKI bool
 }
 
 // SignatureInfo describes a signature that verified.
@@ -242,6 +248,10 @@ func (p PublicKeyInfo) Verify(alg AlgorithmIdentifier, signed, signature []byte,
 	if opts != nil {
 		o = *opts
 	}
+	use := policy.Verify
+	if o.PKI {
+		use = policy.VerifyPKI
+	}
 	s, err := schemeOf(alg)
 	if err != nil {
 		return none, err
@@ -251,7 +261,7 @@ func (p PublicKeyInfo) Verify(alg AlgorithmIdentifier, signed, signature []byte,
 		return none, err
 	}
 	// The policy bounds the size of an RSA key before work is done with it.
-	decision := o.Policy.CheckKey(key, policy.Verify, o.At)
+	decision := o.Policy.CheckKey(key, use, o.At)
 	if err := decision.Err(); err != nil {
 		return none, err
 	}
@@ -274,7 +284,7 @@ func (p PublicKeyInfo) Verify(alg AlgorithmIdentifier, signed, signature []byte,
 		if h == 0 {
 			continue
 		}
-		d := o.Policy.Check(policy.HashAlgorithm(h), policy.Verify, o.At)
+		d := o.Policy.Check(policy.HashAlgorithm(h), use, o.At)
 		if err := d.Err(); err != nil {
 			return none, err
 		}
