@@ -50,6 +50,9 @@ type Authority struct {
 	URI string
 	// Certificates is a DER chain, ending with the certificate that is the
 	// trust anchor.
+	// When the chain of a time-stamping authority starts with a certificate
+	// that is not a CA's, that certificate is the authority, and time-stamps
+	// of any other do not count.
 	Certificates [][]byte
 	// ValidFrom and ValidUntil bound the authority's use, both included. A
 	// zero ValidUntil means no end.

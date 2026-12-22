@@ -49,8 +49,15 @@ type VerifyOptions struct {
 }
 
 // Verify reads a bundle and checks that it signs the artifact and was made by
-// id, trusting root. The error is nil only when every check passed. For other
-// options, or an artifact that is not in memory, use ParseBundle and
+// id, trusting root. The error is nil only when every check passed.
+//
+// A bundle may be an attestation rather than a signature of the artifact, and
+// Verify accepts one of any kind that is about the artifact: a failed test
+// result or a vulnerability report passes like a statement of provenance. When
+// [Report.PayloadType] is not empty, check it and [Report.PredicateType]
+// against what you expect.
+//
+// For other options, or an artifact that is not in memory, use ParseBundle and
 // Bundle.Verify.
 func Verify(bundle, artifact []byte, root *TrustedRoot, id Identity) (*Report, error) {
 	b, err := ParseBundle(bundle, policy.Limits{})
@@ -151,7 +158,9 @@ func (b *Bundle) Verify(artifact Artifact, o *VerifyOptions) (*Report, error) {
 		if s.payload == nil {
 			s.payload = []byte{}
 		}
-		if err := envelopeNames(b.Envelope, c, p.Limits); err != nil {
+		predicate, err := envelopeNames(b.Envelope, c, p.Limits)
+		r.PayloadType, r.PredicateType = b.Envelope.PayloadType, predicate
+		if err != nil {
 			r.fail(CheckArtifact, categoryOf(err), err.Error())
 		} else {
 			r.pass(CheckArtifact)
@@ -424,6 +433,11 @@ func verifyTimestamp(data []byte, root *TrustedRoot, p *policy.Policy, signature
 			last = errs.New(categoryOf(err), "sigstore: "+err.Error())
 			continue
 		}
+		// A chain may list the authority's own certificate: then only its
+		// time-stamps count, not those of others under the same anchor.
+		if !isCA(chain[0]) && (report.Signer == nil || !bytes.Equal(report.Signer.Raw, chain[0].Raw)) {
+			continue
+		}
 		if report.Info == nil || report.Trust != tsp.Trusted && report.Trust != tsp.TrustedUnrevokedUnknown ||
 			!within(report.Info.Time, a.ValidFrom, a.ValidUntil) {
 			continue
@@ -436,4 +450,9 @@ func verifyTimestamp(data []byte, root *TrustedRoot, p *policy.Policy, signature
 		return time.Time{}, unsupported("time-stamp hash")
 	}
 	return time.Time{}, last
+}
+
+func isCA(c *pkix.Certificate) bool {
+	bc, err := c.Extensions.BasicConstraints()
+	return err == nil && bc != nil && bc.CA
 }

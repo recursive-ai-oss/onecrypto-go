@@ -169,6 +169,11 @@ func TestRefusals(t *testing.T) {
 			}
 		}, errs.ErrPolicy, []Check{CheckCertificate}},
 		{"no CT log", v1, func(f *fixture) { root(f).CTLogs = nil }, errs.ErrPolicy, []Check{CheckCertificateTimestamp}},
+		{"CT key of an unknown algorithm", v1, func(f *fixture) {
+			for i := range root(f).CTLogs {
+				root(f).CTLogs[i].KeyDetails = ""
+			}
+		}, errs.ErrUnsupported, []Check{CheckCertificateTimestamp}},
 		{"CT key expired", v1, func(f *fixture) { expire(root(f).CTLogs) }, errs.ErrPolicy, []Check{CheckCertificateTimestamp}},
 		{"CT key swapped", v1, func(f *fixture) {
 			spki, _ := x509.MarshalPKIXPublicKey(&other.PublicKey)
@@ -472,14 +477,14 @@ func TestSubjects(t *testing.T) {
 		`"md5":"00"`:                                        false,
 		`"sha256":"` + right + `","sha256":"` + wrong + `"`: false,
 	} {
-		if err := envelopeNames(statement(digests), c, policy.Limits{}); (err == nil) != ok {
+		if _, err := envelopeNames(statement(digests), c, policy.Limits{}); (err == nil) != ok {
 			t.Errorf("%s: %v", digests, err)
 		}
 	}
-	if err := envelopeNames(&Envelope{PayloadType: "text/plain", Payload: artifact}, c, policy.Limits{}); err != nil {
+	if _, err := envelopeNames(&Envelope{PayloadType: "text/plain", Payload: artifact}, c, policy.Limits{}); err != nil {
 		t.Error(err)
 	}
-	if err := envelopeNames(&Envelope{PayloadType: "text/plain", Payload: []byte("x")}, c, policy.Limits{}); err == nil {
+	if _, err := envelopeNames(&Envelope{PayloadType: "text/plain", Payload: []byte("x")}, c, policy.Limits{}); err == nil {
 		t.Error("another payload accepted")
 	}
 }
@@ -546,4 +551,17 @@ func FuzzCertificateTimestamps(f *testing.F) {
 		_, _ = parseSCTList(list)
 		_, _ = precertificate(tbs)
 	})
+}
+
+// The report tells an attestation from a signature of the artifact.
+func TestReportPredicate(t *testing.T) {
+	for name, want := range map[string]string{"happy-path-intoto-in-dsse-v3": inTotoPayload, "happy-path-v0.3": ""} {
+		r, err := load(t, name).verify()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.PayloadType != want || (r.PredicateType != "") != (want != "") {
+			t.Errorf("%s: payload type %q, predicate type %q", name, r.PayloadType, r.PredicateType)
+		}
+	}
 }

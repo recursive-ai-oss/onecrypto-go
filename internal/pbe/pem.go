@@ -9,13 +9,14 @@ import (
 	"strings"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 // DecryptPEM decrypts the body of a PEM block that carries the DEK-Info header
 // of OpenSSL's older private key files. The key is EVP_BytesToKey over MD5
 // with one iteration and the first eight octets of the IV as the salt. plain
 // works as for [Decrypt].
-func DecryptPEM(dekInfo string, body, password []byte, plain func([]byte) bool) ([]byte, error) {
+func DecryptPEM(m *Meter, dekInfo string, body, password []byte, plain func([]byte) bool) ([]byte, error) {
 	name, ivHex, ok := strings.Cut(dekInfo, ",")
 	if !ok {
 		return nil, malformed()
@@ -36,6 +37,10 @@ func DecryptPEM(dekInfo string, body, password []byte, plain func([]byte) bool) 
 	iv, err := hex.DecodeString(ivHex)
 	if err != nil || len(iv) != blockSize {
 		return nil, malformed()
+	}
+	m.Flag(policy.MD5)
+	if name == "DES-EDE3-CBC" {
+		m.Flag(policy.TripleDESCBC)
 	}
 	var key, d []byte
 	for len(key) < keyLen {

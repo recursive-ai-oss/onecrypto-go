@@ -19,18 +19,21 @@ const (
 )
 
 // derive is HKDF-SHA-256 with a 32-byte output.
-func derive(secret, salt []byte, info string) []byte {
+func derive(secret, salt []byte, info string) ([]byte, error) {
 	key, err := hkdf.Key(sha256.New, secret, salt, info, 32)
 	if err != nil {
-		// Only FIPS mode refuses, for keys under 112 bits, and every secret
-		// here is at least 128.
-		panic("age: HKDF: " + err.Error())
+		// GODEBUG=fips140=only refuses a secret under 112 bits, which the
+		// empty one of the SSH tweak is.
+		return nil, errs.Wrap(errs.ErrPolicy, "age: HKDF is not allowed", err)
 	}
-	return key
+	return key, nil
 }
 
 func payloadAEAD(fileKey, nonce []byte) (cipher.AEAD, error) {
-	key := derive(fileKey, nonce, "payload")
+	key, err := derive(fileKey, nonce, "payload")
+	if err != nil {
+		return nil, err
+	}
 	defer clear(key)
 	return chacha20poly1305.New(key)
 }

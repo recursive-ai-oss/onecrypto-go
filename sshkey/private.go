@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"math/big"
 	"strings"
+	"time"
 
 	"recursiveai.org/go/onecrypto/bcryptpbkdf"
 	"recursiveai.org/go/onecrypto/internal/errs"
@@ -73,6 +74,10 @@ type PrivateKey struct {
 	// Flags and KeyHandle belong to security keys.
 	Flags     uint8
 	KeyHandle []byte
+	// Warnings says what was weak or legacy in the protection of the file: the
+	// decisions of policy.Standard that are not Accepted. Reading enforces none
+	// of them.
+	Warnings []policy.Decision
 }
 
 // String does not show the key, so that printing or logging does not leak it.
@@ -209,6 +214,13 @@ func (o Options) ParsePrivateKey(data, passphrase []byte) (*PrivateKey, error) {
 	clear(plain)
 	if err != nil && encrypted {
 		return nil, pbe.ErrDecrypt
+	}
+	if c, _ := cipherByName(v.Cipher); err == nil && c.cbc {
+		algorithm := map[int]policy.Algorithm{16: policy.AES128CBC, 24: policy.AES192CBC, 32: policy.AES256CBC}[c.key]
+		var p *policy.Policy
+		if d := p.Check(algorithm, policy.Decrypt, time.Time{}); d.Verdict != policy.Accepted {
+			k.Warnings = append(k.Warnings, d)
+		}
 	}
 	return k, err
 }
