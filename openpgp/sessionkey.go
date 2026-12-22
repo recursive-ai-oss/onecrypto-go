@@ -31,6 +31,24 @@ type candidate struct {
 	key       []byte
 	ok        bool
 	recipient *Key
+	// also are further keys that gave the same session key.
+	also []*Key
+}
+
+// certificates returns the primary key fingerprint of the recipient's
+// certificate, and those of all certificates whose keys gave the session key.
+func (c candidate) certificates() (recipient []byte, all [][]byte) {
+	for i, k := range append([]*Key{c.recipient}, c.also...) {
+		if k == nil || k.Certificate() == nil {
+			continue
+		}
+		to := k.Certificate().Fingerprint()
+		if i == 0 {
+			recipient = slices.Clone(to)
+		}
+		all = append(all, to)
+	}
+	return recipient, all
 }
 
 // privateOps are the private operations one recipient key offers: the key of

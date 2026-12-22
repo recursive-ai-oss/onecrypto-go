@@ -10,6 +10,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rsa"
 	"crypto/sha256"
+	"fmt"
 	"io"
 	"slices"
 
@@ -45,7 +46,7 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 		return nil, malformed("recipient: no certificate")
 	}
 	var best *recipient
-	var refused error
+	var refused, refusedQuantum error
 	classical := slices.ContainsFunc(o.ClassicalOnly, func(other *Certificate) bool {
 		return other != nil && slices.Equal(other.Fingerprint(), c.Fingerprint())
 	})
@@ -69,6 +70,9 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 		}
 		if err != nil {
 			refused = err
+			if rank(k) != 0 {
+				refusedQuantum = err
+			}
 			continue
 		}
 		if best == nil || rank(k) > rank(best.key) || rank(k) == rank(best.key) && k.Public.Created >= best.key.Public.Created {
@@ -80,6 +84,11 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 			return nil, refused
 		}
 		return nil, errNoEncryptionKey
+	}
+	// Falling back to the classical key unasked would give up the protection
+	// the holder of the certificate offers.
+	if refusedQuantum != nil && rank(best.key) == 0 {
+		return nil, fmt.Errorf("openpgp: the post-quantum key of a recipient cannot be used, and ClassicalOnly does not name it: %w", refusedQuantum)
 	}
 	best.features = c.preference(o.Time, o.Policy, packet.SubFeatures)
 	best.ciphers = c.preference(o.Time, o.Policy, packet.SubPreferredSymmetric)

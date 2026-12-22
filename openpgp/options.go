@@ -37,6 +37,9 @@ type SignOptions struct {
 	// Revokers are certificates of designated revokers of the signers'
 	// certificates. See [Key.State].
 	Revokers Keyring
+	// intended are the recipients that signatures inside an encrypted message
+	// name, each as a key version octet and a fingerprint.
+	intended [][]byte
 	// LibrePGP allows signing with version 5 keys, whose signatures only
 	// implementations of LibrePGP read.
 	LibrePGP bool
@@ -76,6 +79,16 @@ type VerifyOptions struct {
 	// Policy judges algorithms and keys and sets the limits. Nil means
 	// policy.Standard.
 	Policy *policy.Policy
+	// EncryptedTo is the primary key fingerprint of the certificate that the
+	// signed data was encrypted to. A signature may name its intended
+	// recipients (RFC 9580 5.2.3.36), so that it cannot be passed on as if it
+	// were meant for someone else: it is rejected unless the certificate the
+	// content was encrypted to is one of them. [Decrypt] knows it when a
+	// private key opens the message. Set it for a signature found in content
+	// that was decrypted earlier, as in PGP/MIME, from
+	// [DecryptResult.EncryptedTo], or when decrypting with a session key or a
+	// password. Never set it for content that did not arrive encrypted.
+	EncryptedTo []byte
 }
 
 // Status is the judgement of one signature. The zero value is not valid.
@@ -173,6 +186,11 @@ type SessionKey struct {
 	// packets, whose data packet names the cipher.
 	Cipher packet.CipherAlgorithm
 	Key    []byte
+	// EncryptedTo is the primary key fingerprint of the certificate the key
+	// was opened for, when a private key opened it. Keep it with a stored
+	// session key: without it, decrypting again rejects signatures that name
+	// their intended recipients. See [VerifyOptions.EncryptedTo].
+	EncryptedTo []byte
 }
 
 // String does not show the key.
@@ -207,7 +225,9 @@ type DecryptOptions struct {
 	Verify *VerifyOptions
 	// AllowUnauthenticated reads data without integrity protection (the
 	// Symmetrically Encrypted Data packet), which anyone can alter without
-	// notice. Set it only to recover old messages.
+	// notice. Set it only to recover old messages. With it, a DecryptionKey
+	// whose answers differ between processes can show in the output whether a
+	// session key packet opened.
 	AllowUnauthenticated bool
 	// AllowUnencrypted also reads a signed or literal message that is not
 	// encrypted at all. The result says so in Protection.
@@ -260,6 +280,10 @@ type DecryptResult struct {
 	// RecipientKey is the key that opened the message, nil for a password or
 	// a supplied session key.
 	RecipientKey *Key
+	// EncryptedTo is the primary key fingerprint of the certificate the
+	// message was encrypted to: that of RecipientKey, or what
+	// SessionKey.EncryptedTo said. Nil when neither is known.
+	EncryptedTo []byte
 	// SessionKey is set when DecryptOptions.ExportSessionKey was.
 	SessionKey *SessionKey
 }
@@ -296,6 +320,14 @@ type EncryptOptions struct {
 	ClassicalOnly Keyring
 	// Signers sign inside the encryption.
 	Signers []Signer
+	// NoIntendedRecipients leaves out of those signatures the recipients they
+	// are meant for (RFC 9580 5.2.3.36). By default they are named, so that no
+	// recipient can pass the signed content on to others as if it were meant
+	// for them. Nobody is named when the message has a password, a hidden
+	// recipient, or more than 256 recipients: a signature that names some
+	// would be rejected by the others, and naming a hidden one would reveal
+	// it.
+	NoIntendedRecipients bool
 	// Sign configures those signatures. Its FileName, ModTime and Text apply to
 	// the literal data with or without signers.
 	Sign SignOptions

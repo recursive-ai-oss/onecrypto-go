@@ -88,6 +88,9 @@ type judge struct {
 	now    time.Time
 	policy *policy.Policy
 	checks int
+	// exhausted is set when maxSelfChecks signatures were tried and none was
+	// sound, so that what the holder last said is not known.
+	exhausted bool
 	// revokers are the certificates that designated revokers are looked for
 	// among.
 	revokers Keyring
@@ -139,6 +142,7 @@ func (j *judge) inForce(sigs []*packet.Signature, sub *Key, user *UserID, types 
 	primary := j.cert.Primary
 	for _, s := range list {
 		if j.checks >= maxSelfChecks {
+			j.exhausted = true
 			break
 		}
 		j.checks++
@@ -364,7 +368,7 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 	if _, err := publicKey(k.Public); err != nil {
 		return invalid("unsupported algorithm")
 	}
-	j.checks = 0
+	j.checks, j.exhausted = 0, false
 	b.direct = j.inForce(k.Signatures, nil, nil, packet.SigDirectKey)
 	if b.direct != nil && signatureExpired(b.direct, j.at) {
 		b.direct = nil
@@ -390,6 +394,11 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 		}
 	}
 	b.user = best
+	// Without the newest self-signatures an expiry or a restriction may be
+	// lost, and an older one would bring the key back.
+	if j.exhausted {
+		return invalid("too many self-signatures that do not check")
+	}
 	// RFC 9580 10.1.1: a version 6 key needs a direct key signature.
 	if (k.Public.Version >= 6 && b.direct == nil) || (b.direct == nil && b.user == nil) {
 		return invalid("no self-signature in force")
