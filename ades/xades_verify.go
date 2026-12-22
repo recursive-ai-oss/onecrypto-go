@@ -680,10 +680,10 @@ func (c *examination) trusted(t *token, proof time.Time) error {
 	return nil
 }
 
-// timestamps checks the time-stamps, the latest first, so that each archive
-// time-stamp that holds dates what it covers.
+// timestamps checks the time-stamps, the archive ones first and the latest of
+// them first, so that each archive time-stamp that holds dates what it covers,
+// and nothing else.
 func (c *examination) timestamps() {
-	proof := c.opts.Time
 	process := c.opts.Process
 	if process != ProcessBasic {
 		for _, t := range c.opts.Proofs {
@@ -700,14 +700,11 @@ func (c *examination) timestamps() {
 			if s.kind != kind {
 				continue
 			}
-			if err := c.readStamp(s, proof); err != nil {
+			if err := c.readStamp(s, c.proofFor(s)); err != nil {
 				s.result.Status, s.result.Error = Failed, err
 				continue
 			}
 			s.result.Status = Passed
-			if kind == ArchiveTimestamp && s.token.time.Before(proof) {
-				proof = s.token.time
-			}
 			if s.token.time.Before(c.out.BestSignatureTime) {
 				c.out.BestSignatureTime, c.out.providedProof = s.token.time, false
 			}
@@ -716,6 +713,19 @@ func (c *examination) timestamps() {
 	for _, s := range c.stamps {
 		c.out.Timestamps = append(c.out.Timestamps, s.result)
 	}
+}
+
+// proofFor returns the earliest time s is proven to have existed at: that of
+// the passed archive time-stamps after it, which are over it (EN 319 102-1
+// section 5.6.2.3), and otherwise the time of verification.
+func (c *examination) proofFor(s *stamp) time.Time {
+	proof := c.opts.Time
+	for _, a := range c.passed(ArchiveTimestamp) {
+		if a.position > s.position && a.token.time.Before(proof) {
+			proof = a.token.time
+		}
+	}
+	return proof
 }
 
 // certificate judges the signer's path at the best signature time.
