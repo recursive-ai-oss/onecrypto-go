@@ -5,10 +5,11 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/asn1"
+	"encoding/binary"
 	"errors"
+	"hash/maphash"
 	"math/big"
 	"slices"
-	"strconv"
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
@@ -98,9 +99,14 @@ func (e *engine) index(c *pkix.CRL) *crlIndex {
 	if x.base, err = c.Extensions.DeltaCRLIndicator(); err != nil {
 		x.unusable = "its delta indicator cannot be read"
 	}
-	// Only the serial numbers that can be asked about are kept, so that a long
-	// list costs little more than reading it.
-	listed := map[string]bool{}
+	// Only the serial numbers that can be asked about are kept. Duplicates are
+	// found by comparing seeded hashes, eight octets an entry.
+	var (
+		listed []uint64
+		hash   maphash.Hash
+		buffer []byte
+	)
+	hash.SetSeed(maphash.MakeSeed())
 	var named *pkix.GeneralName
 	issuer := ""
 	for entry := range c.Entries() {
@@ -114,15 +120,23 @@ func (e *engine) index(c *pkix.CRL) *crlIndex {
 		if len(entry.Issuer) > 0 && &entry.Issuer[0] != named {
 			named, issuer = &entry.Issuer[0], issuerKey(entry)
 		}
-		key := serialKey(entry.SerialNumber)
-		id := strconv.Itoa(len(key)) + ":" + key + issuer
-		if listed[id] {
-			x.duplicate = true
+		size := (entry.SerialNumber.BitLen() + 7) / 8
+		buffer = slices.Grow(buffer[:0], 5+size)[:5+size]
+		binary.BigEndian.PutUint32(buffer, uint32(size))
+		buffer[4] = '+'
+		if entry.SerialNumber.Sign() < 0 {
+			buffer[4] = '-'
 		}
-		listed[id] = true
-		if !e.wanted[key] {
+		entry.SerialNumber.FillBytes(buffer[5:])
+		hash.Reset()
+		hash.Write(buffer)
+		hash.WriteString(issuer)
+		listed = append(listed, hash.Sum64())
+		// The same octets as serialKey.
+		if !e.wanted[string(buffer[4:])] {
 			continue
 		}
+		key := string(buffer[4:])
 		// Bounded, so that a repeated serial number costs no more than this.
 		if len(x.entries[key]) < 16 {
 			x.entries[key] = append(x.entries[key], entry)
@@ -130,6 +144,8 @@ func (e *engine) index(c *pkix.CRL) *crlIndex {
 			x.unusable = "it lists one serial number too often"
 		}
 	}
+	slices.Sort(listed)
+	x.duplicate = len(slices.Compact(listed)) != len(listed)
 	return x
 }
 
@@ -169,12 +185,15 @@ func (x *crlIndex) find(c *pkix.CRL, issuer pkix.Name, serial *big.Int) *pkix.Re
 
 func (e *engine) revocationStatus(a *attempt, req request) {
 	n := len(a.path) - 1
+	if n == 0 && !req.nested && a.path[0].cert != nil {
+		e.anchorTarget(a)
+	}
 	for p := range n {
 		// The target of a nested validation signed revocation data.
 		signer := req.nested && p == 0
 		r := e.status(a.path[p], a.path[p+1], a.path[n], req.depth, signer)
 		required := e.o.Revocation == RequireAll || e.o.Revocation == RequireEndEntity && p == 0
-		if r.unchecked {
+		if r.ResponderUnchecked {
 			// RFC 6960 4.2.2.2.1 leaves this to local policy.
 			a.add(RuleRevocation, Warned, p, "RFC 6960 4.2.2.2.1", "the status rests on an OCSP responder whose own status is not known")
 			if required {
@@ -200,6 +219,52 @@ func (e *engine) revocationStatus(a *attempt, req request) {
 			}
 			a.add(RuleRevocation, outcome, p, "RFC 5280 6.3", "the revocation status is not known")
 		}
+	}
+}
+
+// anchorTarget reads the data about a target that is itself trusted, which a
+// revocation still takes back. Nothing requires such data.
+func (e *engine) anchorTarget(a *attempt) {
+	t := a.path[0]
+	name := t.cert.Issuer.MatchKey()
+	var r Revocation
+	// weight orders the answers: a revocation, then data not read, then good.
+	weight := func(r Revocation) int {
+		switch {
+		case r.Status == Revoked:
+			return 3
+		case r.Unread != "":
+			return 2
+		case r.Status == Good:
+			return 1
+		}
+		return 0
+	}
+	tried := 0
+	for i, list := range [2][]*node{e.anchorBy[name], e.byName[name]} {
+		for _, by := range list {
+			if tried >= e.limits.MaxCandidates || !e.signedBy(t, by) {
+				continue
+			}
+			tried++
+			got := e.status(t, by, by, 0, false)
+			// Only an anchor's key can show it good.
+			if i > 0 && got.Status == Good {
+				got.Status = Unknown
+			}
+			if weight(got) >= weight(r) {
+				r = got
+			}
+		}
+	}
+	a.revocation[0] = r
+	switch {
+	case r.Status == Revoked:
+		a.fail(RuleRevocation, 0, "RFC 5280 6.1.3 (a)(3)", "the certificate is revoked")
+	case r.Unread != "":
+		a.add(RuleRevocation, Undecided, 0, "RFC 5280 6.3", "revocation data was not read: "+r.Unread)
+	case r.Status == Unknown:
+		a.add(RuleRevocation, Warned, 0, "RFC 5280 6.3", "the certificate is itself trusted and no revocation data about it was read")
 	}
 }
 
@@ -330,7 +395,7 @@ func (v *evidence) conclude() Revocation {
 		case v.reasons&allReasons == allReasons || v.response:
 			r.Status = Good
 		case v.unchecked:
-			r.Status, r.unchecked = Good, true
+			r.Status, r.ResponderUnchecked = Good, true
 		}
 	}
 	return r
@@ -847,9 +912,12 @@ func (e *engine) directAnswers(v *evidence, s, issuer *node) {
 			signed := func(c *pkix.Certificate, key pkix.PublicKeyInfo) bool {
 				return r.NamesResponder(c) && e.verify("ocsp"+string(sum[:]), key, r.SignatureAlgorithm, r.RawTBS, r.Signature, e.o.DataTime).err == nil
 			}
+			before := e.limitCount
 			if !signed(by, issuer.key) && !slices.ContainsFunc(e.o.TrustedResponders, func(t *pkix.Certificate) bool {
 				return t != nil && signed(t, t.PublicKey)
 			}) {
+				// An answer a limit kept from being checked may revoke.
+				v.limited = v.limited || e.limitCount != before
 				continue
 			}
 			for _, m := range mine {
@@ -963,6 +1031,8 @@ func (e *engine) fromOCSP(v *evidence, used *[2]int, n, issuer, anchor *node, de
 					}
 				case pkix.OCSPGood:
 					switch {
+					case signer.late:
+						v.note("an OCSP responder is not valid at the reference time")
 					case !fresh:
 						v.note("an OCSP response is not current")
 					case s.ThisUpdate.After(n.cert.NotAfter):
@@ -1010,6 +1080,8 @@ type responderResult struct {
 	// self means the responder is the certificate asked about, and unchecked
 	// that its own status is not known.
 	self, unchecked bool
+	// late means the responder can revoke and not vouch.
+	late bool
 	// revokedAt is as in crlSignature.
 	revokedAt time.Time
 }
@@ -1038,30 +1110,45 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 	valid := func(c *pkix.Certificate) bool {
 		return e.inTime(c, r.ProducedAt) && (e.historical() || e.inTime(c, e.o.DataTime))
 	}
+	// One that is not valid at the reference time can report a revocation, and
+	// shows nothing good unless a past time is asked: whoever holds an expired
+	// key can date what it signs as it likes.
+	late := func(c *pkix.Certificate) bool { return !e.o.PastTime && !e.inTime(c, e.o.Time) }
 	disqualified := ""
 	for _, t := range e.o.TrustedResponders {
 		if t != nil && r.NamesResponder(t) && verify(t.PublicKey) {
 			if valid(t) {
-				return responderResult{ok: true, responder: t, self: certNode(t).identity == n.identity}
+				return responderResult{ok: true, responder: t, late: late(t), self: e.node(t).identity == n.identity}
 			}
 			disqualified = untimely
 		}
 	}
-	candidates := slices.Clip(r.Certificates)
+	var named []*node
 	if r.ResponderName != nil {
-		for _, s := range e.byName[r.ResponderName.MatchKey()] {
-			candidates = append(candidates, s.cert)
-		}
+		named = e.byName[r.ResponderName.MatchKey()]
 	}
-	tried := 0
+	tried, matched := 0, 0
 	seen := map[string]bool{}
-	for _, c := range candidates {
+	for i := range len(r.Certificates) + len(named) {
+		var c *pkix.Certificate
+		if i < len(r.Certificates) {
+			c = r.Certificates[i]
+		} else {
+			c = named[i-len(r.Certificates)].cert
+		}
 		// The cheap tests come first: the list in the response is not signed,
 		// and whatever is added to it must not crowd out the responder.
 		if !r.NamesResponder(c) || !c.Issuer.Match(issuer.name) {
 			continue
 		}
-		s := certNode(c)
+		// Every response is matched against every certificate of its
+		// responder's name, and the sender of a message chooses both.
+		if matched >= e.limits.MaxCandidates {
+			e.limit()
+			break
+		}
+		matched++
+		s := e.node(c)
 		info := s.read()
 		if seen[s.id] || !slices.ContainsFunc(info.eku, oidOCSPSigning.Equal) {
 			continue
@@ -1089,7 +1176,7 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 			unread = cmp.Or(unread, "the certificate of its responder holds something that is not processed")
 			continue
 		}
-		result := responderResult{ok: true, responder: c, self: s.identity == n.identity}
+		result := responderResult{ok: true, responder: c, late: late(c), self: s.identity == n.identity}
 		// Its own status: lists, and what the issuer itself answers.
 		status := &evidence{e: e, signer: true}
 		if !e.inUse[s.identity] {
@@ -1108,8 +1195,8 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 		}
 		// RFC 6960 4.2.2.2.1: with no-check the status need not be asked,
 		// though what is known of it still counts.
+		v.limited = v.limited || status.limited
 		if nocheck, err := c.Extensions.OCSPNoCheck(); err != nil || !nocheck {
-			v.limited = v.limited || status.limited
 			if status.unread != "" {
 				v.missed("an OCSP responder's own status: " + status.unread)
 			}
@@ -1126,7 +1213,9 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 // CheckOCSP says what a response tells about cert, issued by issuer, judging
 // the responder's authority, the signature and the freshness by the options.
 // It does not build a path: the caller vouches for issuer. A nil error means
-// the question could be asked; the answer may still be Unknown.
+// the question could be asked; the answer may still be Unknown. A Good answer
+// with ResponderUnchecked set, which is given only when Options.Revocation is
+// RequireNone, comes from a responder that may itself be revoked.
 func CheckOCSP(response *pkix.OCSPBasicResponse, cert, issuer *pkix.Certificate, o *Options) (Revocation, error) {
 	var opts Options
 	if o != nil {
@@ -1144,7 +1233,7 @@ func CheckOCSP(response *pkix.OCSPBasicResponse, cert, issuer *pkix.Certificate,
 	v := &evidence{e: e}
 	var used [2]int
 	e.want(cert)
-	n := certNode(cert)
+	n := e.node(cert)
 	// Lists about the certificate that the caller supplied are read too: what
 	// they revoke counts, although the answer is the response's to give.
 	lists := &evidence{e: e}
@@ -1157,7 +1246,7 @@ func CheckOCSP(response *pkix.OCSPBasicResponse, cert, issuer *pkix.Certificate,
 	v.limited = v.limited || lists.limited
 	v.unread = cmp.Or(v.unread, lists.unread)
 	result := v.conclude()
-	if result.unchecked && opts.Revocation != RequireNone {
+	if result.ResponderUnchecked && opts.Revocation != RequireNone {
 		result.Status = Unknown
 	}
 	return result, nil

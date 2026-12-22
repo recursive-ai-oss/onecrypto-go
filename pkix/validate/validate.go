@@ -15,6 +15,9 @@
 // Valid, whatever [Options.Revocation] and [Options.AllowUnknownRevocation]
 // say.
 //
+// Reading a revocation list allocates many times its size, about forty for a
+// long one, so bound the size of lists taken from elsewhere.
+//
 // As RFC 5280 6.3.3 (f) permits, any certificate under the path's anchor that
 // has a CA's name, and cRLSign or no key usage, may sign that CA's lists.
 //
@@ -148,6 +151,31 @@ func (l Limits) withDefaults() Limits {
 	return l
 }
 
+// Budget bounds the signature checks and search steps of several validations
+// together, such as those of every signer of one message, whose number the
+// sender chooses. They also share what they have checked. As in Limits, work
+// for the caller's data and for embedded data is counted apart. A Budget
+// belongs to validations run one after another: it is not safe for concurrent
+// use.
+type Budget struct {
+	signatures, steps int
+	spent             [2]work
+	signatureCache    map[sharedSigKey]sigResult
+	nodes             map[*pkix.Certificate]*node
+}
+
+// NewBudget returns a budget of this many signature checks and search steps.
+// Zero or less means 2048 and 20000.
+func NewBudget(signatures, steps int) *Budget {
+	if signatures <= 0 {
+		signatures = 2048
+	}
+	if steps <= 0 {
+		steps = 20000
+	}
+	return &Budget{signatures: signatures, steps: steps, signatureCache: map[sharedSigKey]sigResult{}, nodes: map[*pkix.Certificate]*node{}}
+}
+
 // Options says what to trust and what to ask. The zero value trusts nothing,
 // so every validation with it fails.
 type Options struct {
@@ -244,6 +272,9 @@ type Options struct {
 	WebPKI *WebPKI
 
 	Limits Limits
+	// Budget, when not nil, is shared with other validations and bounds them
+	// together, in addition to Limits.
+	Budget *Budget
 }
 
 // Rule names what a finding is about.
@@ -384,9 +415,12 @@ type Revocation struct {
 	// there had been none.
 	Unread       string
 	LimitReached bool
-	// unchecked means Good rests on a responder whose own status is not known,
-	// and compromised that a revocation found names a compromise.
-	unchecked, compromised bool
+	// ResponderUnchecked means Good rests on a delegated OCSP responder whose
+	// own revocation status nothing showed (RFC 6960 4.2.2.2.1 leaves that to
+	// local policy).
+	ResponderUnchecked bool
+	// compromised means a revocation found names a compromise.
+	compromised bool
 }
 
 // Certificate is one member of a path.
@@ -394,7 +428,8 @@ type Certificate struct {
 	// Certificate is nil for an anchor given as a name and key.
 	Certificate *pkix.Certificate
 	Anchor      bool
-	// Revocation is not looked up for the anchor.
+	// Revocation is not looked up for an anchor above the target. A target
+	// that is itself an anchor is looked up in the data supplied.
 	Revocation Revocation
 }
 
@@ -413,7 +448,8 @@ type Report struct {
 	ChainVerdict Verdict
 	UsageVerdict Verdict
 	// Revocation is the worst status of the certificates below the anchor:
-	// revoked, else unknown, else good. Unknown when there is no path.
+	// revoked, else unknown, else good. Unknown when there is no path. For a
+	// target that is itself an anchor it is what the supplied data says.
 	Revocation Status
 	// Chain is the accepted path, or else the one that got furthest, target
 	// first and anchor last. It is empty when no path reaches an anchor.

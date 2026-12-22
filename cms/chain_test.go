@@ -21,7 +21,7 @@ func FuzzRevocationChoice(f *testing.F) {
 	f.Add([]byte{0x30, 0x00})
 	v := newVerifier(nil)
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		if crl, response := v.revocationChoice(raw); crl != nil && response != nil {
+		if crl, response := revocationChoice(raw, v.limits); crl != nil && response != nil {
 			t.Fatal("one choice read as two")
 		}
 	})

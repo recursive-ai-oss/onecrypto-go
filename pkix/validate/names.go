@@ -213,6 +213,7 @@ func (e *engine) checkNames(a *attempt, p int, n *node, constraints []*pkix.Name
 			cost := int64(count+1) + (int64(g.size)*int64(count)+int64(c.size))/64
 			if cost > int64(*budget) {
 				*budget = -1
+				e.limit()
 				fail("too many name comparisons")
 				a.add(RuleLimit, Undecided, p, ref, "too many name comparisons")
 				return

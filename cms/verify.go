@@ -47,6 +47,13 @@ type VerifyOptions struct {
 	// trusted. The zero value, validate.RequireNone, trusts a chain with an
 	// unknown status and says so in the result.
 	Revocation validate.Scope
+	// PathLimits bounds the work of path validation; zero fields mean the
+	// defaults of validate.Limits. MaxSignatures and MaxSearchSteps are also
+	// totals for the whole message, over all signers and countersigners,
+	// counted apart for the caller's revocation data and the message's; the
+	// totals default to 2048 and 20000. A signer the budget does not reach is
+	// ChainUnknown with an error matching onecrypto.ErrLimit.
+	PathLimits validate.Limits
 	// SignatureOnly checks the signatures and decides no trust. Success then
 	// says nothing about who signed: anyone can make a certificate with any
 	// name.
@@ -508,6 +515,8 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 	var unverified *ruleError
 	verified, holds := false, false
 	warnings := slices.Clip(r.Warnings)
+	// kept is the result under the certificate reported so far.
+	var kept *SignerResult
 	for _, c := range candidates {
 		// A signature can hold under a certificate the signer did not name,
 		// which the checks tell apart.
@@ -532,6 +541,13 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 		}
 		if trust && first == nil {
 			v.checkChain(r)
+			// Anyone can add a certificate with the same identifier. Only
+			// one that tells more may take the place of the one before.
+			if kept != nil && !replaces(r, kept) {
+				*r = *kept
+			}
+			snapshot := *r
+			kept = &snapshot
 		}
 		// Another certificate with the same identifier may be the trusted one.
 		if !trust || first != nil || r.Chain == ChainTrusted {
@@ -551,6 +567,17 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 	}
 	r.SignatureValid = true
 	return r
+}
+
+// replaces reports whether what was found under another certificate says
+// more than what was found before: a revocation gives way only to a
+// certificate that is trusted and known to be unrevoked, anything else only to
+// one that is trusted or revoked.
+func replaces(next, kept *SignerResult) bool {
+	if kept.Revocation == RevocationRevoked {
+		return next.Chain == ChainTrusted && next.Revocation == RevocationGood
+	}
+	return next.Chain == ChainTrusted || next.Revocation == RevocationRevoked
 }
 
 // noteVerified records the checks on the certificate that verified.
