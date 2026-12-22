@@ -1,0 +1,282 @@
+package pdf
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"recursiveai.org/go/onecrypto/ades"
+	"recursiveai.org/go/onepdf"
+)
+
+// VerifyOptions holds what to trust and what to require. The zero value trusts
+// nothing, so that no signature is valid without Roots or TrustedLists, and
+// requires the revocation status of every certificate to be known.
+type VerifyOptions struct {
+	ades.VerifyOptions
+	// Password of an encrypted file.
+	Password string
+	// SkipChangeAnalysis does not compare later revisions with the signed
+	// ones. A signature followed by further data is then not valid, since
+	// nothing can be said about what was changed.
+	SkipChangeAnalysis bool
+}
+
+// Signature is what was found out about one signature or document time-stamp.
+// The embedded Outcome is the verdict: a file changed in a way the signature
+// does not permit is never TotalPassed.
+type Signature struct {
+	ades.PAdESSignature
+	ByteRange [4]int64
+	// RevisionEnd is the offset at which the signed revision ends.
+	RevisionEnd int64
+	// Uncovered is the number of bytes of the file beyond the signed revision,
+	// or the length of the file when the ByteRange cannot be relied on.
+	Uncovered int64
+	// LaterRevisions is set when those bytes are more than white space: the
+	// signature does not cover the whole file.
+	LaterRevisions bool
+	// Changes lists what was changed after the signed revision.
+	Changes []Change
+	// DisallowedChanges is set when one of the changes is not permitted.
+	DisallowedChanges bool
+}
+
+// Valid reports whether the signature verifies, its signer is trusted and the
+// file was not changed against it.
+func (s *Signature) Valid() bool { return s.Indication == ades.TotalPassed }
+
+// CoversDocument reports whether the signature covers the file to its end.
+func (s *Signature) CoversDocument() bool {
+	return s.RevisionEnd > 0 && !s.LaterRevisions && !errors.Is(s.Error, ErrByteRange)
+}
+
+// Store counts the entries of the document security store.
+type Store struct {
+	Present                           bool
+	Certificates, CRLs, OCSPResponses int
+}
+
+// Result is the outcome of verifying a file.
+type Result struct {
+	// Signatures are in the order they were made.
+	Signatures []*Signature
+	Store      Store
+}
+
+// signed reports whether the file has a signature besides document
+// time-stamps, which alone sign nothing.
+func (r *Result) signed() bool {
+	return r != nil && slices.ContainsFunc(r.Signatures, func(s *Signature) bool { return !s.DocumentTimestamp })
+}
+
+// AllValid reports whether the file has a signature and each signature and
+// document time-stamp is valid.
+func (r *Result) AllValid() bool {
+	return r.signed() && !slices.ContainsFunc(r.Signatures, func(s *Signature) bool { return !s.Valid() })
+}
+
+// Report returns the outcome as an ETSI TS 119 102-2 validation report.
+func (r *Result) Report() ([]byte, error) {
+	var all ades.PAdESResult
+	if r != nil {
+		for _, s := range r.Signatures {
+			all.Signatures = append(all.Signatures, &s.PAdESSignature)
+		}
+	}
+	return all.Report()
+}
+
+// Verify verifies the signatures and document time-stamps of a PDF file.
+//
+// The error is nil only when there is at least one signature and each entry is
+// valid. A file without a signature, even one with document time-stamps, is
+// [ErrNoSignatures]. The result is returned with the error whenever the file
+// could be read.
+func Verify(file []byte, opts *VerifyOptions) (result *Result, err error) {
+	defer guard(&err)
+	v, err := verify(context.Background(), file, opts)
+	if err != nil {
+		return nil, err
+	}
+	return v.result, v.verdict()
+}
+
+// verification is a verified file, with what augmentation needs of it.
+type verification struct {
+	reader  *reader
+	result  *Result
+	options ades.VerifyOptions
+	// inner is what package ades found about the signatures it was given.
+	inner *ades.PAdESResult
+}
+
+func (v *verification) verdict() error {
+	if !v.result.signed() {
+		return ErrNoSignatures
+	}
+	for _, s := range v.result.Signatures {
+		if !s.Valid() {
+			return s.Error
+		}
+	}
+	return nil
+}
+
+// judged returns the signatures whose layout can be relied on, as package ades
+// takes them, and their positions.
+func judged(fields []*Field) (given []ades.PDFSignature, at []int) {
+	for i, f := range fields {
+		content, err := f.SignedData()
+		if err != nil {
+			continue
+		}
+		given = append(given, ades.PDFSignature{
+			Field: f.Name, SubFilter: f.SubFilter, Contents: f.Contents, SignedContent: content,
+			RevisionEnd: f.RevisionEnd, SigningTime: f.SigningTime,
+		})
+		at = append(at, i)
+	}
+	return given, at
+}
+
+func verify(ctx context.Context, file []byte, opts *VerifyOptions) (*verification, error) {
+	var o VerifyOptions
+	if opts != nil {
+		o = *opts
+	}
+	r, err := openReader(ctx, file, &ReadOptions{Password: o.Password, MaxSignatures: o.Limits.MaxSignatures})
+	if err != nil {
+		return nil, err
+	}
+	v := &verification{reader: r, options: o.VerifyOptions, result: &Result{Signatures: make([]*Signature, len(r.fields))}}
+	store, present := readStore(r.doc)
+	v.result.Store = Store{present, len(store.Certificates), len(store.CRLs), len(store.OCSPResponses)}
+
+	given, at := judged(r.fields)
+	if len(given) > 0 {
+		inner, err := ades.VerifyPAdES(given, store, &o.VerifyOptions)
+		if inner == nil {
+			return nil, err
+		}
+		v.inner = inner
+		for j, s := range inner.Signatures {
+			var reason *ades.VerifyError
+			if errors.As(s.Error, &reason) {
+				reason.Signature = at[j]
+			}
+			v.result.Signatures[at[j]] = &Signature{PAdESSignature: *s}
+		}
+	}
+	for i, f := range r.fields {
+		s := v.result.Signatures[i]
+		if s == nil {
+			s = &Signature{PAdESSignature: ades.PAdESSignature{
+				Field: f.Name, SubFilter: f.SubFilter, DocumentTimestamp: f.DocumentTimestamp(),
+			}}
+			s.fail(i, ades.TotalFailed, ades.FormatFailure, f.Err)
+			v.result.Signatures[i] = s
+		}
+		s.ByteRange, s.RevisionEnd = f.ByteRange, f.RevisionEnd
+	}
+
+	// Later signatures first: what an earlier one permits depends on them.
+	// From signature dictionary to the field it was verified in.
+	passed := map[int]int{}
+	for i := len(r.fields) - 1; i >= 0; i-- {
+		f, s := r.fields[i], v.result.Signatures[i]
+		if f.Err != nil {
+			// Nothing of the file is known to be covered.
+			s.Uncovered = int64(len(file))
+			continue
+		}
+		s.Uncovered = int64(len(file)) - f.RevisionEnd
+		s.LaterRevisions = !blank(file[f.RevisionEnd:])
+		if s.LaterRevisions {
+			if o.SkipChangeAnalysis {
+				s.fail(i, ades.Indeterminate, ades.SigConstraintsFailure, fmt.Errorf("%w: later revisions were not analysed", ErrModified))
+			} else {
+				refused, err := r.changes(ctx, f, s, passed)
+				if err != nil {
+					return nil, err
+				}
+				if refused != nil {
+					s.DisallowedChanges = true
+					s.fail(i, ades.Indeterminate, ades.SigConstraintsFailure, fmt.Errorf("%w: %s", ErrModified, refused.Description))
+				}
+			}
+		}
+		if s.Valid() {
+			passed[f.object] = f.widget
+		}
+	}
+	return v, nil
+}
+
+// fail records that the signature did not pass. A verdict already against it is
+// kept.
+func (s *Signature) fail(i int, indication ades.Indication, sub ades.SubIndication, err error) {
+	if s.Error != nil {
+		return
+	}
+	// The qualification was for a signature that passed.
+	if s.Qualification != "" {
+		s.Qualification = ades.QualificationIndeterminate
+	}
+	s.Indication, s.SubIndication = indication, sub
+	s.Error = &ades.VerifyError{Signature: i, Indication: indication, SubIndication: sub, Err: err}
+}
+
+func blank(b []byte) bool {
+	return len(bytes.TrimLeft(b, "\r\n \t\x00\f")) == 0
+}
+
+// changes fills in what was changed after the revision of f, and returns the
+// first change the signature does not permit.
+func (r *reader) changes(ctx context.Context, f *Field, s *Signature, passed map[int]int) (*Change, error) {
+	var refused *Change
+	outside := func(why string) {
+		c := Change{Kind: ChangeOther, Description: why}
+		s.Changes = append(s.Changes, c)
+		if refused == nil {
+			refused = &c
+		}
+	}
+	// What a reader could take differently from the parser used here is not
+	// compared, but refused.
+	revisions := r.doc.Revisions()
+	if slices.ContainsFunc(revisions, func(v onepdf.Revision) bool { return v.XRefOffset() < 0 }) {
+		outside("the file is damaged, so later changes cannot be ruled out")
+		return refused, nil
+	}
+	if last := revisions[len(revisions)-1].EndOffset(); last >= 0 && last < int64(len(r.file)) && !blank(r.file[last:]) {
+		outside("data follows the last revision")
+	}
+	changes, first, err := compare(ctx, f.signed, r.doc)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range []*onepdf.Document{f.signed, r.doc} {
+		if slices.ContainsFunc(d.Diagnostics(), func(x onepdf.Diagnostic) bool { return x.Severity != onepdf.DiagInfo }) {
+			outside("the file is damaged, so later changes cannot be ruled out")
+			break
+		}
+	}
+	for _, c := range changes {
+		if c.needs != 0 && c.Allowed && (c.field == 0 || passed[c.needs] != c.field) {
+			c.Allowed = false
+			c.Description = "a visible signature that does not verify was added"
+			if refused == nil {
+				x := c
+				refused = &x
+			}
+		}
+		s.Changes = append(s.Changes, c)
+	}
+	if refused == nil {
+		refused = first
+	}
+	return refused, nil
+}
