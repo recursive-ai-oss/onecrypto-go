@@ -22,8 +22,11 @@ import (
 	"strings"
 	"time"
 
+	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/x448"
 )
 
 // Parsing limits of this package.
@@ -267,16 +270,73 @@ func publicKeyOf(e der.Element) (PublicKeyInfo, error) {
 	return p, nil
 }
 
-// Key returns the key as a standard library type: *rsa.PublicKey,
-// *ecdsa.PublicKey, ed25519.PublicKey or *ecdh.PublicKey (X25519). Other keys
-// return an error matching onecrypto.ErrUnsupported, as do encodings the
-// standard library rejects, such as points that are not on their curve.
+// Key returns the key as *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey,
+// *ecdh.PublicKey (X25519), or for the keys the standard library has no type
+// for, ed448.PublicKey, *x448.PublicKey or *brainpool.PublicKey.
+//
+// Other keys return an error matching onecrypto.ErrUnsupported, as do
+// encodings the standard library rejects, such as points that are not on their
+// curve. A malformed Ed448, X448 or Brainpool key matches
+// onecrypto.ErrFormat. As with Ed25519, an Ed448 key is checked for length
+// only here; verification refuses one that is not a point.
 func (p PublicKeyInfo) Key() (crypto.PublicKey, error) {
+	if k, ok, err := p.ownKey(); ok {
+		return k, err
+	}
 	k, err := x509.ParsePKIXPublicKey(p.Raw)
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrUnsupported, "pkix: public key not usable", err)
 	}
 	return k, nil
+}
+
+var (
+	oidX448        = asn1.ObjectIdentifier{1, 3, 101, 111}
+	oidEd448       = asn1.ObjectIdentifier{1, 3, 101, 113}
+	oidECPublicKey = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}
+)
+
+// ownKey reads the keys the standard library has no type for. ok is false for
+// every other key.
+func (p PublicKeyInfo) ownKey() (key crypto.PublicKey, ok bool, err error) {
+	switch a := p.Algorithm; {
+	case a.Algorithm.Equal(oidEd448), a.Algorithm.Equal(oidX448):
+		// RFC 8410 section 3: the parameters are absent.
+		if a.Parameters != nil {
+			return nil, true, malformed("public key: parameters")
+		}
+		if a.Algorithm.Equal(oidX448) {
+			k, err := x448.NewPublicKey(p.PublicKey)
+			if err != nil {
+				return nil, true, err
+			}
+			return k, true, nil
+		}
+		if len(p.PublicKey) != ed448.PublicKeySize {
+			return nil, true, malformed("Ed448 public key")
+		}
+		return ed448.PublicKey(bytes.Clone(p.PublicKey)), true, nil
+	case a.Algorithm.Equal(oidECPublicKey):
+		// RFC 5480 2.1.1: the curve is named.
+		e, err := parseOptions.Decode(a.Parameters)
+		if err != nil {
+			return nil, false, nil
+		}
+		id, err := oidOf(e)
+		if err != nil {
+			return nil, false, nil
+		}
+		for _, c := range []*brainpool.Curve{brainpool.P256r1(), brainpool.P384r1(), brainpool.P512r1()} {
+			if id.Equal(c.OID()) {
+				k, err := brainpool.NewPublicKey(c, p.PublicKey)
+				if err != nil {
+					return nil, true, err
+				}
+				return k, true, nil
+			}
+		}
+	}
+	return nil, false, nil
 }
 
 // Extension is a certificate extension (RFC 5280 4.2).
