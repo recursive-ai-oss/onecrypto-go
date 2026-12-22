@@ -87,6 +87,12 @@ const (
 // [Strict] rejects it.
 const RSAOAEPSHA1 Algorithm = "RSAES-OAEP-SHA-1"
 
+// RSAPKCS1v15 is RSAES-PKCS1-v1_5 key transport, judged when it is written.
+// Its padding is the one of Bleichenbacher's attack on the recipient:
+// [Standard] flags it and [Strict] rejects it. Reading it is controlled by
+// the decryption options of each format, not by this rule.
+const RSAPKCS1v15 Algorithm = "RSAES-PKCS1-v1_5"
+
 // Hash-based signature key types (FIPS 205, RFC 8554 and RFC 8391).
 const (
 	SLHDSASHA2128s  Algorithm = "SLH-DSA-SHA2-128s"
@@ -589,6 +595,7 @@ func Standard() *Policy {
 		MD5:       {New: Rejected, Existing: Rejected, Reason: "MD5 collisions are practical", Reference: refMD5},
 		AES128CBC: cbc, AES192CBC: cbc, AES256CBC: cbc,
 		RSAOAEPSHA1:  {New: Flagged, Existing: Flagged, Reason: "SHA-1 is legacy, kept for readers that know no other RSAES-OAEP", Reference: refSHA1},
+		RSAPKCS1v15:  {New: Flagged, Existing: Flagged, Reason: "the padding invites chosen-ciphertext attacks on the recipient", Reference: "RFC 8017 7.2"},
 		TripleDESCBC: legacy, RC2CBC: legacy,
 		DSA:  {New: Rejected, Existing: Flagged, Reason: "DSA is withdrawn for new signatures", Reference: "FIPS 186-5"},
 		P224: {New: Flagged, Existing: Accepted, Reason: "below 128-bit security", Reference: "NIST SP 800-57 Part 1"},

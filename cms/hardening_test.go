@@ -446,3 +446,22 @@ func TestCountLimitsAllocateLittle(t *testing.T) {
 		}
 	}
 }
+
+// PKCS #1 v1.5 key transport is written when asked for by name, and only then.
+func TestEncryptPKCS1v15(t *testing.T) {
+	key := recipientKey(t, "rsa")
+	for _, asked := range []bool{false, true} {
+		msg, err := cms.EncryptBytes([]byte("x"), []cms.Recipient{{Certificate: key.Certificate, PKCS1v15: asked}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// RefusePKCS1v15 tells which was written.
+		_, _, err = cms.DecryptBytes(msg, []cms.RecipientKey{key}, &cms.DecryptOptions{RefusePKCS1v15: true})
+		if errors.Is(err, onecrypto.ErrPolicy) != asked {
+			t.Error("asked", asked, err)
+		}
+		if got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{key}, nil); err != nil || string(got) != "x" {
+			t.Error("asked", asked, err)
+		}
+	}
+}

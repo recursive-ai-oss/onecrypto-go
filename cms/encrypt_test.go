@@ -234,19 +234,21 @@ func TestEncryptRefuses(t *testing.T) {
 		o    cms.EncryptOptions
 		want error
 	}{
-		"no recipients":   {nil, cms.EncryptOptions{}, onecrypto.ErrFormat},
-		"empty recipient": {[]cms.Recipient{{}}, cms.EncryptOptions{}, onecrypto.ErrFormat},
-		"two kinds":       {[]cms.Recipient{{Certificate: rsa, KEK: testKEK}}, cms.EncryptOptions{}, onecrypto.ErrFormat},
-		"KEK length":      {[]cms.Recipient{{KEK: testKEK[:20], KeyID: []byte("k")}}, cms.EncryptOptions{}, onecrypto.ErrFormat},
-		"no KeyID":        {[]cms.Recipient{{KEK: testKEK}}, cms.EncryptOptions{}, onecrypto.ErrFormat},
-		"3DES":            {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.TripleDESCBC}, onecrypto.ErrPolicy},
-		"ChaCha20":        {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.ChaCha20Poly1305}, onecrypto.ErrUnsupported},
-		"CBC, strict":     {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.AES256CBC, Policy: policy.Strict()}, onecrypto.ErrPolicy},
-		"SHA-1 OAEP":      {[]cms.Recipient{{Certificate: rsa, OAEPHash: 3}}, cms.EncryptOptions{Policy: policy.Strict()}, onecrypto.ErrPolicy},
-		"key usage":       {[]cms.Recipient{{Certificate: noSigning}}, cms.EncryptOptions{}, onecrypto.ErrPolicy},
-		"few iterations":  {[]cms.Recipient{{Password: []byte("p"), Iterations: 10}}, cms.EncryptOptions{}, onecrypto.ErrPolicy},
-		"auth attributes": {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.AES256CBC, AuthAttributes: []cms.Attribute{note}}, onecrypto.ErrFormat},
-		"reserved":        {[]cms.Recipient{kek}, cms.EncryptOptions{AuthAttributes: []cms.Attribute{note}}, onecrypto.ErrFormat},
+		"no recipients":      {nil, cms.EncryptOptions{}, onecrypto.ErrFormat},
+		"empty recipient":    {[]cms.Recipient{{}}, cms.EncryptOptions{}, onecrypto.ErrFormat},
+		"two kinds":          {[]cms.Recipient{{Certificate: rsa, KEK: testKEK}}, cms.EncryptOptions{}, onecrypto.ErrFormat},
+		"KEK length":         {[]cms.Recipient{{KEK: testKEK[:20], KeyID: []byte("k")}}, cms.EncryptOptions{}, onecrypto.ErrFormat},
+		"no KeyID":           {[]cms.Recipient{{KEK: testKEK}}, cms.EncryptOptions{}, onecrypto.ErrFormat},
+		"3DES":               {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.TripleDESCBC}, onecrypto.ErrPolicy},
+		"ChaCha20":           {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.ChaCha20Poly1305}, onecrypto.ErrUnsupported},
+		"CBC, strict":        {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.AES256CBC, Policy: policy.Strict()}, onecrypto.ErrPolicy},
+		"v1.5 under strict":  {[]cms.Recipient{{Certificate: rsa, PKCS1v15: true}}, cms.EncryptOptions{Policy: policy.Strict()}, onecrypto.ErrPolicy},
+		"v1.5 with OAEPHash": {[]cms.Recipient{{Certificate: rsa, PKCS1v15: true, OAEPHash: 5}}, cms.EncryptOptions{}, onecrypto.ErrFormat},
+		"SHA-1 OAEP":         {[]cms.Recipient{{Certificate: rsa, OAEPHash: 3}}, cms.EncryptOptions{Policy: policy.Strict()}, onecrypto.ErrPolicy},
+		"key usage":          {[]cms.Recipient{{Certificate: noSigning}}, cms.EncryptOptions{}, onecrypto.ErrPolicy},
+		"few iterations":     {[]cms.Recipient{{Password: []byte("p"), Iterations: 10}}, cms.EncryptOptions{}, onecrypto.ErrPolicy},
+		"auth attributes":    {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.AES256CBC, AuthAttributes: []cms.Attribute{note}}, onecrypto.ErrFormat},
+		"reserved":           {[]cms.Recipient{kek}, cms.EncryptOptions{AuthAttributes: []cms.Attribute{note}}, onecrypto.ErrFormat},
 	} {
 		var out bytes.Buffer
 		if err := cms.Encrypt(&out, bytes.NewReader([]byte("x")), c.to, &c.o); !errors.Is(err, c.want) || out.Len() != 0 {
