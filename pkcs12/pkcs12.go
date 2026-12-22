@@ -28,6 +28,7 @@ import (
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/pbe"
+	"recursiveai.org/go/onecrypto/internal/spkid"
 	"recursiveai.org/go/onecrypto/pkcs8"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
@@ -99,8 +100,9 @@ type Attributes struct {
 type Key struct {
 	Attributes
 	Info *pkcs8.PrivateKeyInfo
-	// Unshrouded marks a key bag that is not encrypted by itself. Writing
-	// such a key stores it in the clear; leave it false.
+	// Unshrouded marks a key that sat unprotected in the file: in a key bag
+	// that neither it nor its safe encrypted. Writing such a key stores it in
+	// the clear; set it to false to protect the key.
 	Unshrouded bool
 }
 
@@ -139,29 +141,43 @@ type File struct {
 	Secrets      []*Secret
 	// MAC says how the file that was read was protected.
 	MAC MACType
+	// Warnings says what was weak or legacy in the protection of the file that
+	// was read: the decisions of policy.Standard that are not Accepted.
+	// Reading enforces none of them, so one may be Rejected.
+	Warnings []policy.Decision
 }
 
-// CertificateFor returns the certificate of a key: the one with the same local
-// key identifier, or else the one with the key's public key. It returns nil
-// when there is none.
+// CertificateFor returns the certificate of a key: one holding the key's public
+// key, preferably the one with the same local key identifier. The identifier
+// alone decides only for a key whose public key cannot be worked out. It
+// returns nil when there is none.
 func (f *File) CertificateFor(k *Key) *Certificate {
-	if len(k.LocalKeyID) > 0 {
-		for _, c := range f.Certificates {
-			if slices.Equal(c.LocalKeyID, k.LocalKeyID) {
+	var want string
+	if spki, err := k.Info.MarshalPublicKey(); err == nil {
+		if p, err := pkix.ParsePublicKeyInfo(spki); err == nil {
+			want = spkid.Of(p)
+		}
+	}
+	var first *Certificate
+	for _, c := range f.Certificates {
+		sameID := len(k.LocalKeyID) > 0 && slices.Equal(c.LocalKeyID, k.LocalKeyID)
+		if want == "" {
+			if sameID {
 				return c
 			}
+			continue
 		}
-	}
-	spki, err := k.Info.MarshalPublicKey()
-	if err != nil {
-		return nil
-	}
-	for _, c := range f.Certificates {
-		if p, err := pkix.ParseCertificate(c.Raw); err == nil && slices.Equal(p.PublicKey.Raw, spki) {
+		if p, err := pkix.ParseCertificate(c.Raw); err != nil || spkid.Of(p.PublicKey) != want {
+			continue
+		}
+		if sameID {
 			return c
 		}
+		if first == nil {
+			first = c
+		}
 	}
-	return nil
+	return first
 }
 
 // New returns a File holding one key, its certificate and the chain above it.
@@ -359,6 +375,9 @@ func verifyMAC(meter *pbe.Meter, m macData, authSafe, password []byte) (MACType,
 		return HMAC, nil, errs.New(errs.ErrUnsupported, "pkcs12: unsupported MAC algorithm")
 	}
 	newHash := macHashes[i].newHash
+	if macHashes[i].hash == crypto.SHA1 {
+		meter.Flag(policy.SHA1)
+	}
 	if err := meter.Salt(m.salt); err != nil {
 		return HMAC, nil, err
 	}
@@ -404,6 +423,9 @@ func verifyPBMAC1(meter *pbe.Meter, m macData, authSafe, password []byte) error 
 	var newHash func() hash.Hash
 	for _, h := range hmacOIDs {
 		if h.oid.Equal(scheme.Algorithm) {
+			if h.hash == crypto.SHA1 {
+				meter.Flag(policy.SHA1)
+			}
 			for _, mh := range macHashes {
 				if mh.hash == h.hash {
 					newHash = mh.newHash
@@ -494,6 +516,7 @@ func (o Options) Parse(data, password []byte) (*File, error) {
 			return nil, err
 		}
 	}
+	r.file.Warnings = meter.Warnings
 	return r.file, nil
 }
 
@@ -503,6 +526,8 @@ type reader struct {
 	password pbe.Password
 	file     *File
 	bags     int
+	// encrypted says that the safe being read was encrypted.
+	encrypted bool
 }
 
 func (r *reader) safe(e der.Element) error {
@@ -511,6 +536,7 @@ func (r *reader) safe(e der.Element) error {
 		return err
 	}
 	var safeContents []byte
+	r.encrypted = id.Equal(oidEncryptedData)
 	switch {
 	case id.Equal(oidData):
 		if safeContents, err = octets(content); err != nil {
@@ -638,7 +664,7 @@ func (r *reader) bag(id asn1.ObjectIdentifier, value der.Element, a Attributes) 
 		if err != nil {
 			return err
 		}
-		r.file.Keys = append(r.file.Keys, &Key{Attributes: a, Info: info, Unshrouded: true})
+		r.file.Keys = append(r.file.Keys, &Key{Attributes: a, Info: info, Unshrouded: !r.encrypted})
 	case id.Equal(oidShroudedKeyBag):
 		f, err := children(value, 2, 2)
 		if err != nil {

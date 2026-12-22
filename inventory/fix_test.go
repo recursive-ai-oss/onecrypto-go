@@ -20,8 +20,10 @@ import (
 
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/openpgp"
+	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/pkcs8"
 	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/sshkey"
 )
 
@@ -564,5 +566,87 @@ func TestReSignTimestamp(t *testing.T) {
 	}
 	if _, err := os.Stat(s.Out); err == nil {
 		t.Error("a refused fix wrote a file")
+	}
+}
+
+func TestRotateOpenPGPSubkey(t *testing.T) {
+	dir := t.TempDir()
+	old, err := openpgp.Generate(&openpgp.GenerateOptions{UserIDs: []string{"old"}, Time: fixTime.AddDate(0, -1, 0), Passphrase: []byte("old")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := old.Armored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := Request{Verb: Rotate, Path: put(t, dir, "key.asc", secret), Time: fixTime, Apply: true}
+	refused(t, dir, q, MissingInput)
+	q.Password = []byte("wrong")
+	refused(t, dir, q, WrongKey)
+	q.Password, q.Target = []byte("old"), "ml-kem-768"
+	refused(t, dir, q, UnsupportedTarget)
+	q.Target, q.NewPassphrase = "", []byte("new")
+	r := fix(t, q)
+	if len(r.Files) != 2 {
+		t.Fatal(r.Files)
+	}
+	ring, err := openpgp.ParseCertificates(readFile(t, r.Files[0]), policy.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every secret key, old and new, is under the new passphrase.
+	if _, err := ring[0].RemovePassphrases([]byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range ring[0].Keys() {
+		if k.Secret.Protection.Usage != 0 {
+			t.Error("still locked")
+		}
+	}
+	published, err := openpgp.ParseCertificates(readFile(t, r.Files[1]), policy.Limits{})
+	if err != nil || published[0].HasSecret() {
+		t.Fatal("public file", err)
+	}
+	if keys := published[0].EncryptionKeys(fixTime, nil); !slices.ContainsFunc(keys, func(k *openpgp.Key) bool { return k.Algorithm() == packet.MLKEM768X25519 }) {
+		t.Fatal("no new subkey")
+	}
+	// A second run leaves it alone.
+	q.Path, q.Password, q.NewPassphrase = r.Files[0], []byte("new"), nil
+	if again := fix(t, q); len(again.Files) != 0 {
+		t.Fatal(again.Files)
+	}
+}
+
+func TestRotateOpenPGPPrimary(t *testing.T) {
+	dir := t.TempDir()
+	secret, old := newPGPKey(t, "old")
+	q := Request{Verb: Rotate, Path: put(t, dir, "key.asc", secret), Target: "ml-dsa-65", Time: fixTime, Apply: true}
+	r := fix(t, q)
+	if len(r.Files) != 3 {
+		t.Fatal(r.Files)
+	}
+	ring, err := openpgp.ParseCertificates(readFile(t, r.Files[0]), policy.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := ring[0]
+	if next.Primary.Algorithm() != packet.MLDSA65Ed25519 || len(next.UserIDs) != 1 || next.UserIDs[0].ID != "old" {
+		t.Fatal("new key")
+	}
+	certified := false
+	for _, s := range next.UserIDs[0].Signatures {
+		certified = certified || next.VerifyCertification(next.UserIDs[0], s, old, nil) == nil
+	}
+	if !certified {
+		t.Error("not certified by the old key")
+	}
+	if state := old.Primary.State(fixTime, nil); !state.Valid {
+		t.Fatal(state.Reason)
+	}
+	if err := old.AddRevocation(readFile(t, r.Files[2])); err != nil {
+		t.Fatal(err)
+	}
+	if state := old.Primary.State(fixTime, nil); !state.Revoked {
+		t.Error("the revocation does not revoke")
 	}
 }

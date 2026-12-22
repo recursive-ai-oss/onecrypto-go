@@ -3,11 +3,13 @@ package openpgp
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"testing"
 	"time"
 
 	"recursiveai.org/go/onecrypto"
+	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -124,6 +126,32 @@ func TestCompressed(t *testing.T) {
 		if _, _, err := VerifyBytes(msg, &small); !errors.Is(err, onecrypto.ErrLimit) {
 			t.Error(n, "limit:", err)
 		}
+	}
+}
+
+// A short compressed message must not make a one-call form hold its whole
+// expansion.
+func TestOneCallContentLimit(t *testing.T) {
+	opts := &EncryptOptions{Passwords: [][]byte{[]byte("x")}, Compression: packet.ZLIB}
+	msg, err := EncryptBytes(make([]byte, 1<<20), nil, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	small := passwords("x")
+	small.Policy = policy.Standard()
+	small.Policy.Limits.MaxContentSize = 1 << 16
+	if content, _, err := DecryptBytes(msg, nil, small); !errors.Is(err, onecrypto.ErrLimit) || content != nil {
+		t.Errorf("DecryptBytes: %d octets, %v", len(content), err)
+	}
+	// Streaming holds nothing and is not bounded by it.
+	if _, err := Decrypt(io.Discard, bytes.NewReader(msg), nil, small); err != nil {
+		t.Error(err)
+	}
+	o := options(t, "gpg-ed25519.pub.asc")
+	o.Policy = policy.Standard()
+	o.Policy.Limits.MaxContentSize = 8
+	if content, _, err := VerifyBytes(read(t, "gpg-ed25519-compressed-zlib.inline.pgp"), o); !errors.Is(err, onecrypto.ErrLimit) || content != nil {
+		t.Errorf("VerifyBytes: %d octets, %v", len(content), err)
 	}
 }
 

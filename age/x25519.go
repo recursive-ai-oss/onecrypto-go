@@ -74,7 +74,10 @@ func (r *X25519Recipient) Wrap(fileKey []byte) ([]*Stanza, error) {
 	if err != nil {
 		return nil, err
 	}
-	key := derive(secret, append(share[:32:32], r.key.Bytes()...), x25519Info)
+	key, err := derive(secret, append(share[:32:32], r.key.Bytes()...), x25519Info)
+	if err != nil {
+		return nil, err
+	}
 	body, err := wrapKey(key, fileKey)
 	if err != nil {
 		return nil, err
@@ -147,7 +150,10 @@ func (i *X25519Identity) Unwrap(stanzas []*Stanza) ([]byte, error) {
 		if err != nil {
 			return nil, malformed("X25519 stanza: a point of small order")
 		}
-		key := derive(secret, append(args[0], i.key.PublicKey().Bytes()...), x25519Info)
+		key, err := derive(secret, append(args[0], i.key.PublicKey().Bytes()...), x25519Info)
+		if err != nil {
+			return nil, err
+		}
 		if fileKey, ok := unwrapKey(key, s.Body); ok {
 			return fileKey, nil
 		}

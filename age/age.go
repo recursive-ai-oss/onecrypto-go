@@ -127,7 +127,9 @@ func NewWriter(dst io.Writer, to []Recipient, opts *EncryptOptions) (io.WriteClo
 	if scryptNotAlone(stanzas) {
 		return nil, errs.New(errs.ErrPolicy, "age: a passphrase recipient must be the only one")
 	}
-	header = appendMAC(header, fileKey)
+	if header, err = appendMAC(header, fileKey); err != nil {
+		return nil, err
+	}
 	nonce := make([]byte, streamNonceSize)
 	rand.Read(nonce)
 
@@ -207,7 +209,11 @@ func NewReader(src io.Reader, identities ...Identity) (io.Reader, error) {
 	if len(fileKey) != FileKeySize {
 		return nil, errHeaderMAC
 	}
-	if !hmac.Equal(headerMAC(h.signed, fileKey), h.mac) {
+	mac, err := headerMAC(h.signed, fileKey)
+	if err != nil {
+		return nil, err
+	}
+	if !hmac.Equal(mac, h.mac) {
 		return nil, errHeaderMAC
 	}
 	nonce := make([]byte, streamNonceSize)
@@ -267,8 +273,12 @@ func scryptNotAlone(stanzas []*Stanza) bool {
 	return false
 }
 
-func headerMAC(signed, fileKey []byte) []byte {
-	m := hmac.New(sha256.New, derive(fileKey, nil, "header"))
+func headerMAC(signed, fileKey []byte) ([]byte, error) {
+	key, err := derive(fileKey, nil, "header")
+	if err != nil {
+		return nil, err
+	}
+	m := hmac.New(sha256.New, key)
 	m.Write(signed)
-	return m.Sum(nil)
+	return m.Sum(nil), nil
 }

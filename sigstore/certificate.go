@@ -302,7 +302,7 @@ func verifyTLSSignature(k LogKey, s certificateTimestamp, data []byte, p *policy
 	if k.KeyDetails == "PKCS1_RSA_PKCS1V5" {
 		key, err = x509.ParsePKCS1PublicKey(k.Key)
 	}
-	if err != nil {
+	if err != nil || !keyFits(key, k.KeyDetails) {
 		return unsupported("certificate transparency log key")
 	}
 	if err := p.CheckKey(key, policy.Verify, at).Err(); err != nil {

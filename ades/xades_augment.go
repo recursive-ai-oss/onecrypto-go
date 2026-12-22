@@ -28,6 +28,11 @@ type AugmentOptions struct {
 	// TimestampHash is the hash of the time-stamp requests. Zero means
 	// SHA-256.
 	TimestampHash crypto.Hash
+	// Content is that of a detached CMS signature.
+	Content []byte
+	// ValidationAttributes puts new validation data of a CMS signature in the
+	// certificate-values and revocation-values attributes.
+	ValidationAttributes bool
 }
 
 type augmenter struct {
@@ -118,7 +123,7 @@ func AugmentXAdES(ctx context.Context, data []byte, level Level, opts *AugmentOp
 }
 
 // examine verifies the signature being raised, as the document is now.
-func (a *augmenter) examine() *examination {
+func (a *augmenter) examine() *xadesExam {
 	o := a.verify
 	if a.opts.Validation.Time.IsZero() {
 		o = a.opts.Validation.clone()
@@ -164,7 +169,7 @@ func (a *augmenter) raise(level Level) error {
 		}
 	}
 	if c = a.examine(); c.out.Level < level {
-		return ErrValidationData
+		return c.shortOfData()
 	}
 	return nil
 }
@@ -225,7 +230,7 @@ func (a *augmenter) stamp(kind TimestampKind, level Level) error {
 	}
 	// The authority's clock is read now, after it answered.
 	c = a.examine()
-	t, err := c.val.token(der, func() ([]byte, error) { return input, nil }, c.opts.Time)
+	t, err := c.val.token(der, stampedOctets(func() ([]byte, error) { return input, nil }), c.opts.Time)
 	if err != nil {
 		return err
 	}
@@ -235,7 +240,7 @@ func (a *augmenter) stamp(kind TimestampKind, level Level) error {
 		case p.status != ChainTrusted || p.revocation == RevocationRevoked:
 			return p.err
 		case level > LevelT && p.revocation != RevocationGood:
-			return ErrValidationData
+			return c.shortOfData()
 		}
 	}
 
@@ -265,46 +270,19 @@ func (a *augmenter) stamp(kind TimestampKind, level Level) error {
 // 319 132-1 sections 5.4 and 5.5.1).
 func (a *augmenter) addValidationData() error {
 	c := a.examine()
-	var certs, stampCerts []*certificate
-	var crls, stampCRLs []*crlItem
-	var ocsps, stampOCSPs []*ocspItem
-	judge := func(leaf *certificate, q pathQuery) (pathResult, error) {
-		p := c.val.path(leaf, q)
-		switch {
-		case p.status != ChainTrusted || p.revocation == RevocationRevoked:
-			return p, &VerifyError{a.index, Indeterminate, p.sub, p.err}
-		case p.revocation != RevocationGood:
-			return p, ErrValidationData
-		}
-		return p, nil
-	}
-	if c.signer == nil || len(c.passed(SignatureTimestamp)) == 0 {
-		return ErrValidationData
-	}
-	p, err := judge(c.signer, pathQuery{at: c.out.BestSignatureTime, purpose: forSigning})
+	m, err := c.validationData(a.index)
 	if err != nil {
 		return err
 	}
-	certs, crls, ocsps = slices.Concat(p.chain, p.signers), p.crls, p.ocsps
-	for _, s := range c.stamps {
-		if s.result.Status != Passed {
-			continue
-		}
-		p, err := judge(s.token.signer, pathQuery{at: s.token.time, purpose: forTimestamping})
-		if err != nil {
-			return err
-		}
-		stampCerts = append(append(stampCerts, p.chain...), p.signers...)
-		stampCRLs = append(stampCRLs, p.crls...)
-		stampOCSPs = append(stampOCSPs, p.ocsps...)
-	}
+	certs, crls, ocsps := m.certs, m.crls, m.ocsps
+	stampCerts, stampCRLs, stampOCSPs := m.stampCerts, m.stampCRLs, m.stampOCSPs
 
 	unsigned, err := a.unsignedProperties()
 	if err != nil {
 		return err
 	}
 	// What the signature holds already is not repeated.
-	held := &examination{sig: a.doc.Signatures()[a.index], opts: &VerifyOptions{}, ev: &evidence{}}
+	held := &xadesExam{examination: &examination{opts: &VerifyOptions{}, ev: &evidence{}}, sig: a.doc.Signatures()[a.index]}
 	if held.props, err = readProperties(held.sig); err != nil {
 		return err
 	}

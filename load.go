@@ -18,6 +18,7 @@ import (
 	"recursiveai.org/go/onecrypto/internal/keyapi"
 	"recursiveai.org/go/onecrypto/internal/pbe"
 	"recursiveai.org/go/onecrypto/internal/pemutil"
+	"recursiveai.org/go/onecrypto/internal/spkid"
 	"recursiveai.org/go/onecrypto/pkcs12"
 	"recursiveai.org/go/onecrypto/pkcs8"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -121,6 +122,20 @@ type Loaded struct {
 	PrivateKeys         []*PrivateKey
 	SSHPublicKeys       []*sshkey.PublicKey
 	SSHCertificates     []*sshkey.Certificate
+	// Warnings says what was weak or legacy in the protection of anything that
+	// was opened: the decisions of policy.Standard that are not Accepted, each
+	// once. Loading enforces none of them, so one may be Rejected.
+	Warnings []policy.Decision
+}
+
+func (l *Loaded) warn(list []policy.Decision) {
+	for _, d := range list {
+		if !slices.ContainsFunc(l.Warnings, func(w policy.Decision) bool {
+			return w.Algorithm == d.Algorithm && w.Reason == d.Reason
+		}) {
+			l.Warnings = append(l.Warnings, d)
+		}
+	}
 }
 
 func (l *Loaded) count() int {
@@ -425,22 +440,26 @@ func (l *loader) encryptedKey(data []byte, item string) error {
 		return err
 	}
 	var info *pkcs8.PrivateKeyInfo
+	var warnings []policy.Decision
 	err = l.open(item, func(pass []byte) error {
 		if pass == nil {
 			return errs.New(errs.ErrPassphrase, "onecrypto: a passphrase is needed")
 		}
 		options := pkcs8.Options{Limits: l.limits}
-		out, err := pbe.Decrypt(pbe.NewMeter(l.limits), alg, ct, pbe.Password{UTF8: pass}, func(p []byte) bool {
+		meter := pbe.NewMeter(l.limits)
+		out, err := pbe.Decrypt(meter, alg, ct, pbe.Password{UTF8: pass}, func(p []byte) bool {
 			var err error
 			info, err = options.Parse(p)
 			return err == nil
 		})
 		clear(out)
+		warnings = meter.Warnings
 		return err
 	})
 	if err != nil {
 		return err
 	}
+	info.Warnings = warnings
 	return l.privateKey(info)
 }
 
@@ -470,6 +489,7 @@ func (l *loader) sshPrivate(data []byte, item string) error {
 		}
 	}
 	l.out.PrivateKeys = append(l.out.PrivateKeys, out)
+	l.out.warn(k.Warnings)
 	return nil
 }
 
@@ -506,6 +526,7 @@ func (l *loader) rsaPublicKey(data []byte) error {
 // privateKey adds a key read as PKCS #8. A key that cannot be used is kept
 // with no Key; one that is malformed fails.
 func (l *loader) privateKey(info *pkcs8.PrivateKeyInfo) error {
+	l.out.warn(info.Warnings)
 	k := &PrivateKey{Info: info}
 	key, err := info.Key()
 	switch {
@@ -528,6 +549,7 @@ func (l *loader) pkcs12(data []byte) error {
 	if err := l.open("PKCS #12 file", try); err != nil {
 		return err
 	}
+	l.out.warn(f.Warnings)
 	certs := map[*pkcs12.Certificate]*pkix.Certificate{}
 	if len(f.Certificates)+len(f.CRLs)+len(f.Keys) > maxLoadItems {
 		return errs.New(errs.ErrLimit, "onecrypto: too many items in the file")
@@ -542,15 +564,25 @@ func (l *loader) pkcs12(data []byte) error {
 		l.out.CRLs = append(l.out.CRLs, c.Raw)
 	}
 	// Certificates are looked up in tables, so that a file of many keys and
-	// certificates costs no more than their sum.
-	byID, bySPKI := map[string]*pkix.Certificate{}, map[string]*pkix.Certificate{}
+	// certificates costs no more than their sum. As in
+	// pkcs12.File.CertificateFor, the public key decides and the local key
+	// identifier chooses among matches.
+	type pair struct{ key, id string }
+	byID, byPair, byKey := map[string]*pkix.Certificate{}, map[pair]*pkix.Certificate{}, map[string]*pkix.Certificate{}
 	for _, c := range f.Certificates {
-		p := certs[c]
-		if _, ok := byID[string(c.LocalKeyID)]; !ok && len(c.LocalKeyID) > 0 {
-			byID[string(c.LocalKeyID)] = p
+		p, id := certs[c], string(c.LocalKeyID)
+		key := spkid.Of(p.PublicKey)
+		if _, ok := byKey[key]; !ok {
+			byKey[key] = p
 		}
-		if _, ok := bySPKI[string(p.PublicKey.Raw)]; !ok {
-			bySPKI[string(p.PublicKey.Raw)] = p
+		if id == "" {
+			continue
+		}
+		if _, ok := byID[id]; !ok {
+			byID[id] = p
+		}
+		if _, ok := byPair[pair{key, id}]; !ok {
+			byPair[pair{key, id}] = p
 		}
 	}
 	for _, key := range f.Keys {
@@ -559,13 +591,19 @@ func (l *loader) pkcs12(data []byte) error {
 		}
 		k := l.out.PrivateKeys[len(l.out.PrivateKeys)-1]
 		k.FriendlyName = key.FriendlyName
-		k.Certificate = byID[string(key.LocalKeyID)]
-		if k.Certificate == nil && k.Key != nil {
-			spki, err := key.Info.MarshalPublicKey()
-			if err != nil {
-				return err
-			}
-			k.Certificate = bySPKI[string(spki)]
+		var public pkix.PublicKeyInfo
+		spki, err := key.Info.MarshalPublicKey()
+		if err == nil {
+			public, err = pkix.ParsePublicKeyInfo(spki)
+		}
+		if err != nil {
+			// Only the identifier can pair a key whose public key is unknown.
+			k.Certificate = byID[string(key.LocalKeyID)]
+			continue
+		}
+		id := spkid.Of(public)
+		if k.Certificate = byPair[pair{id, string(key.LocalKeyID)}]; k.Certificate == nil {
+			k.Certificate = byKey[id]
 		}
 	}
 	return nil

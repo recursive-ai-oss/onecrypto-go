@@ -50,8 +50,12 @@ var prfNames = map[crypto.Hash]string{
 
 // Encrypt encrypts an encoded PrivateKeyInfo under PBES2 (RFC 8018 6.2) and
 // returns an EncryptedPrivateKeyInfo. The password is taken as it is, which
-// for text means UTF-8; an empty password is allowed and protects nothing.
+// for text means UTF-8. A nil password is refused with an error matching
+// onecrypto.ErrPassphrase; an empty one is allowed and protects nothing.
 func Encrypt(privateKeyInfo, password []byte, opts *EncryptOptions) ([]byte, error) {
+	if password == nil {
+		return nil, errs.New(errs.ErrPassphrase, "pkcs8: no passphrase was given")
+	}
 	var o EncryptOptions
 	if opts != nil {
 		o = *opts
@@ -122,7 +126,8 @@ func (o Options) Decrypt(data, password []byte) (*PrivateKeyInfo, error) {
 		return nil, errNoPassword
 	}
 	var key *PrivateKeyInfo
-	out, err := pbe.Decrypt(pbe.NewMeter(o.Limits), alg, ct, pbe.Password{UTF8: password}, func(p []byte) bool {
+	meter := pbe.NewMeter(o.Limits)
+	out, err := pbe.Decrypt(meter, alg, ct, pbe.Password{UTF8: password}, func(p []byte) bool {
 		key, err = o.Parse(p)
 		return err == nil
 	})
@@ -130,6 +135,7 @@ func (o Options) Decrypt(data, password []byte) (*PrivateKeyInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	key.Warnings = meter.Warnings
 	return key, nil
 }
 
@@ -202,7 +208,8 @@ func (o Options) ParseBlock(block *pem.Block, password []byte) (*PrivateKeyInfo,
 		return nil, errNoPassword
 	}
 	var key *PrivateKeyInfo
-	out, err := pbe.DecryptPEM(dek, block.Bytes, password, func(p []byte) bool {
+	meter := pbe.NewMeter(o.Limits)
+	out, err := pbe.DecryptPEM(meter, dek, block.Bytes, password, func(p []byte) bool {
 		var err error
 		key, err = convert(p)
 		return err == nil
@@ -211,5 +218,6 @@ func (o Options) ParseBlock(block *pem.Block, password []byte) (*PrivateKeyInfo,
 	if err != nil {
 		return nil, err
 	}
+	key.Warnings = meter.Warnings
 	return key, nil
 }

@@ -24,7 +24,36 @@ type token struct {
 
 const maxToken = 1 << 20
 
-func (v *standardValidator) token(data []byte, covered func() ([]byte, error), at time.Time) (*token, error) {
+// stamped gives the digest, with a hash function, of the octets a time-stamp
+// should be over.
+type stamped func(crypto.Hash) ([]byte, error)
+
+// stampedOctets is the stamped form of octets put together when first asked
+// for.
+func stampedOctets(octets func() ([]byte, error)) stamped {
+	return func(h crypto.Hash) ([]byte, error) {
+		data, err := octets()
+		if err != nil {
+			return nil, err
+		}
+		return digest(h, data), nil
+	}
+}
+
+// tokenHash returns the hash function of the imprint of a token.
+func tokenHash(sd *cms.SignedData) (crypto.Hash, error) {
+	info, err := tsp.ParseInfo(sd.Content)
+	if err != nil {
+		return 0, err
+	}
+	h := info.Hash()
+	if h == 0 || !h.Available() {
+		return 0, unsupported("time-stamp imprint algorithm")
+	}
+	return h, nil
+}
+
+func (v *standardValidator) token(data []byte, covered stamped, at time.Time) (*token, error) {
 	if len(data) > maxToken {
 		return nil, limited("time-stamp token size")
 	}
@@ -34,7 +63,11 @@ func (v *standardValidator) token(data []byte, covered func() ([]byte, error), a
 	if err != nil {
 		return nil, err
 	}
-	input, err := covered()
+	hash, err := tokenHash(sd)
+	if err != nil {
+		return nil, err
+	}
+	sum, err := covered(hash)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +75,7 @@ func (v *standardValidator) token(data []byte, covered func() ([]byte, error), a
 	for _, c := range v.ev.certs {
 		o.Certificates = append(o.Certificates, c.full)
 	}
-	report, err := tsp.VerifyToken(data, input, o)
+	report, err := tsp.VerifyTokenDigest(data, hash, sum, o)
 	// A token over other data is still read, and judged below.
 	if err != nil && (report == nil || slices.ContainsFunc(report.Findings, func(f tsp.Finding) bool {
 		return !f.Warning && f.Rule != tsp.RuleImprint
@@ -69,14 +102,10 @@ func (v *standardValidator) token(data []byte, covered func() ([]byte, error), a
 	if t.signer == nil {
 		return nil, unsupported("certificate of the time-stamp not readable")
 	}
-	hash := report.Info.Hash()
-	if hash == 0 || !hash.Available() {
-		return nil, unsupported("time-stamp imprint algorithm")
-	}
 	if err := v.opts.Policy.Check(policy.HashAlgorithm(hash), policy.Verify, at).Err(); err != nil {
 		return t, err
 	}
-	if subtle.ConstantTimeCompare(digest(hash, input), report.Info.Digest) != 1 {
+	if subtle.ConstantTimeCompare(sum, report.Info.Digest) != 1 {
 		return t, tampered("the time-stamp is over other data")
 	}
 	return t, nil

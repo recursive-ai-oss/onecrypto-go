@@ -23,6 +23,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -42,8 +43,9 @@ const (
 	algNone         = "\x00\x00"
 	algBlake2b      = "B2"
 
-	maxFile    = 16 << 10
 	maxComment = 8 << 10
+	// A signature file holds two comments and two short base64 lines.
+	maxFile = 2*maxComment + 1<<10
 
 	secretSize = 158
 	// The cost libsodium calls sensitive, which minisign writes: scrypt with
@@ -454,7 +456,8 @@ func Verify(message io.Reader, signature []byte, key *PublicKey, opts *VerifyOpt
 	case !opts.AllowLegacy:
 		return nil, errs.New(errs.ErrPolicy, "minisign: legacy signature not allowed")
 	default:
-		limit := opts.Limits.WithDefaults().MaxContentSize
+		// One less than the largest int64, so that limit+1 does not wrap.
+		limit := min(opts.Limits.WithDefaults().MaxContentSize, math.MaxInt64-1)
 		signed, err = io.ReadAll(io.LimitReader(message, limit+1))
 		if err == nil && int64(len(signed)) > limit {
 			err = errs.New(errs.ErrLimit, "minisign: message too large for a legacy signature")

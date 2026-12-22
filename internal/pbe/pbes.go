@@ -108,16 +108,28 @@ func Decrypt(m *Meter, alg pkix.AlgorithmIdentifier, ciphertext []byte, pw Passw
 	case id.Equal(OIDPBES2):
 		return decryptPBES2(m, alg.Parameters, ciphertext, pw.UTF8, plain)
 	case id.Equal(oidPBEWithMD5AndDES):
+		m.Flag(policy.MD5)
+		m.Flag(policy.DES)
 		return decryptPBES1(m, md5.New, alg.Parameters, ciphertext, pw.UTF8, plain)
 	case id.Equal(oidPBEWithSHA1AndDES):
+		m.Flag(policy.SHA1)
+		m.Flag(policy.DES)
 		return decryptPBES1(m, sha1.New, alg.Parameters, ciphertext, pw.UTF8, plain)
 	case id.Equal(oidP12With3KeyDES):
+		m.Flag(policy.SHA1)
+		m.Flag(policy.TripleDESCBC)
 		return decryptP12(m, 24, tripleDES, alg.Parameters, ciphertext, pw, plain)
 	case id.Equal(oidP12With2KeyDES):
+		m.Flag(policy.SHA1)
+		m.Flag(policy.TripleDESCBC)
 		return decryptP12(m, 16, tripleDES, alg.Parameters, ciphertext, pw, plain)
 	case id.Equal(oidP12With128BitRC2):
+		m.Flag(policy.SHA1)
+		m.Flag(policy.RC2CBC)
 		return decryptP12(m, 16, rc2, alg.Parameters, ciphertext, pw, plain)
 	case id.Equal(oidP12With40BitRC2):
+		m.Flag(policy.SHA1)
+		m.Flag(policy.RC2CBC)
 		return decryptP12(m, 5, rc2, alg.Parameters, ciphertext, pw, plain)
 	}
 	// The RC4 schemes are not read; they would be added here.
@@ -212,6 +224,11 @@ func ParsePBKDF2(m *Meter, params []byte) (PBKDF2, error) {
 		if p.Hash = prfHash(a.Algorithm); p.Hash == nil {
 			return p, unsupported("PBKDF2 function " + a.Algorithm.String())
 		}
+		if a.Algorithm.Equal(oidHMACWithSHA1) {
+			m.Flag(policy.SHA1)
+		}
+	} else {
+		m.Flag(policy.SHA1) // the default function
 	}
 	if err := m.Salt(p.Salt); err != nil {
 		return p, err
@@ -258,6 +275,9 @@ func decryptPBES2(m *Meter, params, ciphertext, password []byte, plain func([]by
 		return nil, unsupported("cipher " + enc.Algorithm.String())
 	}
 	c := ciphers[i]
+	if c.oid.Equal(oidDESEDE3CBC) {
+		m.Flag(policy.TripleDESCBC)
+	}
 
 	// The cipher parameters are checked before the costly derivation.
 	var iv []byte
