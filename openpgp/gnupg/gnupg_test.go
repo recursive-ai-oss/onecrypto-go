@@ -288,7 +288,25 @@ func TestCertDir(t *testing.T) {
 	if _, changed, err := d.GetIfChanged(name, first.Tag); changed || err != nil {
 		t.Error("unchanged file reported changed", err)
 	}
-	if _, err := d.Insert(ctx, ring(t, "merge-uid.pub")[0]); err != nil {
+	// A reader that keeps opening the file does not stop it being replaced.
+	stop, read := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for {
+			if _, err := d.Get(name); err != nil {
+				read <- err
+				return
+			}
+			select {
+			case <-stop:
+				read <- nil
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+	_, err = d.Insert(ctx, ring(t, "merge-uid.pub")[0])
+	close(stop)
+	if err := errors.Join(err, <-read); err != nil {
 		t.Fatal(err)
 	}
 	if c, changed, err := d.GetIfChanged(name, first.Tag); !changed || err != nil || len(c.Data) <= len(first.Data) {
