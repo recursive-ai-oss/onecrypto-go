@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<Envelope xmlns="urn:test"><Data Id="data"><Amount>100</Amount><To>alice</To></Data><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI=""><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>PO9aZceW9eecf0J1UgaJ4bRYy6qsRFgLj4TDGDu8DWc=</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>T/Zfe9nSow4gw7Mj4sUGfrergY40xmI00EmP/OC4I0NH/MxVT5f6mMLTrjaWbNu4
+kWNlFDmZYWgQCchXLHJa79sITBfEn7kMe/wtiKq9BuNKEj/+Wp/qr25nKMMQmMm2
+hDlZJ0LMHJSz4mAY6m4smLyJAYztmhSEiV5ldcndzeSHGOIqf1Sfy1VSM+reFzjM
+2pcdWvamr6rqtze+/hlSiXbFgaoaxXr143f7ygc+tWQ6q1I66D2+/bIWRz35/tUG
+cFW1pwToITGbSdRXdD2oHyo3GJpd6upMPADERmia8zvxBtIuv+O7t/kZo8+OB+qI
+Lhv75ouioG+ASWC4lQnfmg==</ds:SignatureValue><ds:KeyInfo><ds:X509Data>
+<ds:X509Certificate>MIIDGTCCAgGgAwIBAgIUHpxA04+Fz6xXSG6BGB2uLYLm+SgwDQYJKoZIhvcNAQEL
+BQAwEzERMA8GA1UEAwwIVGVzdCBSU0EwIBcNMjYxMjIyMDQ0NDQxWhgPMjEyNjEx
+MjgwNDQ0NDFaMBMxETAPBgNVBAMMCFRlc3QgUlNBMIIBIjANBgkqhkiG9w0BAQEF
+AAOCAQ8AMIIBCgKCAQEA47PlFOWB5SSaLl1dpSxLQpX4kg6NPd1zLXhPgTnA0QN3
+FYJCWr22SsJkBi7YzjLqlJlZCJ+eksT9zxLR+eFciw73N+KurMXvQj5n+KZ7z1fe
+F3+ubCDaoV6UUKEqSfkVXCs76SJI/PeTSMOL/n1vlq4GbW0aTWpEf65eymWwq3Tx
+ZBflWh/bnkn183rrys8rlcjBJSWUTLL5V1RI/taQLDR5xpbSrHQnJTq4j/VQJkzG
+rgGRZgumnu2NuYzMP/+OPyr8+Iv6Vkw+tpWQx1jDHyeVagRkfdeW82gQVxFMtvMd
+5ZTABjkxgFqGNiT2q2vyXAWgOXJ+OODaPisk+Ra/HQIDAQABo2MwYTAdBgNVHQ4E
+FgQU+KOfzwofWpiePoBvqf+FZVuSsj0wHwYDVR0jBBgwFoAU+KOfzwofWpiePoBv
+qf+FZVuSsj0wDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCB4AwDQYJKoZI
+hvcNAQELBQADggEBAN//7gxr1eBVxzuvc0PEbxtCJudVakwpRCN/yeCnrFtDUnE2
+rEiTdoEH7gZ5Pp9FLkIMjsSwe3cZ0E2+lE9Jw0s2iuhy1zpqQwEhuB8ceTuEgUCX
+19sKrpQ52bhe910XtfDla4tjZ7sJvIQWn9iKCnqL8S9j8l5ObN1v/6dj5YZ8XxVo
+pNwNMDub+3oDCCs/ImtWK4fgAV+xm2B4Tt0pffykPOaM076qK3lWMwyxzl066H8U
+ezzznDp1sY3JJMtwLAME74gbRUIjtucQTAUEhxTdW3x6z96hb/uCyOJHBI7hQxse
+0sG1NzD0jYqJGt8hczo8pBV/t5VZLC+jIRENm2c=
+</ds:X509Certificate>
+</ds:X509Data></ds:KeyInfo></ds:Signature></Envelope>
