@@ -61,6 +61,9 @@ var (
 	ErrNotFound = errors.New("online: not found")
 	// ErrRateLimited matches a fetch the server refused with status 429.
 	ErrRateLimited = errors.New("online: rate limited")
+	// ErrRejected matches a request a server refused: a status that is not
+	// success, or a refusal in the answer of one of the enrollment protocols.
+	ErrRejected = errors.New("online: the server refused the request")
 )
 
 // Error is a failed fetch. It matches [ErrFetch], and also the module's policy
@@ -102,6 +105,8 @@ func (e *Error) Is(target error) bool {
 	switch target {
 	case ErrFetch:
 		return true
+	case ErrRejected:
+		return e.Reason == HTTPStatus
 	case ErrNotFound:
 		return e.Status == 404 || e.Status == 410
 	case ErrRateLimited:
