@@ -349,7 +349,7 @@ func TestDigestAlgorithmAndAttributes(t *testing.T) {
 }
 
 func seeds(f *testing.F) {
-	for _, dir := range []string{"openssl", "rfc4134", "algorithms"} {
+	for _, dir := range []string{"openssl", "rfc4134", "algorithms", "pq"} {
 		entries, err := os.ReadDir("testdata/" + dir)
 		if err != nil {
 			f.Fatal(err)

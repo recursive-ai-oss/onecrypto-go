@@ -134,6 +134,24 @@ func (a SignatureAlgorithm) OID() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 6, 36 + int(a)}
 }
 
+// PreHash is the hash the algorithm applies to a message before signing it,
+// which protocols such as CMS use for their message digest too. It is zero for
+// SHAKE256 with 64 octets of output, which crypto.Hash has no value for, and
+// for a value that is no algorithm.
+func (a SignatureAlgorithm) PreHash() crypto.Hash {
+	i, err := a.info()
+	if err != nil {
+		return 0
+	}
+	switch i.ph {
+	case phSHA256:
+		return crypto.SHA256
+	case phSHA512:
+		return crypto.SHA512
+	}
+	return 0
+}
+
 // PublicKey is a composite ML-DSA public key.
 type PublicKey struct {
 	alg  SignatureAlgorithm

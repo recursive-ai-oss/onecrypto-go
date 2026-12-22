@@ -216,9 +216,11 @@ func hkdfRecipient(alg packet.PublicKeyAlgorithm, ephemeral, recipient, shared [
 // public: an unsupported or malformed packet or key. Everything that depends
 // on the private key only clears ok.
 //
-// encrypted is what the stand-in session key is derived from: the values as
-// the private operation sees them, so that two encodings of one integer or
-// point get the same stand-in, as they get the same real key.
+// encrypted is what the stand-in session key is derived from. An RSA value is
+// taken as the integer the private operation sees, so that two encodings of it
+// get the same stand-in, as they get the same real key. A point is taken as its
+// octets: X25519 ignores the top bit of one, so two encodings of a point can
+// get different stand-ins.
 func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher packet.CipherAlgorithm) (out candidate, encrypted []byte, err error) {
 	bad := malformed("public-key session key")
 	v3 := p.Version == 3

@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/brainpool"
+	"recursiveai.org/go/onecrypto/composite"
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/gcm"
+	"recursiveai.org/go/onecrypto/mlkem"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/x448"
@@ -29,8 +31,9 @@ import (
 type Recipient struct {
 	// Certificate of an RSA key (RSAES-OAEP key transport), or of an ECDH key on
 	// P-256, P-384, P-521 or a Brainpool curve or an X25519 or X448 key (ephemeral-static key
-	// agreement).
-	// PKCS #1 v1.5 key transport is never written.
+	// agreement), or of an ML-KEM or composite ML-KEM key (a KEMRecipientInfo,
+	// RFC 9629, with HKDF-SHA-256 and AES-256 key wrap).
+	// An RSA key gets RSAES-OAEP unless PKCS1v15 is set.
 	//
 	// The certificate is not validated: whether it is trusted, current and not
 	// revoked is the caller's to check. A key usage extension that excludes
@@ -59,6 +62,15 @@ type Recipient struct {
 	OAEPHash crypto.Hash
 	// SubjectKeyID identifies the certificate by subject key identifier.
 	SubjectKeyID bool
+	// PKCS1v15 writes RSA PKCS #1 v1.5 key transport instead of RSAES-OAEP,
+	// for a recipient that can read nothing else. Avoid it: a recipient that
+	// reveals, by an error or by its timing, whether the padding was right can
+	// be made to decrypt the content key for an attacker (Bleichenbacher's
+	// attack), and RFC 8017 7.2 keeps it only for old applications. It is
+	// never used unless set here, the certificate must hold an RSA key, and
+	// OAEPHash must be zero. The policy judges it as policy.RSAPKCS1v15, which
+	// policy.Strict rejects.
+	PKCS1v15 bool
 }
 
 // DefaultPasswordIterations is the PBKDF2 iteration count of a password
@@ -319,6 +331,28 @@ func (e *encryption) certificateRecipient(b *der.Builder, r *Recipient, key []by
 			b.BigInt(c.SerialNumber)
 		})
 	}
+	if _, isRSA := pub.(*rsa.PublicKey); r.PKCS1v15 && !isRSA {
+		return 0, errs.New(errs.ErrFormat, "cms: PKCS #1 v1.5 key transport needs an RSA key")
+	}
+	if a := kemAlgorithm(pub); a != nil {
+		// RFC 9935 5: these keys are for key encipherment.
+		if err := usable(x509.KeyUsageKeyEncipherment); err != nil {
+			return 0, err
+		}
+		var shared, ciphertext []byte
+		switch k := pub.(type) {
+		case *mlkem.EncapsulationKey:
+			shared, ciphertext = k.Encapsulate()
+		case *composite.EncapsulationKey:
+			if shared, ciphertext, err = k.Encapsulate(); err != nil {
+				return 0, err
+			}
+		default:
+			return 0, unsupported("recipient key type")
+		}
+		// RFC 5652 6.1: an other recipient makes the version 3.
+		return 3, e.kemRecipient(b, r, a, shared, ciphertext, key, ski, issuerAndSerial)
+	}
 	var agreement crypto.PublicKey
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
@@ -346,6 +380,9 @@ func (e *encryption) certificateRecipient(b *der.Builder, r *Recipient, key []by
 }
 
 func (e *encryption) transportRecipient(b *der.Builder, r *Recipient, pub *rsa.PublicKey, key, ski []byte, issuerAndSerial func(*der.Builder)) (int, error) {
+	if r.PKCS1v15 {
+		return e.pkcs1v15Recipient(b, r, pub, key, ski, issuerAndSerial)
+	}
 	h := r.OAEPHash
 	if h == 0 {
 		h = crypto.SHA256
@@ -378,6 +415,46 @@ func (e *encryption) transportRecipient(b *der.Builder, r *Recipient, pub *rsa.P
 			b.Null()
 		})
 	}
+	return keyTransport(b, r, ski, issuerAndSerial, func(b *der.Builder) {
+		b.OID(oidRSAESOAEP)
+		b.Sequence(func(b *der.Builder) {
+			// SHA-1 is the default of both fields, and DER leaves defaults out
+			// (RFC 4055 4.1).
+			if h == crypto.SHA1 {
+				return
+			}
+			b.Explicit(0, hash)
+			b.Explicit(1, func(b *der.Builder) {
+				b.Sequence(func(b *der.Builder) {
+					b.OID(oidMGF1)
+					hash(b)
+				})
+			})
+		})
+	}, encrypted), nil
+}
+
+func (e *encryption) pkcs1v15Recipient(b *der.Builder, r *Recipient, pub *rsa.PublicKey, key, ski []byte, issuerAndSerial func(*der.Builder)) (int, error) {
+	if r.OAEPHash != 0 {
+		return 0, errs.New(errs.ErrFormat, "cms: OAEPHash does not apply to PKCS #1 v1.5 key transport")
+	}
+	if err := e.allow(policy.RSAPKCS1v15); err != nil {
+		return 0, err
+	}
+	encrypted, err := rsa.EncryptPKCS1v15(e.random, pub, key)
+	if err != nil {
+		return 0, errs.Wrap(errs.ErrUnsupported, "cms: PKCS #1 v1.5", err)
+	}
+	return keyTransport(b, r, ski, issuerAndSerial, func(b *der.Builder) {
+		// RFC 3370 4.2.1: the parameters are NULL.
+		b.OID(oidRSAEncryption)
+		b.Null()
+	}, encrypted), nil
+}
+
+// keyTransport writes a KeyTransRecipientInfo and returns the EnvelopedData
+// version it calls for.
+func keyTransport(b *der.Builder, r *Recipient, ski []byte, issuerAndSerial, algorithm func(*der.Builder), encrypted []byte) int {
 	// RecipientInfo and EnvelopedData versions (RFC 5652 6.2.1, 6.1).
 	version, message := 0, 0
 	if r.SubjectKeyID {
@@ -390,26 +467,10 @@ func (e *encryption) transportRecipient(b *der.Builder, r *Recipient, pub *rsa.P
 		} else {
 			issuerAndSerial(b)
 		}
-		b.Sequence(func(b *der.Builder) {
-			b.OID(oidRSAESOAEP)
-			b.Sequence(func(b *der.Builder) {
-				// SHA-1 is the default of both fields, and DER leaves
-				// defaults out (RFC 4055 4.1).
-				if h == crypto.SHA1 {
-					return
-				}
-				b.Explicit(0, hash)
-				b.Explicit(1, func(b *der.Builder) {
-					b.Sequence(func(b *der.Builder) {
-						b.OID(oidMGF1)
-						hash(b)
-					})
-				})
-			})
-		})
+		b.Sequence(algorithm)
 		b.OctetString(encrypted)
 	})
-	return message, nil
+	return message
 }
 
 // wrapFor returns the AES key wrap for a key-encryption key of n bytes.

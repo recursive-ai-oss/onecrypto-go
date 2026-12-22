@@ -69,11 +69,12 @@ const (
 	kindECDSA
 	kindEd25519
 	kindEd448
+	kindPQ
 )
 
 // pure reports whether the signature is over the message itself and not over a
 // digest of it.
-func (k signatureKind) pure() bool { return k == kindEd25519 || k == kindEd448 }
+func (k signatureKind) pure() bool { return k == kindEd25519 || k == kindEd448 || k == kindPQ }
 
 var signatureOIDs = []struct {
 	oid  asn1.ObjectIdentifier
@@ -108,6 +109,8 @@ type scheme struct {
 	hash crypto.Hash
 	mgf  crypto.Hash
 	salt int
+	// oid names a post-quantum signature.
+	oid asn1.ObjectIdentifier
 }
 
 // signatureScheme binds the signature algorithm to the digest algorithm.
@@ -119,6 +122,12 @@ func signatureScheme(a pkix.AlgorithmIdentifier, digest crypto.Hash) (scheme, *r
 			e = fail(rule, "RFC 4056 3", errs.ErrFormat, "signature and digest algorithms disagree")
 		}
 		return s, e
+	}
+	if pqSignatureOID(a.Algorithm) {
+		if a.Parameters != nil {
+			return scheme{}, fail(rule, ref, errs.ErrFormat, "unexpected signature algorithm parameters")
+		}
+		return scheme{kind: kindPQ, hash: digest, oid: a.Algorithm}, nil
 	}
 	for _, s := range signatureOIDs {
 		if !s.oid.Equal(a.Algorithm) {
@@ -139,7 +148,7 @@ func signatureScheme(a pkix.AlgorithmIdentifier, digest crypto.Hash) (scheme, *r
 			return scheme{}, fail(rule, "RFC 8419 3.1", errs.ErrFormat, "Ed25519 requires SHA-512 as digest algorithm")
 		}
 		// RFC 8419 3.1: Ed448 goes with SHAKE256, which nothing else here does.
-		if (s.kind == kindEd448) != (digest == hashSHAKE256) {
+		if (s.kind == kindEd448) != (digest == hashSHAKE256) || digest == hashSHAKE128 {
 			return scheme{}, fail(rule, "RFC 8419 3.1", errs.ErrFormat, "signature and digest algorithms disagree")
 		}
 		return scheme{kind: s.kind, hash: digest}, nil
@@ -264,6 +273,10 @@ func (k signerKey) allows(s scheme) bool {
 
 // fits reports whether the type of the public key matches the scheme.
 func (s scheme) fits(pub crypto.PublicKey) bool {
+	if s.kind == kindPQ {
+		a := pqAlgorithm(pub)
+		return a != nil && a.OID.Equal(s.oid)
+	}
 	switch pub.(type) {
 	case *rsa.PublicKey:
 		return s.kind == kindRSA || s.kind == kindPSS
@@ -301,7 +314,7 @@ func (s scheme) verify(pub crypto.PublicKey, signed, signature []byte) bool {
 	case *brainpool.PublicKey:
 		return brainpool.VerifyASN1(pub, signed, signature)
 	}
-	return false
+	return s.kind == kindPQ && verifyPQ(pub, signed, signature)
 }
 
 // verifyPSS is RSASSA-PSS-VERIFY (RFC 8017 8.1.2) with EMSA-PSS-VERIFY

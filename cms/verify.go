@@ -18,6 +18,7 @@ import (
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -26,9 +27,26 @@ import (
 type VerifyOptions struct {
 	// Roots are the trust anchors.
 	Roots []*x509.Certificate
+	// PKIXRoots is Roots in the form that also holds keys crypto/x509 cannot.
+	// Setting both gives an error matching onecrypto.ErrFormat.
+	PKIXRoots []*pkix.Certificate
 	// Intermediates are untrusted certificates that may complete a chain, in
 	// addition to those carried in the message.
 	Intermediates []*x509.Certificate
+	// PKIXIntermediates is Intermediates in the form that also holds keys
+	// crypto/x509 cannot. Setting both gives an error matching
+	// onecrypto.ErrFormat.
+	PKIXIntermediates []*pkix.Certificate
+	// CRLs and OCSP are revocation data for the chains, used beside what the
+	// message carries. Nothing is fetched. A certificate whose status the data
+	// does not settle is reported as RevocationUnknown, never as good; a
+	// revoked one is never trusted.
+	CRLs []*pkix.CRL
+	OCSP []*pkix.OCSPBasicResponse
+	// Revocation says which certificates must have a known status to be
+	// trusted. The zero value, validate.RequireNone, trusts a chain with an
+	// unknown status and says so in the result.
+	Revocation validate.Scope
 	// SignatureOnly checks the signatures and decides no trust. Success then
 	// says nothing about who signed: anyone can make a certificate with any
 	// name.
@@ -72,8 +90,7 @@ const (
 // RevocationStatus says what is known about revocation.
 type RevocationStatus = certstatus.RevocationStatus
 
-// The revocation statuses, those of package certstatus. Revocation is not yet
-// checked, so results carry RevocationUnknown.
+// The revocation statuses, those of package certstatus.
 const (
 	RevocationUnknown = certstatus.RevocationUnknown
 	RevocationGood    = certstatus.RevocationGood
@@ -115,9 +132,15 @@ type SignerResult struct {
 	Chain ChainStatus
 	// ChainError says why Chain is not ChainTrusted.
 	ChainError error
-	// Chains are the verified paths, leaf first.
-	Chains     [][]*x509.Certificate
+	// Chains holds the verified path, leaf first. It is empty when the chain is
+	// not trusted, or when crypto/x509 cannot represent one of its
+	// certificates: PathReport has it then.
+	Chains [][]*x509.Certificate
+	// Revocation is the worst status of the certificates below the anchor.
 	Revocation RevocationStatus
+	// PathReport is the path validator's account of the chain, nil when no
+	// trust was decided. Signers with one certificate share it.
+	PathReport *validate.Report
 
 	// Countersignatures has one entry for each countersignature over this
 	// signature (RFC 5652 11.4), judged like a signer. They never change the
@@ -229,25 +252,18 @@ func (d *digests) sum(h crypto.Hash) ([]byte, bool) {
 }
 
 type verifier struct {
-	opts          VerifyOptions
-	policy        *policy.Policy
-	limits        policy.Limits
-	at            time.Time
-	sd            *SignedData
-	certs         []*pkix.Certificate
-	roots         *x509.CertPool
-	intermediates *x509.CertPool
-	// chains caches path building, which signers of one certificate share.
-	chains map[string]chainResult
+	opts   VerifyOptions
+	policy *policy.Policy
+	limits policy.Limits
+	at     time.Time
+	sd     *SignedData
+	certs  []*pkix.Certificate
+	// trust is nil when no trust is decided.
+	trust *trustStore
 	// direct is how many more content octets may be verified directly.
 	direct int64
 	// countersignatures is how many more may be checked in this message.
 	countersignatures int
-}
-
-type chainResult struct {
-	chains [][]*x509.Certificate
-	err    error
 }
 
 func newVerifier(opts *VerifyOptions) *verifier {
@@ -262,7 +278,6 @@ func newVerifier(opts *VerifyOptions) *verifier {
 	v.limits = v.policy.Limits.WithDefaults()
 	v.direct = v.limits.MaxContentSize
 	v.countersignatures = v.limits.MaxSigners
-	v.chains = map[string]chainResult{}
 	v.at = v.opts.Time
 	if v.at.IsZero() {
 		v.at = time.Now()
@@ -300,21 +315,14 @@ func (v *verifier) run(sd *SignedData, d *digests) (*Result, error) {
 		}
 		v.certs = append(v.certs, p)
 	}
-	trust := !v.opts.SignatureOnly && len(v.opts.Roots) > 0
-	if trust {
-		v.roots, v.intermediates = x509.NewCertPool(), x509.NewCertPool()
-		for _, c := range v.opts.Roots {
-			v.roots.AddCert(c)
+	if !v.opts.SignatureOnly {
+		t, err := v.newTrustStore(sd)
+		if err != nil {
+			return nil, err
 		}
-		for _, c := range v.opts.Intermediates {
-			v.intermediates.AddCert(c)
-		}
-		for _, c := range sd.Certificates {
-			if x, err := c.X509(); err == nil {
-				v.intermediates.AddCert(x)
-			}
-		}
+		v.trust = t
 	}
+	trust := v.trust != nil
 	for i, si := range sd.Signers {
 		r := v.signer(subject{index: i, contentType: sd.ContentType, d: d}, si, trust)
 		res.Signers = append(res.Signers, r)
@@ -355,7 +363,11 @@ func noteOutcomes(signers []*SignerResult, trust, signatureOnly bool) {
 		if trust && r.SignatureValid {
 			switch r.Chain {
 			case ChainTrusted:
-				r.note("chain", "RFC 5280 6", CheckRevocationUnknown, nil)
+				status := CheckPassed
+				if r.Revocation != RevocationGood {
+					status = CheckRevocationUnknown
+				}
+				r.note("chain", "RFC 5280 6", status, nil)
 			case ChainUnknown:
 				r.note("chain", "RFC 5280 6", CheckUnsupported, r.ChainError)
 			default:
@@ -819,15 +831,24 @@ func (v *verifier) checkSignature(si *SignerInfo, c *pkix.Certificate, s scheme,
 		return none, fail(rule, "RFC 4055 3.3", errs.ErrWrongKey, "the certificate key does not allow this signature algorithm")
 	}
 
-	// message is the digest of what is signed, or for EdDSA the signed
-	// octets themselves.
+	if s.kind == kindPQ {
+		// The digest signs the content where there are signed attributes, and
+		// has no part otherwise, except in a composite, which is tied to one.
+		pre, least, only := pqDigest(pqAlgorithm(key.pub), key.pub)
+		if only && s.hash != pre || signed != nil && hashSize(s.hash) < least {
+			return none, fail(rule, "RFC 9882 3.3", errs.ErrPolicy, "the digest algorithm is not one for this signature algorithm")
+		}
+	}
+
+	// message is the digest of what is signed, or for the signatures made
+	// over the octets themselves, those.
 	message := signed
 	switch {
 	case s.kind.pure():
 		if message == nil {
 			if !d.held {
 				return none, fail(rule, "RFC 8419 3", errs.ErrUnsupported,
-					"EdDSA without signed attributes needs the whole content: use VerifyBytes or VerifyDetached")
+					"a signature over the content itself needs the whole content: use VerifyBytes or VerifyDetached")
 			}
 			// Each such check hashes the whole content again, so signers and
 			// certificates must not multiply the work without bound.
@@ -913,6 +934,7 @@ func (r *SignerResult) disown(index int) {
 	}
 	if r.Chain != ChainNotChecked {
 		r.Chain, r.Chains, r.ChainError = ChainUnknown, nil, err
+		r.PathReport = nil
 	}
 }
 
@@ -922,39 +944,6 @@ func (v *verifier) parseCountersignature(value []byte) (*SignerInfo, error) {
 		return nil, err
 	}
 	return parseSignerInfo(e, v.limits)
-}
-
-// checkChain fills in the trust part of r.
-func (v *verifier) checkChain(r *SignerResult) {
-	r.Chains, r.ChainError = nil, nil
-	if r.Certificate == nil {
-		r.Chain = ChainUnknown
-		_, r.ChainError = r.PKIXCertificate.X509()
-		return
-	}
-	if err := v.keyUsage(r.PKIXCertificate); err != nil {
-		r.Chain, r.ChainError = ChainUntrusted, err
-		return
-	}
-	usages := v.opts.KeyUsages
-	if len(usages) == 0 {
-		usages = []x509.ExtKeyUsage{x509.ExtKeyUsageAny}
-	}
-	c, ok := v.chains[string(r.Certificate.Raw)]
-	if !ok {
-		c.chains, c.err = r.Certificate.Verify(x509.VerifyOptions{
-			Roots:         v.roots,
-			Intermediates: v.intermediates,
-			CurrentTime:   v.at,
-			KeyUsages:     usages,
-		})
-		v.chains[string(r.Certificate.Raw)] = c
-	}
-	if c.err != nil {
-		r.Chain, r.ChainError = ChainUntrusted, errs.Wrap(errs.ErrPolicy, "cms: certificate not trusted", c.err)
-		return
-	}
-	r.Chain, r.Chains = ChainTrusted, c.chains
 }
 
 // Verify checks every signer of a parsed SignedData that carries its content.
@@ -986,7 +975,8 @@ func (sd *SignedData) VerifyDetached(content io.Reader, opts *VerifyOptions) (*R
 		hashes.add(h)
 		if si.signedAttrs == nil {
 			bare = true
-			hold = hold || si.SignatureAlgorithm.Algorithm.Equal(oidEd25519) || si.SignatureAlgorithm.Algorithm.Equal(oidEd448)
+			oid := si.SignatureAlgorithm.Algorithm
+			hold = hold || oid.Equal(oidEd25519) || oid.Equal(oidEd448) || pqSignatureOID(oid)
 		}
 	}
 	w := hashes.writer()

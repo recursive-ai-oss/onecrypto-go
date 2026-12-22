@@ -78,8 +78,11 @@ var kdfSchemes = []struct {
 
 // hashAlgorithm names a hash for the policy.
 func hashAlgorithm(h crypto.Hash) policy.Algorithm {
-	if h == hashSHAKE256 {
+	switch h {
+	case hashSHAKE256:
 		return policy.SHAKE256
+	case hashSHAKE128:
+		return policy.SHAKE128
 	}
 	if a := policy.HashAlgorithm(h); a != "" {
 		return a

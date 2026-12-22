@@ -54,6 +54,7 @@ const (
 	SHA3_384 Algorithm = "SHA3-384"
 	SHA3_512 Algorithm = "SHA3-512"
 	SHAKE256 Algorithm = "SHAKE256"
+	SHAKE128 Algorithm = "SHAKE128"
 )
 
 // Brainpool key types (RFC 5639).
@@ -93,6 +94,12 @@ const (
 // on collision resistance, yet the form is legacy: [Standard] flags it and
 // [Strict] rejects it.
 const RSAOAEPSHA1 Algorithm = "RSAES-OAEP-SHA-1"
+
+// RSAPKCS1v15 is RSAES-PKCS1-v1_5 key transport, judged when it is written.
+// Its padding is the one of Bleichenbacher's attack on the recipient:
+// [Standard] flags it and [Strict] rejects it. Reading it is controlled by
+// the decryption options of each format, not by this rule.
+const RSAPKCS1v15 Algorithm = "RSAES-PKCS1-v1_5"
 
 // Hash-based signature key types (FIPS 205, RFC 8554 and RFC 8391).
 const (
@@ -781,6 +788,7 @@ func Standard() *Policy {
 			MD5:       {New: Rejected, Existing: Rejected, Reason: "MD5 collisions are practical", Reference: refMD5},
 			AES128CBC: cbc, AES192CBC: cbc, AES256CBC: cbc,
 			RSAOAEPSHA1:  {New: Flagged, Existing: Flagged, Reason: "SHA-1 is legacy, kept for readers that know no other RSAES-OAEP", Reference: refSHA1},
+			RSAPKCS1v15:  {New: Flagged, Existing: Flagged, Reason: "the padding invites chosen-ciphertext attacks on the recipient", Reference: "RFC 8017 7.2"},
 			TripleDESCBC: legacy, RC2CBC: legacy, TripleDES: legacy, CAST5: legacy, IDEA: legacy,
 			Blowfish: legacy, Twofish: legacy, DES: broken, RC4: broken,
 			DSA:       {New: Rejected, Existing: Flagged, Reason: "DSA is withdrawn for new signatures", Reference: "FIPS 186-5"},
@@ -795,7 +803,7 @@ func Standard() *Policy {
 	for _, a := range composite.KEMAlgorithms() {
 		p.Rules[Algorithm(a.String())] = ok
 	}
-	for _, a := range []Algorithm{SHA224, SHA256, SHA384, SHA512, SHA3_256, SHA3_384, SHA3_512, SHAKE256,
+	for _, a := range []Algorithm{SHA224, SHA256, SHA384, SHA512, SHA3_256, SHA3_384, SHA3_512, SHAKE256, SHAKE128,
 		RSA, P256, P384, P521, Ed25519, Ed448, X25519, X448, MLKEM768, MLKEM1024, MLDSA65, MLDSA87,
 		AES, Camellia, ChaCha20,
 		AES128GCM, AES192GCM, AES256GCM, AES128CCM, AES192CCM, AES256CCM, ChaCha20Poly1305,

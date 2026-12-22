@@ -144,6 +144,12 @@ func TestPKCS1v15StandInSecret(t *testing.T) {
 		t.Error("the stand-in does not depend on the secret")
 	}
 	again.StandInSecret = []byte("short")
+	// An *rsa.PrivateKey has a secret of its own: the field is ignored.
+	local := again
+	local.Key = priv
+	if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{local}, nil); errors.Is(err, onecrypto.ErrFormat) {
+		t.Error("short secret with a local key:", err)
+	}
 	if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{again}, nil); !errors.Is(err, onecrypto.ErrFormat) {
 		t.Error("short secret:", err)
 	}
@@ -443,6 +449,25 @@ func TestCountLimitsAllocateLittle(t *testing.T) {
 			if n := after.TotalAlloc - before.TotalAlloc; n > 32<<20 {
 				t.Error(name, how, ": allocated", n>>20, "MiB")
 			}
+		}
+	}
+}
+
+// PKCS #1 v1.5 key transport is written when asked for by name, and only then.
+func TestEncryptPKCS1v15(t *testing.T) {
+	key := recipientKey(t, "rsa")
+	for _, asked := range []bool{false, true} {
+		msg, err := cms.EncryptBytes([]byte("x"), []cms.Recipient{{Certificate: key.Certificate, PKCS1v15: asked}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// RefusePKCS1v15 tells which was written.
+		_, _, err = cms.DecryptBytes(msg, []cms.RecipientKey{key}, &cms.DecryptOptions{RefusePKCS1v15: true})
+		if errors.Is(err, onecrypto.ErrPolicy) != asked {
+			t.Error("asked", asked, err)
+		}
+		if got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{key}, nil); err != nil || string(got) != "x" {
+			t.Error("asked", asked, err)
 		}
 	}
 }

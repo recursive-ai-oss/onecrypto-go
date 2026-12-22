@@ -4,7 +4,8 @@
 //
 // SignedData can be written, read and verified ([Sign], [Verify]).
 // EnvelopedData and AuthEnvelopedData can be written, read and decrypted
-// ([Encrypt], [Decrypt]), as can EncryptedData ([EncryptData]).
+// ([Encrypt], [Decrypt]), to RSA, elliptic-curve, ML-KEM, composite ML-KEM,
+// shared-key and password recipients, as can EncryptedData ([EncryptData]).
 // AuthenticatedData ([Authenticate]), DigestedData ([Digest]) and
 // CompressedData ([Compress]) can be written and read.
 //
@@ -18,10 +19,14 @@
 // # Signing
 //
 // [Sign], [SignBytes], [Prepare] and [Countersign] write RSA (PKCS #1 v1.5 and
-// PSS), ECDSA (NIST and Brainpool curves), Ed25519 and Ed448 signatures with
-// SHA-2, SHA-3 or (for Ed448) SHAKE256 digests, never SHA-1 or MD5. Every signature carries the content type, the message digest, the
-// signing time, the signing certificate (RFC 5035) and the algorithms (RFC
-// 6211) as signed attributes, unless the signer or the options say otherwise.
+// PSS), ECDSA (NIST and Brainpool curves), Ed25519, Ed448, ML-DSA, SLH-DSA,
+// composite ML-DSA, HSS and XMSS signatures with SHA-2, SHA-3 or SHAKE digests,
+// never SHA-1 or MD5. Every signature carries the content type, the message
+// digest, the signing time, the signing certificate (RFC 5035) and the
+// algorithms (RFC 6211) as signed attributes, unless the signer or the options
+// say otherwise. HSS and XMSS keys use up a part of themselves for every
+// signature; see packages lms and xmss. The composite forms follow
+// Internet-Drafts and may change.
 //
 // # Input and output
 //
@@ -37,7 +42,9 @@
 // signer's certificate trusted. [Verify] and its siblings return a nil error
 // only when every signature is sound and every signer chains to one of
 // [VerifyOptions].Roots. Set [VerifyOptions].SignatureOnly to ask the first
-// question alone. Revocation is not checked and is reported as unknown.
+// question alone. Revocation is
+// judged from the lists and responses given or carried; without them it is
+// reported as unknown.
 //
 // Signatures with MD5 are refused unless the policy allows them
 // ([policy.Policy.AllowExistingMD5]); SHA-1 is accepted and flagged. A

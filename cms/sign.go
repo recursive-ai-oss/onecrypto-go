@@ -17,6 +17,7 @@ import (
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/pqkey"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -27,7 +28,7 @@ type Signer struct {
 	// required, and setting both gives an error matching onecrypto.ErrFormat.
 	Certificate *x509.Certificate
 	// PKIXCertificate is the certificate in the form that also holds keys
-	// crypto/x509 cannot, such as Brainpool and Ed448.
+	// crypto/x509 cannot, such as Brainpool, Ed448 and the post-quantum keys.
 	PKIXCertificate *pkix.Certificate
 	// Key signs. It may be a key held in memory, a hardware token or a remote
 	// service. It may be nil only for [Prepare]. Every signature it returns is
@@ -85,9 +86,19 @@ const (
 // SHA-512 for P-521 and Ed25519 (RFC 8419), and SHA-256, SHA-384 or SHA-512
 // for brainpoolP256r1, P384r1 and P512r1.
 //
+// Post-quantum keys: SHA-512 for ML-DSA (RFC 9882), the hash of the tree for
+// SLH-DSA with SHA-2 (SHA-256, or SHA-512 for the larger sets; RFC 9814), the
+// pre-hash of a composite, and SHA-256 or SHAKE256 for HSS and XMSS. Where the
+// digest is SHAKE (SLH-DSA with SHAKE, some composites and HSS keys) it
+// returns zero and no error.
+//
 // For Ed448 it returns zero and no error: its digest is SHAKE256 with 64
 // octets of output (RFC 8419 2.3), which crypto.Hash has no value for.
 func DefaultDigest(pub crypto.PublicKey) (crypto.Hash, error) {
+	if a := pqAlgorithm(pub); a != nil {
+		h, _, _ := pqDigest(a, pub)
+		return publicHash(h), nil
+	}
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
 		return crypto.SHA256, nil
@@ -193,6 +204,10 @@ func (s Signer) scheme() (signerKey, scheme, error) {
 			return key, none, errs.New(errs.ErrWrongKey, "cms: the key does not belong to the certificate")
 		}
 	}
+	if a := pqAlgorithm(key.pub); a != nil {
+		out, err := s.pqScheme(a, key.pub)
+		return key, out, err
+	}
 	digest, err := DefaultDigest(key.pub)
 	if err != nil {
 		return key, none, err
@@ -247,6 +262,23 @@ func (s Signer) scheme() (signerKey, scheme, error) {
 		return key, none, unsupported("RSASSA-PSS with a key that is not RSA")
 	}
 	return key, out, nil
+}
+
+// pqScheme is scheme for a post-quantum key.
+func (s Signer) pqScheme(a *pqkey.Algorithm, pub crypto.PublicKey) (scheme, error) {
+	digest, least, only := pqDigest(a, pub)
+	switch {
+	case s.PSS:
+		return scheme{}, unsupported("RSASSA-PSS with a key that is not RSA")
+	case s.Digest == 0 || s.Digest == digest:
+	case only:
+		return scheme{}, unsupported("another digest than the pre-hash of the composite algorithm")
+	case !writableDigest(s.Digest) || s.Digest.Size() < least:
+		return scheme{}, errs.New(errs.ErrPolicy, "cms: digest algorithm not allowed for this key")
+	default:
+		digest = s.Digest
+	}
+	return scheme{kind: kindPQ, hash: digest, oid: a.OID}, nil
 }
 
 // MICAlg returns the value of the micalg parameter of a multipart/signed
