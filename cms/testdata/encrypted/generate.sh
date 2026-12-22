@@ -23,6 +23,15 @@ recipient p256 keyAgreement ec -pkeyopt ec_paramgen_curve:P-256
 recipient p384 keyAgreement ec -pkeyopt ec_paramgen_curve:P-384
 recipient p521 keyAgreement ec -pkeyopt ec_paramgen_curve:P-521
 
+# An X25519 key cannot sign its own certificate.
+openssl genpkey -algorithm ed25519 -out issuer.pem
+openssl genpkey -algorithm x25519 -out x25519.pem
+openssl pkey -in x25519.pem -pubout -out x25519.pub
+printf 'keyUsage=critical,keyAgreement\nsubjectKeyIdentifier=hash\n' > x25519.ext
+openssl x509 -new -force_pubkey x25519.pub -signkey issuer.pem -subj /O=Example/CN=x25519 -days 36500 \
+	-extfile x25519.ext -outform DER -out "$out/x25519.cer"
+openssl pkcs8 -topk8 -nocrypt -in x25519.pem -outform DER -out "$out/x25519.key"
+
 # The key-encryption keys are the first 16, 24 and 32 bytes of this.
 kek=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 kekid=c0c1c2c3c4

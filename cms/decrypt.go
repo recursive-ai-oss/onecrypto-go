@@ -43,8 +43,8 @@ type RecipientKey struct {
 	// padding oracle that this package cannot close. Whatever it returns, no
 	// error of the Decrypter is passed on.
 	Key crypto.PrivateKey
-	// KEK is a key-encryption key, named by KeyID. Without KeyID it is used
-	// only when the message has exactly one KEK recipient.
+	// KEK is a key-encryption key, named by KeyID. Without KeyID it is tried
+	// on every KEK recipient.
 	KEK   []byte
 	KeyID []byte
 	// Password opens a password recipient.
@@ -238,7 +238,7 @@ type matched struct {
 	key   *RecipientKey
 	kind  RecipientType
 	// entries has more than one element only for passwords, which name no
-	// recipient.
+	// recipient, and KEKs, whose identifiers need not be unique.
 	entries []*RecipientInfo
 	// entry is the encrypted key within a key agreement recipient.
 	entry     int
@@ -264,7 +264,7 @@ func match(recipients []*RecipientInfo, keys []RecipientKey) (matched, bool) {
 			}
 		}
 		var found []matched
-		var passwords []*RecipientInfo
+		var passwords, keks []*RecipientInfo
 		for _, ri := range recipients {
 			m := matched{index: i, key: k, kind: ri.Type, entries: []*RecipientInfo{ri}, decrypter: decrypter, agreer: agreer}
 			switch ri.Type {
@@ -280,7 +280,7 @@ func match(recipients []*RecipientInfo, keys []RecipientKey) (matched, bool) {
 				}
 			case RecipientKEK:
 				if k.KEK != nil && (k.KeyID == nil || bytes.Equal(k.KeyID, ri.IDs[0].KeyID)) {
-					found = append(found, m)
+					keks = append(keks, ri)
 				}
 			case RecipientPassword:
 				if k.Password != nil {
@@ -288,17 +288,15 @@ func match(recipients []*RecipientInfo, keys []RecipientKey) (matched, bool) {
 				}
 			}
 		}
+		if len(keks) > 0 {
+			return matched{index: i, key: k, kind: RecipientKEK, entries: keks}, true
+		}
 		if len(passwords) > 0 {
 			return matched{index: i, key: k, kind: RecipientPassword, entries: passwords}, true
 		}
-		// A certificate or a key identifier picks one; without, there must be
-		// only one to pick.
-		if len(found) > 0 {
-			named := found[0].kind == RecipientKEK && k.KeyID != nil ||
-				found[0].kind != RecipientKEK && k.Certificate != nil
-			if named || len(found) == 1 {
-				return found[0], true
-			}
+		// A certificate picks one; without, there must be only one to pick.
+		if len(found) > 0 && (k.Certificate != nil || len(found) == 1) {
+			return found[0], true
 		}
 	}
 	return matched{}, false
@@ -335,9 +333,14 @@ func (d *decryption) contentKey(m matched, keyLen int) (cek []byte, good bool, e
 	case RecipientKeyAgreement:
 		got, good, err = d.agreed(m, ri, keyLen)
 	case RecipientKEK:
-		var w keyWrap
-		if w, err = d.wrapAlgorithm(ri.KeyEncryptionAlgorithm); err == nil {
-			got, good = unwrapKey(w, m.key.KEK, ri.EncryptedKeys[0], keyLen)
+		for _, ri := range m.entries {
+			var w keyWrap
+			if w, err = d.wrapAlgorithm(ri.KeyEncryptionAlgorithm); err != nil {
+				break
+			}
+			if got, good = unwrapKey(w, m.key.KEK, ri.EncryptedKeys[0], keyLen); good {
+				break
+			}
 		}
 	case RecipientPassword:
 		got, good, err = d.fromPassword(m, keyLen)

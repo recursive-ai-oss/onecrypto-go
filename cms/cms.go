@@ -2,9 +2,17 @@
 // S/MIME (RFC 8551) structures: signed, enveloped, authenticated-enveloped and
 // compressed data.
 //
-// SignedData can be written, read and verified. Encryption, decryption,
-// compression and the other content types are declared here and return errors
+// SignedData can be written, read and verified, and EnvelopedData and
+// AuthEnvelopedData written ([Encrypt]), read and decrypted ([Decrypt]).
+// Compression and the other content types are declared here and return errors
 // matching onecrypto.ErrUnsupported until they are implemented.
+//
+// # Decrypting
+//
+// Once a recipient matched a key, a wrong key and altered data give one and the
+// same error, onecrypto.ErrDecryption. Only AuthEnvelopedData (AES-GCM) shows
+// that content was not altered; EnvelopedData (CBC) does not. Triple DES and
+// RC2 are read only when asked for, and never written.
 //
 // # Signing
 //

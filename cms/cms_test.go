@@ -308,7 +308,6 @@ func TestLimitsAndPolicy(t *testing.T) {
 func TestNotImplemented(t *testing.T) {
 	var out bytes.Buffer
 	for name, err := range map[string]error{
-		"Encrypt":    cms.Encrypt(&out, strings.NewReader("x"), nil, nil),
 		"Compress":   cms.Compress(&out, strings.NewReader("x")),
 		"Decompress": cms.Decompress(&out, strings.NewReader("x"), nil),
 	} {
