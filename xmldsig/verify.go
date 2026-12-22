@@ -1,0 +1,660 @@
+package xmldsig
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
+	"crypto/subtle"
+	"crypto/x509"
+	"math/big"
+	"slices"
+	"strconv"
+	"time"
+
+	"recursiveai.org/go/onecrypto/cms"
+	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/xmltree"
+	"recursiveai.org/go/onecrypto/policy"
+)
+
+// ChainStatus says whether a signer's certificate is trusted, as in
+// [cms.SignerResult].
+type ChainStatus = cms.ChainStatus
+
+// The chain statuses.
+const (
+	ChainNotChecked = cms.ChainNotChecked
+	ChainUntrusted  = cms.ChainUntrusted
+	ChainUnknown    = cms.ChainUnknown
+	ChainTrusted    = cms.ChainTrusted
+)
+
+// RevocationStatus says what is known about revocation.
+type RevocationStatus = cms.RevocationStatus
+
+// The revocation statuses. Revocation is not yet checked, so results carry
+// RevocationUnknown.
+const (
+	RevocationUnknown = cms.RevocationUnknown
+	RevocationGood    = cms.RevocationGood
+	RevocationRevoked = cms.RevocationRevoked
+)
+
+// VerifyOptions says what to trust and what to require. The zero value trusts
+// nothing: set Keys, Roots or SignatureOnly.
+type VerifyOptions struct {
+	// Keys are public keys the caller trusts: a signature made with one of
+	// them needs no certificate chain.
+	Keys []crypto.PublicKey
+	// Roots are the trust anchors for signer certificates.
+	Roots []*x509.Certificate
+	// Intermediates are untrusted certificates that may complete a chain, in
+	// addition to those in KeyInfo.
+	Intermediates []*x509.Certificate
+	// Certificates are candidates for the signer certificate, besides those in
+	// KeyInfo. Naming one does not trust it.
+	Certificates []*x509.Certificate
+	// SignatureOnly checks the signatures and decides no trust. Success then
+	// says nothing about who signed: anyone can put a key in KeyInfo.
+	SignatureOnly bool
+	// Time is the instant at which certificates and algorithms are judged.
+	// Zero means now.
+	Time time.Time
+	// KeyUsages lists the extended key usages of which a signer's chain must
+	// allow one. Empty means any.
+	KeyUsages []x509.ExtKeyUsage
+	// Policy judges algorithms and keys. Nil means policy.Standard.
+	Policy *policy.Policy
+
+	// MustCover lists elements of the verified document that every signature
+	// must sign, as [Signature.Covers] defines it.
+	MustCover []Element
+	// AllowBrokenManifests accepts a signature whose Manifest lists a
+	// reference that does not check out. XML Signature leaves that judgement
+	// to the application (section 5.1): the outcome of each entry is in
+	// [Signature.Manifests].
+	AllowBrokenManifests bool
+
+	// Resolver reads external references. Without it they fail.
+	Resolver Resolver
+	// Transforms implements further transforms, by algorithm URI. The built-in
+	// ones cannot be replaced.
+	Transforms map[string]TransformFunc
+}
+
+// Reference is what was found out about one reference.
+type Reference struct {
+	ID, URI, Type string
+	// Transforms lists the transform algorithms in order.
+	Transforms      []string
+	DigestAlgorithm policy.Algorithm
+
+	// Element is the signed element of a same-document reference, as a view
+	// that shows only what is signed. It is the zero Element when the
+	// reference is external, when a transform turned the nodes into other
+	// octets (then only Data is signed), and unless Valid.
+	Element Element
+	// WholeDocument is true when Element stands for the whole document rather
+	// than a part of it.
+	WholeDocument bool
+	// External is true when the content came from the Resolver.
+	External bool
+	// Data is exactly the octets that were digested. It is nil unless Valid,
+	// and when the content was streamed.
+	Data []byte
+	// Size is the number of octets digested.
+	Size int64
+
+	Valid bool
+	// Error says why Valid is false. It is nil when the reference was not
+	// looked at because something before it failed.
+	Error error
+}
+
+// Manifest is a Manifest element covered by the signature, with the outcome of
+// its references (XML Signature 1.1 section 5.1).
+type Manifest struct {
+	Element    Element
+	ID         string
+	References []*Reference
+}
+
+// Signature is what was found out about one Signature element.
+type Signature struct {
+	// Element is the Signature element itself. Only what References cover is
+	// signed: not KeyInfo, and no Object unless a reference names it.
+	Element Element
+	ID      string
+
+	CanonicalizationMethod string
+	// Method is the SignatureMethod algorithm URI.
+	Method string
+	// KeyAlgorithm is empty until a key has verified the signature.
+	KeyAlgorithm policy.Algorithm
+	// RSAPSS is true for an RSASSA-PSS signature.
+	RSAPSS bool
+	// SignedInfo is the canonical SignedInfo, the octets that were signed.
+	SignedInfo []byte
+	// Value is the signature value.
+	Value []byte
+
+	// Valid is true when the signature value and every reference of SignedInfo
+	// check out under the policy, and every Manifest entry unless
+	// AllowBrokenManifests.
+	Valid bool
+	// Error is an *Error saying why Valid is false.
+	Error error
+	// References has one entry per reference of SignedInfo, in order.
+	References []*Reference
+	Manifests  []*Manifest
+
+	// Key is the key that verified the signature value.
+	Key crypto.PublicKey
+	// CallerKey is true when Key is one of VerifyOptions.Keys.
+	CallerKey bool
+	// Certificate is the certificate of Key, nil for a bare key.
+	Certificate *x509.Certificate
+
+	// Warnings lists weak or deprecated algorithms that were accepted.
+	Warnings []policy.Decision
+
+	Chain ChainStatus
+	// ChainError says why Chain is ChainUntrusted.
+	ChainError error
+	// Chains are the verified paths, leaf first.
+	Chains     [][]*x509.Certificate
+	Revocation RevocationStatus
+}
+
+// Trusted reports whether the signature is valid and was made with a key the
+// caller named or a certificate that chains to one of the roots.
+func (s *Signature) Trusted() bool {
+	return s != nil && s.Valid && (s.CallerKey || s.Chain == ChainTrusted)
+}
+
+// Covers reports whether a valid signature signs the element with all its
+// content, apart from Signature elements inside it that the transforms leave
+// out: read it through [Reference.Element] to not see those. It says nothing
+// about where in the document the element is, or who signed; see
+// [Signature.Trusted].
+func (s *Signature) Covers(e Element) bool {
+	if s == nil || !s.Valid || e.IsZero() {
+		return false
+	}
+	covers := func(refs []*Reference) bool {
+		return slices.ContainsFunc(refs, func(r *Reference) bool {
+			if !r.Valid || r.Element.IsZero() || r.Element.doc != e.doc {
+				return false
+			}
+			for n := e.node; n != nil; n = n.Parent {
+				if r.Element.hidden(n) {
+					return false
+				}
+			}
+			return e.node.Within(r.Element.node)
+		})
+	}
+	return covers(s.References) || slices.ContainsFunc(s.Manifests, func(m *Manifest) bool { return covers(m.References) })
+}
+
+// Result is the outcome of verifying a document.
+type Result struct {
+	// Document is the parsed document the elements of the result belong to.
+	Document   *Document
+	Signatures []*Signature
+}
+
+// Error is the reason a signature was not accepted.
+type Error struct {
+	// Signature is the index in Result.Signatures.
+	Signature int
+	// Reference is the index of the reference of SignedInfo that failed, or
+	// -1.
+	Reference int
+	// Rule names the check that failed, for example "digest".
+	Rule string
+	// Clause is where the rule comes from.
+	Clause string
+	// Err carries the detail and matches one of the onecrypto error
+	// categories.
+	Err error
+}
+
+func (e *Error) Error() string {
+	s := "xmldsig: signature " + strconv.Itoa(e.Signature)
+	if e.Reference >= 0 {
+		s += ", reference " + strconv.Itoa(e.Reference)
+	}
+	return s + ": " + e.Rule + " (" + e.Clause + "): " + e.Err.Error()
+}
+
+// Unwrap returns the detail.
+func (e *Error) Unwrap() error { return e.Err }
+
+var (
+	// ErrNoSignatures is returned for a document without a Signature element.
+	// Nothing was verified. It matches onecrypto.ErrFormat.
+	ErrNoSignatures = errs.New(errs.ErrFormat, "xmldsig: the document has no signature, nothing was verified")
+	// ErrNoTrust is returned when no key can be tried because the options name
+	// no Keys and no Roots and do not set SignatureOnly. It matches
+	// onecrypto.ErrWrongKey.
+	ErrNoTrust = errs.New(errs.ErrWrongKey, "xmldsig: nothing to trust: set Keys or Roots, or SignatureOnly")
+	// ErrNotCovered is returned when an element of VerifyOptions.MustCover is
+	// not signed. It matches onecrypto.ErrTampered.
+	ErrNotCovered = errs.New(errs.ErrTampered, "xmldsig: an element that must be signed is not")
+)
+
+// Verify parses a document with the default limits and verifies its
+// signatures. See [Document.Verify].
+func Verify(data []byte, opts *VerifyOptions) (*Result, error) {
+	d, err := Parse(data, Limits{})
+	if err != nil {
+		return nil, err
+	}
+	return d.Verify(opts)
+}
+
+// Verify checks every signature that [Document.Signatures] lists. The error is
+// nil only when there is at least one, each is valid and, unless
+// SignatureOnly, trusted, and each covers every element of MustCover. The
+// result is returned with the error whenever the signatures were looked at.
+func (d *Document) Verify(opts *VerifyOptions) (*Result, error) {
+	nodes := d.signatures(false)
+	if len(nodes) == 0 {
+		return &Result{Document: d}, ErrNoSignatures
+	}
+	return d.verify(nodes, opts)
+}
+
+// VerifySignature is Verify for one Signature element, which may be one inside
+// another signature.
+func (d *Document) VerifySignature(s Element, opts *VerifyOptions) (*Result, error) {
+	if s.doc != d || !isDS(s.node, "Signature") {
+		return nil, formatError("not a Signature element of this document")
+	}
+	return d.verify([]*xmltree.Node{s.node}, opts)
+}
+
+type verifier struct {
+	opts   VerifyOptions
+	policy *policy.Policy
+	at     time.Time
+	limits Limits
+	p      processor
+	// references counts those of all signatures.
+	references int
+	roots      *x509.CertPool
+}
+
+func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, error) {
+	v := &verifier{limits: d.limits}
+	if opts != nil {
+		v.opts = *opts
+	}
+	v.policy = v.opts.Policy
+	if v.policy == nil {
+		v.policy = policy.Standard()
+	}
+	v.at = v.opts.Time
+	if v.at.IsZero() {
+		v.at = time.Now()
+	}
+	res := &Result{Document: d}
+	if len(v.opts.Keys) == 0 && len(v.opts.Roots) == 0 && !v.opts.SignatureOnly {
+		return res, ErrNoTrust
+	}
+	if len(nodes) > v.limits.MaxSignatures {
+		return res, limited("signature count")
+	}
+	v.p = processor{doc: d, resolve: v.opts.Resolver, transforms: v.opts.Transforms, budget: d.limits.MaxDigested}
+	if len(v.opts.Roots) > 0 {
+		v.roots = x509.NewCertPool()
+		for _, c := range v.opts.Roots {
+			v.roots.AddCert(c)
+		}
+	}
+	for i, n := range nodes {
+		res.Signatures = append(res.Signatures, v.signature(i, n))
+	}
+	for _, s := range res.Signatures {
+		if !s.Valid {
+			return res, s.Error
+		}
+	}
+	for i, s := range res.Signatures {
+		if !v.opts.SignatureOnly && !s.Trusted() {
+			return res, &Error{i, -1, "chain", "RFC 5280 section 6", errs.Wrap(errs.ErrPolicy, "certificate is "+s.Chain.String(), s.ChainError)}
+		}
+	}
+	for i, s := range res.Signatures {
+		for _, e := range v.opts.MustCover {
+			if !s.Covers(e) {
+				return res, &Error{i, -1, "coverage", "XML Signature 1.1 section 8.1", ErrNotCovered}
+			}
+		}
+	}
+	return res, nil
+}
+
+type candidate struct {
+	key    crypto.PublicKey
+	cert   *x509.Certificate
+	caller bool
+}
+
+// maxCandidates bounds the certificates taken from one KeyInfo.
+const maxCandidates = 8
+
+func (v *verifier) candidates(s *signature) (out []candidate, intermediates []*x509.Certificate) {
+	for _, k := range v.opts.Keys {
+		out = append(out, candidate{key: k, caller: true})
+	}
+	if v.roots == nil && !v.opts.SignatureOnly {
+		return out, nil
+	}
+	for _, c := range v.opts.Certificates {
+		out = append(out, candidate{key: c.PublicKey, cert: c})
+	}
+	for _, der := range certificatesDER(s.keyInfo, maxCandidates) {
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			continue
+		}
+		out = append(out, candidate{key: c.PublicKey, cert: c})
+		intermediates = append(intermediates, c)
+	}
+	return out, intermediates
+}
+
+func (v *verifier) warn(r *Signature, d policy.Decision) {
+	if d.Verdict == policy.Flagged && !slices.ContainsFunc(r.Warnings, func(w policy.Decision) bool { return w.Algorithm == d.Algorithm }) {
+		r.Warnings = append(r.Warnings, d)
+	}
+}
+
+func (v *verifier) signature(index int, n *xmltree.Node) *Signature {
+	d := v.p.doc
+	r := &Signature{Element: d.element(n)}
+	s, e := v.parseSignature(n)
+	r.ID, r.CanonicalizationMethod, r.Method, r.Value = s.id, s.c14n, s.algorithm, s.value
+	r.RSAPSS = s.scheme.kind == kindPSS
+	for _, ref := range s.references {
+		out := &Reference{ID: ref.id, URI: ref.uri, Type: ref.typ}
+		for _, t := range ref.transforms {
+			out.Transforms = append(out.Transforms, t.algorithm)
+		}
+		r.References = append(r.References, out)
+	}
+	reject := func(reference int, e *ruleError) *Signature {
+		r.Error = &Error{index, reference, e.rule, e.clause, e.err}
+		if reference >= 0 {
+			r.References[reference].Error = r.Error
+		}
+		return r
+	}
+	if e != nil {
+		return reject(-1, e)
+	}
+
+	// Everything that needs no content and no key comes first.
+	if v.references += len(s.references); v.references > v.limits.MaxReferences {
+		return reject(-1, &ruleError{"limits", "XML Signature 1.1 section 4.4", limited("reference count")})
+	}
+	for i, ref := range s.references {
+		if e := v.checkReference(ref); e != nil {
+			return reject(i, e)
+		}
+		decision := v.policy.Check(policy.HashAlgorithm(ref.hash), policy.Verify, v.at)
+		r.References[i].DigestAlgorithm = decision.Algorithm
+		if err := decision.Err(); err != nil {
+			return reject(i, &ruleError{"policy", "policy", err})
+		}
+		v.warn(r, decision)
+	}
+	if s.scheme.kind != kindEd25519 {
+		decision := v.policy.Check(policy.HashAlgorithm(s.scheme.hash), policy.Verify, v.at)
+		if err := decision.Err(); err != nil {
+			return reject(-1, &ruleError{"policy", "policy", err})
+		}
+		v.warn(r, decision)
+	}
+
+	const clause = "XML Signature 1.1 section 3.2.2"
+	signed, err := d.tree.Canonicalize(xmltree.Subset{Apex: s.signedInfo}, s.method, &v.p.budget)
+	if err != nil {
+		return reject(-1, &ruleError{"canonicalization", clause, err})
+	}
+	r.SignedInfo = signed
+
+	// The signature value is checked before the references, so that only what
+	// a key holder wrote gets to name resources and transforms.
+	candidates, fromKeyInfo := v.candidates(s)
+	if len(candidates) == 0 {
+		return reject(-1, &ruleError{"signer-key", clause, errs.New(errs.ErrWrongKey, "xmldsig: no key or certificate to check the signature with")})
+	}
+	var first *ruleError
+	warnings := slices.Clip(r.Warnings)
+	for _, c := range candidates {
+		decision, e := v.checkValue(s.scheme, signed, s.value, c.key)
+		if e != nil {
+			if first == nil {
+				first = e
+			}
+			continue
+		}
+		r.Key, r.Certificate, r.CallerKey = c.key, c.cert, c.caller
+		r.KeyAlgorithm, r.Warnings = decision.Algorithm, warnings
+		v.warn(r, decision)
+		if !c.caller && v.roots != nil {
+			v.checkChain(r, fromKeyInfo)
+		}
+		// Another candidate may be the trusted one.
+		if v.opts.SignatureOnly || r.CallerKey || r.Chain == ChainTrusted {
+			break
+		}
+	}
+	if r.Key == nil {
+		return reject(-1, first)
+	}
+
+	for i, ref := range s.references {
+		if e := v.reference(ref, n, r.References[i]); e != nil {
+			return reject(i, e)
+		}
+	}
+	if e := v.manifests(r, n); e != nil {
+		return reject(-1, e)
+	}
+	r.Valid = true
+	return r
+}
+
+// reference dereferences, digests and compares one reference.
+func (v *verifier) reference(ref *reference, sig *xmltree.Node, out *Reference) *ruleError {
+	const clause = "XML Signature 1.1 section 3.2.1"
+	got, err := v.p.process(ref, sig)
+	if err != nil {
+		return &ruleError{"dereference", "XML Signature 1.1 section 4.4.3.2", err}
+	}
+	out.External, out.Size = got.external, got.size
+	if subtle.ConstantTimeCompare(got.sum, ref.value) != 1 {
+		return &ruleError{"digest", clause, errs.New(errs.ErrTampered, "xmldsig: the content does not match the signed digest")}
+	}
+	out.Valid, out.Data = true, got.data
+	if s := got.set; s != nil {
+		apex := s.apex
+		if apex == nil {
+			apex, out.WholeDocument = v.p.doc.tree.Root, true
+		}
+		out.Element = v.p.doc.element(apex)
+		if len(s.exclude) > 0 {
+			out.Element.view = &view{s.exclude}
+		}
+	}
+	return nil
+}
+
+// manifests checks the entries of the Manifest elements that a reference of
+// SignedInfo signs, directly or as children of a signed Object.
+func (v *verifier) manifests(r *Signature, sig *xmltree.Node) *ruleError {
+	const clause = "XML Signature 1.1 section 5.1"
+	seen := map[*xmltree.Node]bool{}
+	var found []Element
+	for _, ref := range r.References {
+		e := ref.Element
+		if e.IsZero() {
+			continue
+		}
+		list := []Element{e}
+		if isDS(e.node, "Object") {
+			list = e.Children()
+		}
+		for _, m := range list {
+			if isDS(m.node, "Manifest") && !seen[m.node] {
+				seen[m.node] = true
+				found = append(found, m)
+			}
+		}
+	}
+	var failed *ruleError
+	for _, m := range found {
+		id, _ := attribute(m.node, "Id")
+		out := &Manifest{Element: m, ID: id}
+		r.Manifests = append(r.Manifests, out)
+		kids, e := children(m.node)
+		if e == nil && len(kids) == 0 {
+			e = broken("structure", clause, "empty Manifest")
+		}
+		for _, k := range kids {
+			if !isDS(k, "Reference") {
+				e = broken("structure", clause, "unexpected element in Manifest")
+				break
+			}
+			if v.references++; v.references > v.limits.MaxReferences {
+				return &ruleError{"limits", clause, limited("reference count")}
+			}
+			ref, pe := v.parseReference(k)
+			entry := &Reference{ID: ref.id, URI: ref.uri, Type: ref.typ}
+			for _, t := range ref.transforms {
+				entry.Transforms = append(entry.Transforms, t.algorithm)
+			}
+			out.References = append(out.References, entry)
+			if pe == nil {
+				pe = v.checkReference(ref)
+			}
+			if pe == nil {
+				decision := v.policy.Check(policy.HashAlgorithm(ref.hash), policy.Verify, v.at)
+				entry.DigestAlgorithm = decision.Algorithm
+				if err := decision.Err(); err != nil {
+					pe = &ruleError{"policy", "policy", err}
+				} else {
+					v.warn(r, decision)
+					pe = v.reference(ref, sig, entry)
+				}
+			}
+			if pe != nil {
+				entry.Error = errs.Wrap(errs.ErrTampered, "xmldsig: manifest entry: "+pe.rule, pe.err)
+				if e == nil {
+					e = pe
+				}
+			}
+		}
+		if failed == nil {
+			failed = e
+		}
+		// Running out of budget is not a fault of one entry.
+		if v.p.budget < 0 {
+			return &ruleError{"limits", clause, limited("digested octets")}
+		}
+	}
+	if v.opts.AllowBrokenManifests {
+		return nil
+	}
+	if failed != nil {
+		failed = &ruleError{"manifest", clause, failed.err}
+	}
+	return failed
+}
+
+// checkValue judges the key and verifies the signature value over the
+// canonical SignedInfo.
+func (v *verifier) checkValue(s scheme, signed, value []byte, key crypto.PublicKey) (policy.Decision, *ruleError) {
+	const rule, clause = "signature-value", "XML Signature 1.1 section 6.4"
+	var none policy.Decision
+	fits, valid := checkSignature(s, signed, value, key)
+	if !fits {
+		return none, &ruleError{rule, clause, errs.New(errs.ErrWrongKey, "xmldsig: the key does not fit the signature algorithm")}
+	}
+	decision := v.policy.CheckKey(key, policy.Verify, v.at)
+	if err := decision.Err(); err != nil {
+		return none, &ruleError{"policy", "policy", err}
+	}
+	if !valid {
+		return none, &ruleError{rule, clause, errs.New(errs.ErrTampered, "xmldsig: the signature value is not valid for this key")}
+	}
+	return decision, nil
+}
+
+// checkSignature reports whether the key is of the kind the scheme needs, and
+// whether the value verifies.
+func checkSignature(s scheme, signed, value []byte, key crypto.PublicKey) (fits, valid bool) {
+	digest := func() []byte {
+		h := s.hash.New()
+		h.Write(signed)
+		return h.Sum(nil)
+	}
+	switch pub := key.(type) {
+	case *rsa.PublicKey:
+		switch {
+		case pub == nil || pub.N == nil:
+		case s.kind == kindRSA:
+			return true, rsa.VerifyPKCS1v15(pub, s.hash, digest(), value) == nil
+		case s.kind == kindPSS:
+			return true, rsa.VerifyPSS(pub, s.hash, digest(), value, &rsa.PSSOptions{SaltLength: s.salt, Hash: s.hash}) == nil
+		}
+	case *ecdsa.PublicKey:
+		if s.kind == kindECDSA && pub != nil && pub.Curve != nil {
+			// Section 6.4.3: r and s, each as long as the order of the curve.
+			n := (pub.Curve.Params().N.BitLen() + 7) / 8
+			return true, len(value) == 2*n &&
+				ecdsa.Verify(pub, digest(), new(big.Int).SetBytes(value[:n]), new(big.Int).SetBytes(value[n:]))
+		}
+	case ed25519.PublicKey:
+		if s.kind == kindEd25519 && len(pub) == ed25519.PublicKeySize {
+			return true, ed25519.Verify(pub, signed, value)
+		}
+	}
+	return false, false
+}
+
+// checkChain fills in the trust part of r.
+func (v *verifier) checkChain(r *Signature, fromKeyInfo []*x509.Certificate) {
+	r.Chain, r.Chains, r.ChainError = ChainUntrusted, nil, nil
+	c := r.Certificate
+	if c == nil {
+		return
+	}
+	// RFC 5280 section 4.2.1.3: a key usage extension must allow signing.
+	if c.KeyUsage != 0 && c.KeyUsage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
+		r.ChainError = errs.New(errs.ErrPolicy, "xmldsig: the key usage of the certificate does not allow signing")
+		return
+	}
+	intermediates := x509.NewCertPool()
+	for _, i := range v.opts.Intermediates {
+		intermediates.AddCert(i)
+	}
+	for _, i := range fromKeyInfo {
+		intermediates.AddCert(i)
+	}
+	usages := v.opts.KeyUsages
+	if len(usages) == 0 {
+		usages = []x509.ExtKeyUsage{x509.ExtKeyUsageAny}
+	}
+	chains, err := c.Verify(x509.VerifyOptions{Roots: v.roots, Intermediates: intermediates, CurrentTime: v.at, KeyUsages: usages})
+	if err != nil {
+		r.ChainError = errs.Wrap(errs.ErrPolicy, "xmldsig: certificate not trusted", err)
+		return
+	}
+	r.Chain, r.Chains = ChainTrusted, chains
+}

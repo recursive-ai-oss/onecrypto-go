@@ -48,6 +48,9 @@ func (d *Document) Canonicalize(s Subset, m Method, budget *int64) ([]byte, erro
 			switch {
 			case n.Kind == ElementNode:
 				after = true
+				if s.Exclude[n] {
+					continue
+				}
 				if err := c.tree(n); err != nil {
 					return nil, err
 				}

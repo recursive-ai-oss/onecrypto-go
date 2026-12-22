@@ -146,7 +146,7 @@ func Parse(data []byte, l Limits) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(src)) > 2*l.MaxSize {
+	if int64(len(src))/2 > l.MaxSize {
 		return nil, limited("size")
 	}
 	p := &parser{src: src, limits: l, doc: &Document{IDs: map[string]*Node{}}, scope: map[string][]string{}}
@@ -496,7 +496,7 @@ func unescape(raw []byte, attribute bool) (string, error) {
 	if attribute {
 		special = "&\r\n\t<"
 	}
-	if bytes.IndexAny(raw, special) < 0 {
+	if !bytes.ContainsAny(raw, special) {
 		return string(raw), nil
 	}
 	var b strings.Builder
