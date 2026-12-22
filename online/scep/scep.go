@@ -13,7 +13,7 @@
 //
 // # Key transport
 //
-// Every request encrypts its content key to the authority with RSA PKCS #1
+// Every PKIOperation message carries its content key to the authority with RSA PKCS #1
 // v1.5. It is best avoided: a recipient that lets anyone tell good padding
 // from bad can be made to decrypt captured messages (Bleichenbacher's attack),
 // and newer protocols use OAEP or key agreement instead. SCEP (RFC 8894) has
@@ -71,8 +71,8 @@ import (
 	"recursiveai.org/go/onecrypto/pkix"
 )
 
-// Client speaks to one SCEP authority. Set URL, Fingerprint and AllowPKCS1v15. The methods
-// may be called concurrently.
+// Client speaks to one SCEP authority. Set URL, Fingerprint and
+// AllowPKCS1v15. The methods may be called concurrently.
 type Client struct {
 	// URL is the authority's address, such as
 	// "http://ca.example/scep/pkiclient.exe". It is the caller's choice, so
@@ -89,8 +89,8 @@ type Client struct {
 	// ForceGet sends PKIOperation with GET although the server takes POST.
 	ForceGet bool
 	// AllowPKCS1v15 permits requests whose content key is carried with RSA
-	// PKCS #1 v1.5, which SCEP servers expect. The zero value refuses, and
-	// with it every request: see the package documentation.
+	// PKCS #1 v1.5, which SCEP servers expect. The zero value refuses every
+	// PKIOperation: see the package documentation.
 	AllowPKCS1v15 bool
 	// AllowSHA1 accepts SHA-1 in replies and in an issued certificate.
 	AllowSHA1 bool
