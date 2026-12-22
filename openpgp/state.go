@@ -18,6 +18,43 @@ const maxSelfChecks = 32
 // maxUserIDs bounds the user IDs looked at for the primary one.
 const maxUserIDs = 128
 
+// markJunk notes the signatures in the holder's name on user IDs that do not
+// check, so that judging passes over them. Anyone can append a user ID with
+// any number of them to a copy, and tried in turn they would use up the
+// judge's bound and leave the whole certificate unusable. Nothing is removed.
+//
+// Only a user ID with more signatures than the judge tries is looked at. Past
+// maxMergeChecks verifications the rest stay unmarked, and judging them fails
+// closed. Those on keys are never marked.
+func (c *Certificate) markJunk() {
+	var filter *selfFilter
+	for _, u := range c.UserIDs {
+		if len(u.Signatures) <= maxSelfChecks {
+			continue
+		}
+		if filter == nil {
+			if filter = newSelfFilter(c); filter.pub == nil {
+				return
+			}
+		}
+		for _, s := range u.Signatures {
+			if s.Type != packet.SigCertificationRevocation && !slices.Contains(certificationTypes, s.Type) || !filter.judge.selfSignature(s) {
+				continue
+			}
+			if filter.checks >= maxMergeChecks {
+				return
+			}
+			filter.checks++
+			if !filter.checksOut(s, nil, u) {
+				if c.junk == nil {
+					c.junk = map[*packet.Signature]bool{}
+				}
+				c.junk[s] = true
+			}
+		}
+	}
+}
+
 // signedKey writes what a signature over keys and user IDs covers: the primary
 // key, then the subkey or the user ID (RFC 9580 5.2.4).
 func signedKey(primary *Key, s *packet.Signature, sub *Key, user *UserID) ([]byte, error) {
@@ -120,7 +157,7 @@ func (j *judge) selfSignature(s *packet.Signature) bool {
 func (j *judge) inForce(sigs []*packet.Signature, sub *Key, user *UserID, types ...packet.SignatureType) *packet.Signature {
 	var list []*packet.Signature
 	for _, s := range sigs {
-		if _, ok := s.CreationTime(); ok && slices.Contains(types, s.Type) && j.selfSignature(s) {
+		if _, ok := s.CreationTime(); ok && slices.Contains(types, s.Type) && j.selfSignature(s) && !j.cert.junk[s] {
 			list = append(list, s)
 		}
 	}
@@ -158,7 +195,7 @@ func (j *judge) revocation(sigs []*packet.Signature, sub *Key, user *UserID, typ
 	primary := j.cert.Primary
 	checks := 0
 	for _, s := range sigs {
-		if s.Type != typ || !j.selfSignature(s) {
+		if s.Type != typ || !j.selfSignature(s) || j.cert.junk[s] {
 			continue
 		}
 		// RFC 9580 5.2.3.31: superseded, retired and user ID no longer valid
@@ -218,7 +255,7 @@ func (j *judge) designations() []designation {
 					named = append(named, designation{packet.PublicKeyAlgorithm(p.Data[1]), p.Data[2:]})
 				}
 			}
-			if named == nil || !j.selfSignature(s) || checks >= maxSelfChecks || len(out) >= maxDesignations {
+			if named == nil || !j.selfSignature(s) || j.cert.junk[s] || checks >= maxSelfChecks || len(out) >= maxDesignations {
 				continue
 			}
 			checks++

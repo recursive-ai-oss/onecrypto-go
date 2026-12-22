@@ -315,8 +315,8 @@ func SignCleartext(dst io.Writer, src io.Reader, signers []Signer, opts *SignOpt
 		// The header is for the signature versions before 6 (RFC 9580 7.1).
 		if d.sig.Version != 6 {
 			info, _ := hashFor(s.id)
-			if name := string(info.name); !slices.Contains(names, name) {
-				names = append(names, strings.Replace(name, "SHA-", "SHA", 1))
+			if name := strings.Replace(string(info.name), "SHA-", "SHA", 1); !slices.Contains(names, name) {
+				names = append(names, name)
 			}
 		}
 	}

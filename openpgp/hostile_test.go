@@ -19,17 +19,16 @@ func TestSharedDigests(t *testing.T) {
 	v := newVerifier(nil)
 	var ds digests
 	for range 64 {
-		if err := v.start(&ds, &pending{sig: &packet.Signature{Version: 4, Hash: packet.SHA512}}); err != nil {
-			t.Fatal(err)
-		}
+		v.start(&ds, &pending{sig: &packet.Signature{Version: 4, Hash: packet.SHA512}})
 	}
 	if len(ds.writers) != 1 {
 		t.Fatal(len(ds.writers), "hashes")
 	}
-	// Version 6 salts cannot be shared: the count is bounded.
+	// Version 6 salts cannot be shared: past the bound a signature is not
+	// checked, and the others still count.
 	c := newCertificate(t, Curve25519)
 	var signers []Signer
-	for range maxDigests + 1 {
+	for range maxSaltedDigests + 1 {
 		signers = append(signers, Signer{Certificate: c})
 	}
 	var sigs bytes.Buffer
@@ -37,6 +36,16 @@ func TestSharedDigests(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := &VerifyOptions{Certificates: Keyring{c}}
+	result, err := detached(sigs.Bytes(), []byte("x"), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range result.Signatures {
+		if over := i >= maxSaltedDigests; over != (s.Status == StatusRejected) || over != errors.Is(s.Err, onecrypto.ErrLimit) || !over && s.Status != StatusValid {
+			t.Error(i, s.Status, s.Err)
+		}
+	}
+	o.AllSigners = true
 	if _, err := detached(sigs.Bytes(), []byte("x"), o); !errors.Is(err, onecrypto.ErrLimit) {
 		t.Error(err)
 	}

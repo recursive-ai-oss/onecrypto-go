@@ -327,3 +327,29 @@ func ExampleVerifyOptions_encryptedTo() {
 	fmt.Printf("%s %v\n", signed, bytes.Equal(verify.EncryptedTo, me.Fingerprint()))
 	// Output: Hello true
 }
+
+// A local certification stays with its maker.
+func ExampleCertificate_PublicWithLocal() {
+	alice, err := openpgp.Generate(&openpgp.GenerateOptions{UserIDs: []string{"Alice <alice@example.org>"}})
+	if err != nil {
+		panic(err)
+	}
+	bob, err := openpgp.Generate(&openpgp.GenerateOptions{UserIDs: []string{"Bob <bob@example.org>"}})
+	if err != nil {
+		panic(err)
+	}
+	err = alice.Certify(bob, "Bob <bob@example.org>", &openpgp.EditOptions{Certification: &openpgp.Certification{Local: true}})
+	if err != nil {
+		panic(err)
+	}
+	shared, err := bob.Public()
+	if err != nil {
+		panic(err)
+	}
+	kept, err := bob.PublicWithLocal()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(len(shared.UserIDs[0].Signatures), len(kept.UserIDs[0].Signatures))
+	// Output: 1 2
+}
