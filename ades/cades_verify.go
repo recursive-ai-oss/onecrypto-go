@@ -110,7 +110,7 @@ func (d *cadesDocument) contentHashes(limits policy.Limits) []crypto.Hash {
 // verifyIntegrity checks the signature of every signer and takes the digests
 // of the content.
 func (d *cadesDocument) verifyIntegrity(content io.Reader, o *VerifyOptions, given *evidence, more ...crypto.Hash) error {
-	d.integrity = map[string]*cms.SignerResult{}
+	d.integrity = map[*cms.SignerInfo]*cms.SignerResult{}
 	if d.sd.Detached && content == nil {
 		return nil
 	}
@@ -159,7 +159,7 @@ func (d *cadesDocument) verifyIntegrity(content io.Reader, o *VerifyOptions, giv
 		d.content[h] = sum.Sum(nil)
 	}
 	for i, r := range res.Signers {
-		d.integrity[string(d.sd.Signers[i].Signature)] = r
+		d.integrity[d.sd.Signers[i]] = r
 	}
 	return nil
 }
@@ -182,7 +182,7 @@ func (d *cadesDocument) examine(si *cms.SignerInfo, o *VerifyOptions, given *evi
 // run verifies the signer. pdf is set when the message is the signature of a
 // PDF file.
 func (c *cadesExam) run(pdf *pdfClaims) {
-	r := c.doc.integrity[string(c.si.Signature)]
+	r := c.doc.integrity[c.si]
 	if r == nil {
 		c.fail(Indeterminate, SignedDataNotFound, errs.New(errs.ErrFormat, "ades: the signature is detached and its content was not supplied"))
 		c.timestamps()

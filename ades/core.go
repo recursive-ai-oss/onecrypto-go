@@ -80,6 +80,9 @@ type examination struct {
 	// baseline is set when the signature has what its format asks of level
 	// B-B.
 	baseline bool
+	// documentStamp is set when what is examined is itself a time-stamp of a
+	// PDF file, whose signer is an authority.
+	documentStamp bool
 	// documentStampsMakeT is set for PAdES, where a document time-stamp does
 	// the work of a signature time-stamp (EN 319 142-1 section 6.3).
 	documentStampsMakeT bool
@@ -113,8 +116,11 @@ type stamp struct {
 	// container by.
 	attribute [][]byte
 
-	token  *token
-	der    []byte
+	token *token
+	der   []byte
+	// intact is set when a token of the container has a sound signature over
+	// the right octets, whether or not its authority is trusted.
+	intact bool
 	result *Timestamp
 }
 
@@ -265,6 +271,7 @@ func (c *examination) readToken(s *stamp, a alternative, proof time.Time) error 
 	if err != nil {
 		return err
 	}
+	s.intact = true
 	if token.time.After(proof.Add(c.opts.skew())) {
 		return refused("the time-stamp is later than a time that covers it")
 	}
@@ -442,11 +449,14 @@ func (c *examination) validationData(index int) (validationMaterial, error) {
 	if c.signer == nil {
 		return m, ErrValidationData
 	}
-	p, err := judge(c.signer, pathQuery{at: c.out.BestSignatureTime, purpose: forSigning})
-	if err != nil {
-		return m, err
+	// The signer of a document time-stamp is judged with its token below.
+	if !c.documentStamp {
+		p, err := judge(c.signer, pathQuery{at: c.out.BestSignatureTime, purpose: forSigning})
+		if err != nil {
+			return m, err
+		}
+		m.certs, m.crls, m.ocsps = slices.Concat(p.chain, p.signers), p.crls, p.ocsps
 	}
-	m.certs, m.crls, m.ocsps = slices.Concat(p.chain, p.signers), p.crls, p.ocsps
 	for _, s := range c.stamps {
 		if s.result.Status != Passed {
 			continue
