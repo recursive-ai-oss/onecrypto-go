@@ -70,6 +70,11 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 			}
 		}
 	}
+	if !o.NoIntendedRecipients && !o.HideRecipients && len(o.Hidden)+len(o.Passwords) == 0 && len(to) <= maxIntended {
+		for _, c := range to {
+			signOpts.intended = append(signOpts.intended, append([]byte{c.Primary.Public.Version}, c.Fingerprint()...))
+		}
+	}
 	switch o.Compression {
 	case packet.Uncompressed, packet.ZIP, packet.ZLIB:
 	default:
@@ -132,6 +137,8 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 const (
 	maxRecipients = 4096
 	maxPasswords  = 16
+	// maxIntended is the most recipients a signature names.
+	maxIntended = 256
 )
 
 func encryptOptions(opts *EncryptOptions) EncryptOptions {
@@ -279,14 +286,18 @@ func Decrypt(dst io.Writer, msg io.Reader, keys Keyring, opts *DecryptOptions) (
 }
 
 // DecryptBytes is Decrypt for data in memory. It returns no content with an
-// error.
+// error. It holds at most the MaxContentSize of the policy, and fails with an
+// error matching onecrypto.ErrLimit on a longer content, however small the
+// compressed message: use Decrypt for more.
 func DecryptBytes(msg []byte, keys Keyring, opts *DecryptOptions) ([]byte, *DecryptResult, error) {
-	var b bytes.Buffer
-	r, err := Decrypt(&b, bytes.NewReader(msg), keys, opts)
+	d := newDecryption(keys, opts)
+	content := held{max: d.v.limits.MaxContentSize}
+	r, err := d.run(&content, bytes.NewReader(msg))
 	if err != nil {
+		clear(content.b.Bytes())
 		return nil, r, err
 	}
-	return b.Bytes(), r, nil
+	return content.b.Bytes(), r, nil
 }
 
 // DecryptSessionKey recovers the session key of a message without decrypting
@@ -318,5 +329,9 @@ func DecryptSessionKey(msg io.Reader, keys Keyring, opts *DecryptOptions) (*Sess
 		return nil, err
 	}
 	c, _ := selectKey(h, list, p.dataInput)
-	return &SessionKey{Cipher: c.cipher, Key: c.key}, nil
+	to, _ := c.certificates()
+	if to == nil && d.opts.SessionKey != nil {
+		to = slices.Clone(d.opts.SessionKey.EncryptedTo)
+	}
+	return &SessionKey{Cipher: c.cipher, Key: c.key, EncryptedTo: to}, nil
 }

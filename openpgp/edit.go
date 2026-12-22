@@ -5,6 +5,7 @@ package openpgp
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/rand"
 	"io"
 	"slices"
@@ -1095,6 +1096,13 @@ func (c *Certificate) ChangePassphrase(passphrase []byte, opts *EditOptions) err
 // Merge adds what another copy of the same certificate holds: new user IDs,
 // subkeys, signatures and secret data. Nothing added is trusted until it is
 // judged.
+//
+// Self-signatures and revocations in the certificate's own name, of either
+// copy, are kept only if their signature value checks under the primary key:
+// anyone can append others to a copy, and enough of them would leave the
+// certificate unusable for good. No policy is applied to this check. At most
+// 8192 are checked in one call, c's first; the rest are dropped. Signatures of
+// others, designated revokers included, are kept as they are.
 func (c *Certificate) Merge(other *Certificate) error {
 	if other == nil || !bytes.Equal(c.Primary.fingerprint, other.Primary.fingerprint) {
 		return errs.New(errs.ErrWrongKey, "openpgp: not a copy of the same certificate")
@@ -1107,13 +1115,16 @@ func (c *Certificate) Merge(other *Certificate) error {
 	if err != nil {
 		return err
 	}
+	own := newSelfFilter(c)
 	byID := map[string]*component{}
 	for _, x := range mine {
 		byID[x.id] = x
+		x.sigs = slices.DeleteFunc(x.sigs, func(f *packet.Framed) bool { return !own.keeps(x, f) })
 	}
 	for _, y := range theirs {
 		x := byID[y.id]
 		if x == nil {
+			y.sigs = slices.DeleteFunc(y.sigs, func(f *packet.Framed) bool { return !own.keeps(y, f) })
 			byID[y.id] = y
 			mine = addComponent(mine, y)
 			continue
@@ -1138,11 +1149,100 @@ func (c *Certificate) Merge(other *Certificate) error {
 			}
 			if !have[string(b)] {
 				have[string(b)] = true
+				if !own.keeps(x, f) {
+					continue
+				}
 				x.sigs = append(x.sigs, f)
 			}
 		}
 	}
 	return c.replace(flatten(mine))
+}
+
+// maxMergeChecks bounds the signatures one Merge verifies.
+const maxMergeChecks = 8192
+
+// selfFilter tells the self-signatures that check from those anyone could
+// have appended.
+type selfFilter struct {
+	judge  judge
+	pub    crypto.PublicKey // nil when the primary key cannot verify here
+	checks int
+}
+
+func newSelfFilter(c *Certificate) *selfFilter {
+	pub, err := publicKey(c.Primary.Public)
+	if err != nil {
+		pub = nil
+	}
+	return &selfFilter{judge: judge{cert: c}, pub: pub}
+}
+
+// keeps reports whether the signature packet f of the component x stays.
+func (o *selfFilter) keeps(x *component, f *packet.Framed) bool {
+	s, ok := f.Packet.(*packet.Signature)
+	if !ok || o.pub == nil || !o.judge.selfSignature(s) {
+		return true
+	}
+	var sub *Key
+	var user *UserID
+	key := func(k *packet.PublicKey) {
+		if k.Subkey {
+			sub = &Key{Public: k}
+		}
+	}
+	switch p := x.head.Packet.(type) {
+	case *packet.PublicKey:
+		key(p)
+	case *packet.SecretKey:
+		key(&p.PublicKey)
+	case *packet.UserID:
+		user = &UserID{ID: string(p.ID)}
+	case *packet.UserAttribute:
+		user = &UserID{Attribute: p}
+	default:
+		return true
+	}
+	var judged bool
+	switch {
+	case user != nil:
+		judged = s.Type == packet.SigCertificationRevocation || slices.Contains(certificationTypes, s.Type)
+	case sub != nil:
+		judged = s.Type == packet.SigSubkeyBinding || s.Type == packet.SigSubkeyRevocation
+	default:
+		judged = s.Type == packet.SigDirectKey || s.Type == packet.SigKeyRevocation
+	}
+	if !judged {
+		return true
+	}
+	if o.checks >= maxMergeChecks {
+		return false
+	}
+	o.checks++
+	return o.checksOut(s, sub, user)
+}
+
+func (o *selfFilter) checksOut(s *packet.Signature, sub *Key, user *UserID) bool {
+	primary := o.judge.cert.Primary.Public
+	if !versionsMatch(primary.Version, s.Version) || s.Algorithm != primary.Algorithm {
+		return false
+	}
+	info, ok := hashFor(s.Hash)
+	h, err := newDigest(s)
+	if !ok || err != nil {
+		return false
+	}
+	data, err := signedKey(o.judge.cert.Primary, s, sub, user)
+	if err != nil {
+		return false
+	}
+	h.Write(data)
+	if trailer(h, s, nil) != nil {
+		return false
+	}
+	digest := h.Sum(nil)
+	return digest[0] == s.HashPrefix[0] && digest[1] == s.HashPrefix[1] &&
+		signatureHolds(o.pub, primary, s, info, digest) == nil
 }
 
 // Armored returns the certificate in ASCII armor, as a private key block when

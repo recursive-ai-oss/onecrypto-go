@@ -30,12 +30,17 @@ func VerifyCleartext(dst io.Writer, msg io.Reader, opts *VerifyOptions) (*Result
 	if err != nil {
 		return nil, err
 	}
+	var ds digests
 	for _, p := range list {
 		if p.sig.Type == packet.SigBinary {
 			p.sig = &packet.Signature{Version: p.sig.Version, Type: packet.SigStandalone}
 		}
-		p.start()
-		p.Write(signed)
+		if err := v.start(&ds, p); err != nil {
+			return nil, err
+		}
+	}
+	for _, w := range ds.writers {
+		w.Write(signed)
 	}
 	result := &Result{}
 	if err := v.conclude(result, list, []byte{'t', 0, 0, 0, 0, 0}); err != nil {

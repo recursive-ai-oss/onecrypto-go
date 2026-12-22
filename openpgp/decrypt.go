@@ -197,8 +197,12 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 			s.recipient = c.recipient
 			c = s
 		}
-		if !slices.ContainsFunc(list, func(g candidate) bool { return g.cipher == c.cipher && subtle.ConstantTimeCompare(g.key, c.key) == 1 }) {
+		i := slices.IndexFunc(list, func(g candidate) bool { return g.cipher == c.cipher && subtle.ConstantTimeCompare(g.key, c.key) == 1 })
+		if i < 0 {
 			list = append(list, c)
+		} else if c.recipient != nil {
+			// Another key of the caller's that the message is encrypted to.
+			list[i].also = append(list[i].also, c.recipient)
 		}
 		return nil
 	}
@@ -207,7 +211,7 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 			first = err
 		}
 	}
-	operations := 0
+	operations, skipped := 0, false
 	for _, p := range s.public {
 		// RFC 9580 5.1: version 3 packets go with version 1 data, version 6
 		// with version 2.
@@ -218,9 +222,13 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 			if !addressed(p, k) {
 				return nil
 			}
-			if operations++; operations > maxKeyOperations {
-				return limited("private key operation count")
+			// Beyond the bound the message is opened with what was found, or
+			// not at all.
+			if operations >= maxKeyOperations {
+				skipped = true
+				return nil
 			}
+			operations++
 			// RFC 9980 4.3.1: never with data that has no integrity check.
 			if isPostQuantum(p.Algorithm) && s.data.Tag == packet.TagSymmetricallyEncrypted {
 				note(errs.New(errs.ErrPolicy, "openpgp: a post-quantum recipient of data without integrity protection"))
@@ -304,6 +312,8 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 	switch {
 	case len(list) > 0:
 		return list, nil
+	case skipped:
+		return nil, limited("private key operation count")
 	case locked != nil:
 		return nil, locked
 	case first != nil:
@@ -521,6 +531,17 @@ func (d *decryption) run(dst io.Writer, msg io.Reader) (*DecryptResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	// What a private key opened says whom the content was encrypted to; a
+	// supplied session key says it itself, or VerifyOptions does.
+	encryptedTo, opened := c.certificates()
+	if opened == nil && d.opts.SessionKey != nil {
+		if to := d.opts.SessionKey.EncryptedTo; len(to) > 0 {
+			encryptedTo, opened = slices.Clone(to), [][]byte{to}
+		}
+	}
+	if opened != nil {
+		d.v.encryptedTo = opened
+	}
 	m, err := d.v.message(dst, packet.NewReader(plain), false, digest)
 	// Whatever the content turned out to be, the data is read to its end and
 	// authenticated: a failure there is the one that counts.
@@ -544,9 +565,9 @@ func (d *decryption) run(dst io.Writer, msg io.Reader) (*DecryptResult, error) {
 		}
 		return nil, err
 	}
-	r := &DecryptResult{Protection: h.protection(), RecipientKey: c.recipient}
+	r := &DecryptResult{Protection: h.protection(), RecipientKey: c.recipient, EncryptedTo: encryptedTo}
 	if d.opts.ExportSessionKey {
-		r.SessionKey = &SessionKey{Cipher: c.cipher, Key: slices.Clone(c.key)}
+		r.SessionKey = &SessionKey{Cipher: c.cipher, Key: slices.Clone(c.key), EncryptedTo: slices.Clone(encryptedTo)}
 	}
 	return finish(r, m)
 }

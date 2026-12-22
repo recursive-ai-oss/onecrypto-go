@@ -246,6 +246,13 @@ func checkValue(key *packet.PublicKey, s *packet.Signature, digest []byte, p *po
 	if err != nil {
 		return err
 	}
+	return signatureHolds(pub, key, s, h, digest)
+}
+
+// signatureHolds checks the signature value alone, whatever any policy thinks
+// of the key.
+func signatureHolds(pub crypto.PublicKey, key *packet.PublicKey, s *packet.Signature, h hashInfo, digest []byte) error {
+	fail := errs.New(errs.ErrTampered, "openpgp: the signature does not check")
 	mpis := func(n int) bool { return len(s.MPIs) == n }
 	valid := false
 	switch pub := pub.(type) {
