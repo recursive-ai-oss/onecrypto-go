@@ -10,6 +10,7 @@ import (
 	_ "crypto/sha1" // for checking old signatures
 	_ "crypto/sha256"
 	_ "crypto/sha512"
+	"crypto/x509"
 	"io"
 	"slices"
 	"strconv"
@@ -63,7 +64,7 @@ func (a SignatureAlgorithm) String() string {
 type SignatureScheme struct {
 	Algorithm SignatureAlgorithm
 	// Hash is the message hash for RSA and ECDSA, and 0 for the others. SHA-1
-	// is accepted when checking and refused by [PrepareSignature].
+	// is accepted when checking and refused when signing.
 	Hash crypto.Hash
 	// Context is the context string of Ed448, ML-DSA, SLH-DSA and composite
 	// ML-DSA, at most 255 bytes.
@@ -114,17 +115,14 @@ func keyOf(pub crypto.PublicKey) (crypto.PublicKey, *pkix.PublicKeyInfo, error) 
 		}
 		return pub, nil, nil
 	}
-	orig := info
 	if t := info.KeyType(); t == pkix.KeyRSAPSS || t == pkix.KeyRSAOAEP {
 		// pkix.PublicKeyInfo.Key leaves these to the caller, who knows the
 		// restriction they carry.
-		info.Algorithm.Algorithm = oidRSAEncryption
-		info.Algorithm.Parameters = []byte{5, 0}
-		k, err := info.Key()
+		k, err := x509.ParsePKCS1PublicKey(info.PublicKey)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, errs.Wrap(errs.ErrFormat, "onecrypto: malformed RSA public key", err)
 		}
-		return k, &orig, nil
+		return k, &info, nil
 	}
 	k, err := info.Key()
 	if err != nil {
@@ -262,17 +260,29 @@ func (s SignatureScheme) digest(message []byte) []byte {
 	return h.Sum(nil)
 }
 
+// writable refuses to make a signature over a hash that is only read.
+func (s SignatureScheme) writable() error {
+	if s.Hash == crypto.SHA1 {
+		return errs.New(errs.ErrPolicy, "onecrypto: SHA-1 is not used for new signatures")
+	}
+	return nil
+}
+
 // Sign signs message with the key and checks the result against the key's
 // public key before returning it, so that a faulty or hostile token or service
 // cannot pass off anything else.
 //
-// A signer with a SignMessage method is given the message.
+// A signer with a SignMessage method is given the message. SHA-1 signatures
+// are not made.
 func (s SignatureScheme) Sign(signer crypto.Signer, message []byte) ([]byte, error) {
 	if signer == nil {
 		return nil, errs.New(errs.ErrWrongKey, "onecrypto: no signer")
 	}
 	pub, err := s.resolve(signer.Public())
 	if err != nil {
+		return nil, err
+	}
+	if err := s.writable(); err != nil {
 		return nil, err
 	}
 	input := message
@@ -299,6 +309,9 @@ func (s SignatureScheme) SignDigest(signer crypto.Signer, digest []byte) ([]byte
 	if err != nil {
 		return nil, err
 	}
+	if err := s.writable(); err != nil {
+		return nil, err
+	}
 	if err := s.checkDigest(digest); err != nil {
 		return nil, err
 	}
@@ -309,7 +322,7 @@ func (s SignatureScheme) checkDigest(digest []byte) error {
 	if !s.SignsDigest() {
 		return errs.New(errs.ErrUnsupported, "onecrypto: "+s.Algorithm.String()+" signs a message, not a digest")
 	}
-	if len(digest) != s.Hash.Size() {
+	if !s.Hash.Available() || len(digest) != s.Hash.Size() {
 		return errs.New(errs.ErrFormat, "onecrypto: the digest has the wrong length for its hash")
 	}
 	return nil

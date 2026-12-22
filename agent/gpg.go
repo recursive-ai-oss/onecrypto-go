@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdh"
@@ -48,8 +49,9 @@ type GPGOptions struct {
 	// Timeout bounds one operation, the time the user takes at a passphrase
 	// dialogue included. Zero means 5 minutes.
 	Timeout time.Duration
-	// StandInSecret is used by [GPGRSAKey.Decrypt] in place of the secret it
-	// otherwise derives from the key itself. Leave it nil.
+	// StandInSecret, of at least 16 octets, is used by [GPGRSAKey.Decrypt] in
+	// place of the secret it otherwise derives from the key itself. Leave it
+	// nil.
 	StandInSecret []byte
 }
 
@@ -482,7 +484,8 @@ func (k *gpgKey) decrypt(encrypted []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer clear(r.data)
-	s, err := parseSexp(r.data)
+	// The agent ends this expression, unlike the others, with a NUL.
+	s, err := parseSexp(bytes.TrimSuffix(r.data, []byte{0}))
 	if err != nil {
 		return nil, err
 	}

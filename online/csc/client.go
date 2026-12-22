@@ -354,8 +354,8 @@ type Credential struct {
 	Curve      string
 	// Certificates is the chain in DER, the key's own certificate first.
 	Certificates [][]byte
-	// SCAL is the sole control assurance level, "1" or "2".
-	SCAL string
+	// SCAL is the sole control assurance level, 1 or 2.
+	SCAL int
 	// Multisign is how many signatures one authorisation may cover.
 	Multisign int
 	// AuthMode is "explicit" (the service takes a PIN or one-time password)
@@ -374,7 +374,8 @@ type AuthObject struct {
 	Description string `json:"description"`
 }
 
-// Credential asks about one credential.
+// Credential asks about one credential. An answer outside the specification,
+// with another assurance level or no signature per authorisation, is refused.
 func (c *Client) Credential(ctx context.Context, id string) (*Credential, error) {
 	var out struct {
 		Key struct {
@@ -397,11 +398,15 @@ func (c *Client) Credential(ctx context.Context, id string) (*Credential, error)
 	if _, err := c.call(ctx, "credentials/info", true, in, &out); err != nil {
 		return nil, err
 	}
+	scal := map[string]int{"": 1, "1": 1, "2": 2}[out.SCAL]
+	if scal == 0 || out.Multisign < 1 {
+		return nil, fail(Malformed)
+	}
 	if len(out.Cert.Certificates) > maxCertificates {
 		return nil, fail(Limit)
 	}
 	cred := &Credential{ID: id, Enabled: out.Key.Status == "enabled", Algorithms: out.Key.Algo, KeyLength: out.Key.Len,
-		Curve: out.Key.Curve, SCAL: out.SCAL, Multisign: out.Multisign, AuthMode: out.Auth.Mode, AuthObjects: out.Auth.Objects}
+		Curve: out.Key.Curve, SCAL: scal, Multisign: out.Multisign, AuthMode: out.Auth.Mode, AuthObjects: out.Auth.Objects}
 	for _, s := range out.Cert.Certificates {
 		der, err := base64.StdEncoding.DecodeString(s)
 		if err != nil {

@@ -160,7 +160,7 @@ func (a *SSH) Identities(ctx context.Context) ([]SSHIdentity, error) {
 // The result is a crypto.Signer. ctx applies to everything done with it.
 func (a *SSH) Key(ctx context.Context, pub crypto.PublicKey) (*SSHKey, error) {
 	want, ok := pub.(*sshkey.PublicKey)
-	if !ok {
+	if !ok || want == nil {
 		var err error
 		if want, err = sshkey.NewPublicKey(pub); err != nil {
 			return nil, &Error{Reason: Argument, Err: err}

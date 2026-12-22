@@ -16,8 +16,6 @@ import (
 	"recursiveai.org/go/onecrypto/policy"
 )
 
-var oidRSAEncryption = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}
-
 // SigningInput says what a [PreparedSignature] hands to the key.
 type SigningInput int
 
@@ -147,8 +145,8 @@ func prepare(pub crypto.PublicKey, scheme SignatureScheme, input SigningInput, t
 	if !utf8.ValidString(o.Purpose) {
 		return nil, errs.New(errs.ErrFormat, "onecrypto: the purpose is not UTF-8")
 	}
-	if scheme.Hash == crypto.SHA1 {
-		return nil, errs.New(errs.ErrPolicy, "onecrypto: SHA-1 is not used for new signatures")
+	if err := scheme.writable(); err != nil {
+		return nil, err
 	}
 	if err := o.Policy.CheckKey(k, policy.Sign, time.Time{}).Err(); err != nil {
 		return nil, err

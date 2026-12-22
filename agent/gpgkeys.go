@@ -152,7 +152,7 @@ func (k *GPGRSAKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.Decrypte
 	default:
 		return nil, fail(Algorithm)
 	}
-	if sessionKey < 0 || sessionKey > size-11 {
+	if n := len(k.gpg.opts.StandInSecret); sessionKey < 0 || sessionKey > size-11 || n > 0 && n < 16 {
 		return nil, fail(Argument)
 	}
 	// Anyone can see that a ciphertext is not one for this key.

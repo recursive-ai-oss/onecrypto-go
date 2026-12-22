@@ -177,7 +177,7 @@ func (k *Key) SignDigests(digests [][]byte, opts crypto.SignerOpts) ([][]byte, e
 		}
 	}
 	var out [][]byte
-	for batch := range slices.Chunk(digests, max(1, k.credential.Multisign)) {
+	for batch := range slices.Chunk(digests, k.credential.Multisign) {
 		sigs, err := k.sign(batch, hashOID, signAlgo, params, opts)
 		if err != nil {
 			return nil, err
