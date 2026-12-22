@@ -20,7 +20,10 @@ import (
 	"slices"
 	"time"
 
+	"recursiveai.org/go/onecrypto/brainpool"
+	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/legacy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -38,6 +41,8 @@ func hashFor(a packet.HashAlgorithm) (hashInfo, bool) {
 		return hashInfo{crypto.MD5, policy.MD5, md5.New, 0}, true
 	case packet.SHA1:
 		return hashInfo{crypto.SHA1, policy.SHA1, sha1.New, 0}, true
+	case packet.RIPEMD160:
+		return hashInfo{crypto.RIPEMD160, ripemd160Name, legacy.NewRIPEMD160, 0}, true
 	case packet.SHA224:
 		return hashInfo{crypto.SHA224, policy.SHA224, sha256.New224, 16}, true
 	case packet.SHA256:
@@ -61,17 +66,19 @@ var weakSince = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // judgeDigest applies RFC 9580 9.5 and the policy to a signature's digest.
 func judgeDigest(s *packet.Signature, p *policy.Policy, now time.Time) (policy.Decision, error) {
-	name := policy.Algorithm("RIPEMD-160")
-	if h, ok := hashFor(s.Hash); ok {
-		name = h.name
-	}
+	h, known := hashFor(s.Hash)
+	name := h.name
 	weak := s.Hash == packet.MD5 || s.Hash == packet.SHA1 || s.Hash == packet.RIPEMD160
 	created, ok := s.CreationTime()
 	if weak && (!ok || int64(created) >= weakSince.Unix()) {
 		return policy.Decision{}, errs.New(errs.ErrPolicy, "openpgp: "+string(name)+" signature made after the digest was broken")
 	}
-	if _, ok := hashFor(s.Hash); !ok {
+	if !known {
 		return policy.Decision{}, unsupported("this digest algorithm")
+	}
+	// The policy has no rule for RIPEMD-160, which is judged as SHA-1 is.
+	if s.Hash == packet.RIPEMD160 {
+		name = policy.SHA1
 	}
 	d := p.Check(name, policy.Verify, now)
 	return d, d.Err()
@@ -83,6 +90,30 @@ var (
 	oidP521    = []byte{0x2b, 0x81, 0x04, 0x00, 0x23}
 	oidEd25519 = []byte{0x2b, 0x06, 0x01, 0x04, 0x01, 0xda, 0x47, 0x0f, 0x01}
 )
+
+var (
+	oidBrainpoolP256 = []byte{0x2b, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x07}
+	oidBrainpoolP384 = []byte{0x2b, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0b}
+	oidBrainpoolP512 = []byte{0x2b, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0d}
+	// oidEd448 is how LibrePGP names Ed448 under the legacy EdDSA algorithm.
+	oidEd448 = []byte{0x2b, 0x65, 0x71}
+)
+
+// ripemd160Name names RIPEMD-160 in warnings; the policy judges it as SHA-1.
+const ripemd160Name = policy.Algorithm("RIPEMD-160")
+
+// brainpoolCurve returns the Brainpool curve of an OID, or nil.
+func brainpoolCurve(oid []byte) *brainpool.Curve {
+	switch {
+	case slices.Equal(oid, oidBrainpoolP256):
+		return brainpool.P256r1()
+	case slices.Equal(oid, oidBrainpoolP384):
+		return brainpool.P384r1()
+	case slices.Equal(oid, oidBrainpoolP512):
+		return brainpool.P512r1()
+	}
+	return nil
+}
 
 // publicKey converts the key material of a signing key.
 func publicKey(k *packet.PublicKey) (crypto.PublicKey, error) {
@@ -109,6 +140,16 @@ func publicKey(k *packet.PublicKey) (crypto.PublicKey, error) {
 		}
 		return d, nil
 	case packet.ECDSA:
+		if c := brainpoolCurve(k.Curve); c != nil {
+			if len(k.MPIs) != 1 {
+				return nil, bad
+			}
+			pub, err := brainpool.NewPublicKey(c, k.MPIs[0].Bytes)
+			if err != nil {
+				return nil, bad
+			}
+			return pub, nil
+		}
 		var curve elliptic.Curve
 		var check ecdh.Curve
 		switch {
@@ -132,6 +173,20 @@ func publicKey(k *packet.PublicKey) (crypto.PublicKey, error) {
 		n := len(point) / 2
 		return &ecdsa.PublicKey{Curve: curve, X: new(big.Int).SetBytes(point[1 : 1+n]), Y: new(big.Int).SetBytes(point[1+n:])}, nil
 	case packet.EdDSALegacy:
+		if slices.Equal(k.Curve, oidEd448) {
+			// The native 57 octets, without a prefix.
+			if len(k.MPIs) != 1 {
+				return nil, bad
+			}
+			b := leftPad(k.MPIs[0].Bytes, ed448.PublicKeySize)
+			if len(k.MPIs[0].Bytes) == ed448.PublicKeySize+1 && k.MPIs[0].Bytes[0] == 0x40 {
+				b = k.MPIs[0].Bytes[1:]
+			}
+			if b == nil {
+				return nil, bad
+			}
+			return ed448.PublicKey(b), nil
+		}
 		if !slices.Equal(k.Curve, oidEd25519) {
 			return nil, unsupported("this curve")
 		}
@@ -144,6 +199,11 @@ func publicKey(k *packet.PublicKey) (crypto.PublicKey, error) {
 			return nil, bad
 		}
 		return ed25519.PublicKey(k.Raw), nil
+	case packet.Ed448:
+		if len(k.Raw) != ed448.PublicKeySize {
+			return nil, bad
+		}
+		return ed448.PublicKey(k.Raw), nil
 	}
 	return nil, unsupported("this signature algorithm")
 }
@@ -200,6 +260,28 @@ func checkValue(key *packet.PublicKey, s *packet.Signature, digest []byte, p *po
 		if mpis(2) {
 			valid = ecdsa.Verify(pub, digest, new(big.Int).SetBytes(s.MPIs[0].Bytes), new(big.Int).SetBytes(s.MPIs[1].Bytes))
 		}
+	case *brainpool.PublicKey:
+		if mpis(2) {
+			n := pub.Curve().Size()
+			r, ss := leftPad(s.MPIs[0].Bytes, n), leftPad(s.MPIs[1].Bytes, n)
+			valid = r != nil && ss != nil && brainpool.Verify(pub, digest, r, ss)
+		}
+	case ed448.PublicKey:
+		// RFC 9580 5.2.3.5: a digest of at least 512 bits.
+		if len(digest) < 64 {
+			return errs.New(errs.ErrPolicy, "openpgp: the digest is too short for Ed448")
+		}
+		sig := s.Raw
+		if key.Algorithm == packet.EdDSALegacy {
+			sig = nil
+			if mpis(2) {
+				r, ss := leftPad(s.MPIs[0].Bytes, ed448.PublicKeySize), leftPad(s.MPIs[1].Bytes, ed448.PublicKeySize)
+				if r != nil && ss != nil {
+					sig = append(r, ss...)
+				}
+			}
+		}
+		valid = len(sig) == ed448.SignatureSize && ed448.Verify(pub, digest, sig)
 	case ed25519.PublicKey:
 		// RFC 9580 5.2.3.4: a digest of at least 256 bits.
 		if len(digest) < 32 {

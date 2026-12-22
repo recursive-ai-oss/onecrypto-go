@@ -8,6 +8,9 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"recursiveai.org/go/onecrypto/brainpool"
+	"recursiveai.org/go/onecrypto/ed448"
 )
 
 // DigestAlgorithm returns the digest the signer's signatures use, so that it
@@ -42,15 +45,31 @@ func (s Signer) DigestAlgorithm(opts *SignOptions) (crypto.Hash, error) {
 	if err != nil {
 		return 0, err
 	}
-	if e, ok := pub.(*ecdsa.PublicKey); ok {
-		switch e.Curve {
+	return defaultDigest(pub), nil
+}
+
+// defaultDigest is the digest of new signatures by a key, of the strength of
+// its curve.
+func defaultDigest(pub crypto.PublicKey) crypto.Hash {
+	switch k := pub.(type) {
+	case *ecdsa.PublicKey:
+		switch k.Curve {
 		case elliptic.P384():
-			return crypto.SHA384, nil
+			return crypto.SHA384
 		case elliptic.P521():
-			return crypto.SHA512, nil
+			return crypto.SHA512
 		}
+	case *brainpool.PublicKey:
+		switch k.Curve().Size() {
+		case 48:
+			return crypto.SHA384
+		case 64:
+			return crypto.SHA512
+		}
+	case ed448.PublicKey:
+		return crypto.SHA512
 	}
-	return crypto.SHA256, nil
+	return crypto.SHA256
 }
 
 // MICAlg returns the micalg parameter of a PGP/MIME signature by these
