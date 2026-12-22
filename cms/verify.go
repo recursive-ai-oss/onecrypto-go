@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"recursiveai.org/go/onecrypto/certstatus"
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -47,55 +48,26 @@ type VerifyOptions struct {
 }
 
 // ChainStatus says whether a signer's certificate is trusted.
-type ChainStatus uint8
+type ChainStatus = certstatus.ChainStatus
 
-// The chain statuses.
+// The chain statuses, those of package certstatus.
 const (
-	// ChainNotChecked means trust was not asked about.
-	ChainNotChecked ChainStatus = iota
-	// ChainUntrusted means no acceptable path to a root was found.
-	ChainUntrusted
-	// ChainUnknown means the question could not be decided.
-	ChainUnknown
-	// ChainTrusted means the certificate chains to one of the roots. It does
-	// not say the certificate is unrevoked: see RevocationStatus.
-	ChainTrusted
+	ChainNotChecked = certstatus.ChainNotChecked
+	ChainUntrusted  = certstatus.ChainUntrusted
+	ChainUnknown    = certstatus.ChainUnknown
+	ChainTrusted    = certstatus.ChainTrusted
 )
-
-// String returns a short lower-case name.
-func (s ChainStatus) String() string {
-	switch s {
-	case ChainUntrusted:
-		return "untrusted"
-	case ChainUnknown:
-		return "unknown"
-	case ChainTrusted:
-		return "trusted"
-	}
-	return "not checked"
-}
 
 // RevocationStatus says what is known about revocation.
-type RevocationStatus uint8
+type RevocationStatus = certstatus.RevocationStatus
 
-// The revocation statuses. Revocation is not yet checked, so results carry
-// RevocationUnknown.
+// The revocation statuses, those of package certstatus. Revocation is not yet
+// checked, so results carry RevocationUnknown.
 const (
-	RevocationUnknown RevocationStatus = iota
-	RevocationGood
-	RevocationRevoked
+	RevocationUnknown = certstatus.RevocationUnknown
+	RevocationGood    = certstatus.RevocationGood
+	RevocationRevoked = certstatus.RevocationRevoked
 )
-
-// String returns a short lower-case name.
-func (s RevocationStatus) String() string {
-	switch s {
-	case RevocationGood:
-		return "good"
-	case RevocationRevoked:
-		return "revoked"
-	}
-	return "unknown"
-}
 
 // SignerResult is what was found out about one signer. The signature and the
 // trust in the certificate are separate answers.
