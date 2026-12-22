@@ -55,6 +55,8 @@ const (
 	MLKEM1024 Algorithm = "ML-KEM-1024"
 	MLDSA65   Algorithm = "ML-DSA-65"
 	MLDSA87   Algorithm = "ML-DSA-87"
+	// DSA is read only.
+	DSA Algorithm = "DSA"
 )
 
 // Ciphers.
@@ -348,6 +350,17 @@ type Limits struct {
 	MaxDecompressedSize int64
 	// MaxRSABits is the largest RSA modulus used. Default 16384.
 	MaxRSABits int
+	// MaxPackets is the most OpenPGP packets read from data held in memory,
+	// such as a keyring. Default 1048576.
+	MaxPackets int
+	// MaxSubpackets is the most subpackets of one OpenPGP signature. Default
+	// 1024.
+	MaxSubpackets int
+	// MaxPacketSize is the largest OpenPGP packet body held in memory, other
+	// than message content, which MaxContentSize bounds. Default 16 MiB.
+	MaxPacketSize int
+	// MaxMPIBits is the largest OpenPGP multiprecision integer. Default 16384.
+	MaxMPIBits int
 }
 
 // WithDefaults returns l with every zero or negative field replaced by its
@@ -367,6 +380,10 @@ func (l Limits) WithDefaults() Limits {
 	def(&l.MaxRecipients, 1024)
 	def(&l.MaxPBKDF2Iterations, 10_000_000)
 	def(&l.MaxRSABits, 16384)
+	def(&l.MaxPackets, 1<<20)
+	def(&l.MaxSubpackets, 1024)
+	def(&l.MaxPacketSize, 16<<20)
+	def(&l.MaxMPIBits, 16384)
 	if l.MaxContentSize <= 0 {
 		l.MaxContentSize = 256 << 20
 	}
@@ -413,6 +430,7 @@ func Standard() *Policy {
 		MD5:       {New: Rejected, Existing: Rejected, Reason: "MD5 collisions are practical", Reference: refMD5},
 		AES128CBC: cbc, AES192CBC: cbc, AES256CBC: cbc,
 		TripleDESCBC: legacy, RC2CBC: legacy,
+		DSA:  {New: Rejected, Existing: Flagged, Reason: "DSA is withdrawn for new signatures", Reference: "FIPS 186-5"},
 		P224: {New: Flagged, Existing: Accepted, Reason: "below 128-bit security", Reference: "NIST SP 800-57 Part 1"},
 	}}
 	for _, a := range []Algorithm{SHA224, SHA256, SHA384, SHA512, SHA3_256, SHA3_384, SHA3_512, SHAKE256,
