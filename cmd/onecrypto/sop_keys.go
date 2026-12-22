@@ -373,6 +373,15 @@ func withUserID(c *openpgp.Certificate, id string) (*openpgp.Certificate, error)
 	return ring[0], nil
 }
 
+// stillLocked reports whether a secret key is still under a passphrase. A stub
+// for a key held elsewhere is not.
+func stillLocked(s *packet.SecretKey) bool {
+	if s == nil || s.Protection.Usage == 0 {
+		return false
+	}
+	return s.Protection.S2K == nil || s.Protection.S2K.Type != packet.S2KGNU
+}
+
 func certifyUserID(in *invocation) error {
 	ids := in.values["userid"]
 	if len(ids) == 0 || len(in.args) == 0 {
@@ -389,6 +398,16 @@ func certifyUserID(in *invocation) error {
 	for _, k := range keys {
 		if !k.Primary.State(time.Time{}, nil).Valid {
 			return fail(exitKeyCannotCertify, "a key is not valid")
+		}
+	}
+	// The keys are opened before the certificates are read, so that a locked
+	// key is what gets reported, whatever the certificates hold.
+	if _, err := unlock(keys, passwords); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if stillLocked(k.Primary.Secret) {
+			return fail(exitKeyProtected, "a certifying key stays locked")
 		}
 	}
 	data, err := in.data()
@@ -412,9 +431,7 @@ func certifyUserID(in *invocation) error {
 				return err
 			}
 			for _, k := range keys {
-				err := withPasswords(passwords, func(p openpgp.PassphraseFunc) error {
-					return k.Certify(certs[i], id, &openpgp.EditOptions{Passphrase: p})
-				})
+				err := k.Certify(certs[i], id, nil)
 				if errors.Is(err, onecrypto.ErrPolicy) {
 					return as(exitKeyCannotCertify, err)
 				}
