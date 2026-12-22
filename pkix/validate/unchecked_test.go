@@ -159,3 +159,54 @@ func TestResponderPairsBounded(t *testing.T) {
 	o.Budget = validate.NewBudget(0, 2)
 	expect(t, "over the shared bound", leaf.c, o, validate.Indeterminate, validate.Unknown)
 }
+
+// madeUp is a certificate anyone can make: the authority's name, a key of
+// choice, signed by a stranger.
+func madeUp(key pkix.PublicKeyInfo, usage x509.KeyUsage) *pkix.Certificate {
+	by := issue("Stranger", nil, true, x509.KeyUsageCertSign, now.Add(-day), now.Add(day))
+	return must(pkix.CreateCertificate(&pkix.CertificateTemplate{
+		Subject: must(pkix.ParseNameString("CN=Root")), PublicKey: key, SerialNumber: big.NewInt(1 << 41),
+		NotBefore: now.Add(-day), NotAfter: now.Add(day), Extensions: pkix.Extensions{must(pkix.KeyUsageExtension(usage))},
+	}, by.c, by.k, nil))
+}
+
+// unknownKey is a key of an algorithm nothing implements.
+func unknownKey() pkix.PublicKeyInfo {
+	type algorithm struct{ ID asn1.ObjectIdentifier }
+	return must(pkix.ParsePublicKeyInfo(must(asn1.Marshal(struct {
+		Algorithm algorithm
+		Key       asn1.BitString
+	}{algorithm{asn1.ObjectIdentifier{1, 3, 9999, 1}}, asn1.BitString{Bytes: []byte{1, 2, 3}, BitLength: 24}}))))
+}
+
+// A key that checks nothing does not stand for the issuer's.
+func TestAnchorTargetBesideMadeUpIssuers(t *testing.T) {
+	root := newRoot()
+	pinned := endEntity(root)
+	base := validate.Options{Anchors: validate.Anchors(pinned.c), Time: now, Revocation: validate.RequireAll}
+	byList, byResponse := base, base
+	byList.CRLs = []*pkix.CRL{revoking(root, pinned.c)}
+	byResponse.OCSP = []*pkix.OCSPBasicResponse{answer(root, root, pinned.c, pkix.OCSPRevoked, now, now, now.Add(day))}
+	for name, junk := range map[string]*pkix.Certificate{
+		"unknown key":               madeUp(unknownKey(), x509.KeyUsageDigitalSignature),
+		"unknown key that signs":    madeUp(unknownKey(), x509.KeyUsageCRLSign),
+		"authority's key, no lists": madeUp(root.c.PublicKey, x509.KeyUsageDigitalSignature),
+	} {
+		for _, o := range []validate.Options{byList, byResponse} {
+			o.Intermediates = []*pkix.Certificate{junk}
+			// The authority's own key reads a response whoever wraps it.
+			if name == "authority's key, no lists" && len(o.OCSP) > 0 {
+				expect(t, name, pinned.c, o, validate.Invalid, validate.Revoked)
+				continue
+			}
+			expect(t, name, pinned.c, o, validate.Indeterminate, validate.Unknown)
+		}
+		// Beside the issuer's certificate the made up one changes nothing.
+		o := base
+		o.Anchors = validate.Anchors(root.c, pinned.c)
+		o.Intermediates, o.CRLs = []*pkix.Certificate{junk}, []*pkix.CRL{clean(root)}
+		expect(t, name+", sound", pinned.c, o, validate.Valid, validate.Good)
+		o.Anchors, o.Intermediates = base.Anchors, []*pkix.Certificate{junk, root.c}
+		expect(t, name+", sound, issuer supplied", pinned.c, o, validate.Valid, validate.Unknown)
+	}
+}

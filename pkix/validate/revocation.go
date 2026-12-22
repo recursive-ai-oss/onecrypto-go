@@ -233,32 +233,56 @@ func (e *engine) anchorTarget(a *attempt) {
 		}
 		return 0
 	}
-	tried, before := 0, e.limitCount
+	// The keys that verified the certificate's signature are asked. Only when
+	// none did are those asked that this module cannot check it with, which
+	// anyone can make up.
+	type issuerKey struct {
+		by     *node
+		pooled bool
+	}
+	var verified, unsupported []issuerKey
+	// listsChecked means a verified key is one that CRLs can be checked with.
+	listsChecked, dropped, before := false, false, e.limitCount
 	for i, list := range [2][]*node{e.anchorBy[name], e.byName[name]} {
 		for _, by := range list {
-			if tried >= e.limits.MaxCandidates {
+			if len(verified) >= e.limits.MaxCandidates {
 				e.limit()
 				break
 			}
-			if !e.signedBy(t, by) {
-				continue
-			}
-			tried++
-			got := e.status(t, by, by, 0, false)
-			// Only an anchor's key can show it good.
-			if i > 0 && got.Status == Good {
-				got.Status = Unknown
-			}
-			if weight(got) >= weight(r) {
-				r = got
+			switch sig := e.certSignature(t, by); {
+			case sig.ok:
+				verified = append(verified, issuerKey{by, i > 0})
+				// RFC 5280 6.3.3 (f): a certificate that signs lists allows it.
+				listsChecked = listsChecked || by.cert == nil || by.read().has(1<<6)
+			case !errors.Is(sig.err, errs.ErrUnsupported):
+			case len(unsupported) < e.limits.MaxCandidates:
+				unsupported = append(unsupported, issuerKey{by, i > 0})
+			default:
+				dropped = true
 			}
 		}
 	}
+	if len(verified) == 0 {
+		verified = unsupported
+		if dropped {
+			e.limit()
+		}
+	}
+	for _, k := range verified {
+		got := e.status(t, k.by, k.by, 0, false)
+		// Only an anchor's key can show it good.
+		if k.pooled && got.Status == Good {
+			got.Status = Unknown
+		}
+		if weight(got) >= weight(r) {
+			r = got
+		}
+	}
 	// No key may have been at hand to check what was supplied, or a limit may
-	// have stopped the search for one. Where a key was tried, what it does not
-	// verify could have been made by anyone.
+	// have stopped the search for one. Where one was, what it does not verify
+	// could have been made by anyone.
 	stopped := e.limitCount != before
-	if r.Status != Revoked && r.Unread == "" && (tried == 0 || stopped) && e.speaksAgainst(t) {
+	if r.Status != Revoked && r.Unread == "" && (!listsChecked || stopped) && e.speaksAgainst(t) {
 		r.Status, r.LimitReached = Unknown, stopped
 		r.Unread = "no key at hand could check it"
 		if stopped {

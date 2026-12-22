@@ -44,7 +44,9 @@ import (
 // (RFC 5280 6.1.1 (d)).
 type Anchor struct {
 	// Certificate is the trusted certificate. When nil, Name and PublicKey are
-	// the anchor.
+	// the anchor. Where it is the certificate being validated, supply its
+	// issuer's certificate too, or unchecked revocation data that lists it
+	// leaves its status unknown.
 	Certificate *pkix.Certificate
 	Name        pkix.Name
 	PublicKey   pkix.PublicKeyInfo

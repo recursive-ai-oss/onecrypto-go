@@ -193,7 +193,7 @@ func (e *engine) limit() {
 
 // verify checks the signature of signed under key, once per pair.
 func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIdentifier, signed, signature []byte, at time.Time) sigResult {
-	k := sigKey{id, e.memo.digest(crypto.SHA256, key.Raw), string(alg.Algorithm.String()) + string(alg.Parameters)}
+	k := sigKey{id, e.memo.digest(crypto.SHA256, key.Raw), alg.Algorithm.String() + e.memo.digest(crypto.SHA256, alg.Parameters)}
 	if r, ok := e.sigs[k]; ok {
 		return r
 	}
