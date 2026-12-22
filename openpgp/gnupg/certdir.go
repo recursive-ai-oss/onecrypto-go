@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"recursiveai.org/go/onecrypto/openpgp"
 )
@@ -28,7 +29,13 @@ const lockName = "writelock"
 // certificate is kept in a file named by its fingerprint. Nothing in the
 // directory is trusted for being there: judge what is read.
 //
-// Readers take no lock and always see whole files; writers lock the directory.
+// Readers take no lock and always see whole files; writers lock the directory,
+// by the means the specification names: flock(2) on Unix systems and LockFile
+// on Windows. A program that locks it in another way does not see the lock, nor
+// is its own seen. On other systems the directory can only be read.
+//
+// Windows does not replace a file that is open, so there a write waits, for up
+// to ten seconds, for readers of the certificate to close it.
 type CertDir struct {
 	dir    string
 	limits Limits
@@ -101,7 +108,11 @@ func (d *CertDir) Get(name string) (StoredCert, error) {
 	} else if !info.Mode().IsRegular() {
 		return StoredCert{}, malformed("certificate directory: not a regular file")
 	}
-	f, err := os.Open(path)
+	var f *os.File
+	err = whileShared(context.Background(), 2*time.Second, func() (err error) {
+		f, err = os.Open(path)
+		return err
+	})
 	if err != nil {
 		return StoredCert{}, err
 	}
@@ -197,6 +208,9 @@ func (d *CertDir) insertPublic(ctx context.Context, c *openpgp.Certificate, part
 // InsertTrustRoot stores the key as the trust root, secret key data included,
 // merged with the trust root already there if it is the same key. Another key
 // is refused with an error matching onecrypto.ErrWrongKey.
+//
+// On Windows no permissions are set on the file: who may read the secret key is
+// decided by the access list the directory passes on.
 func (d *CertDir) InsertTrustRoot(ctx context.Context, c *openpgp.Certificate) error {
 	return d.insert(ctx, TrustRootName, c)
 }
@@ -256,7 +270,7 @@ func (d *CertDir) insert(ctx context.Context, name string, c *openpgp.Certificat
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return whileShared(ctx, 10*time.Second, func() error { return os.Rename(tmp, path) })
 }
 
 // Merge returns a copy of existing with what incoming, a copy of the same
