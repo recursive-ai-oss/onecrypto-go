@@ -8,14 +8,16 @@ import (
 	"slices"
 
 	"recursiveai.org/go/onecrypto/ades"
-	"recursiveai.org/go/onepdf"
 )
 
 // VerifyOptions holds what to trust and what to require. The zero value trusts
 // nothing, so that no signature is valid without Roots or TrustedLists, and
-// requires the revocation status of every certificate to be known.
+// requires the revocation status of every certificate to be known. Of the
+// changes made after a signature, it accepts only those that cannot alter what
+// a page shows; [ChangeOptions] names the others.
 type VerifyOptions struct {
 	ades.VerifyOptions
+	ChangeOptions
 	// Password of an encrypted file.
 	Password string
 	// SkipChangeAnalysis does not compare later revisions with the signed
@@ -95,9 +97,18 @@ func (r *Result) Report() ([]byte, error) {
 // valid. A file without a signature, even one with document time-stamps, is
 // [ErrNoSignatures]. The result is returned with the error whenever the file
 // could be read.
-func Verify(file []byte, opts *VerifyOptions) (result *Result, err error) {
+//
+// ctx stops the work between its steps, with the error of ctx and no result.
+// The work of reading and comparing the file is bounded by
+// [ChangeOptions.MaxSteps], and a file over it is an error matching
+// onecrypto.ErrLimit, with no result.
+func Verify(ctx context.Context, file []byte, opts *VerifyOptions) (result *Result, err error) {
 	defer guard(&err)
-	v, err := verify(context.Background(), file, opts)
+	var o VerifyOptions
+	if opts != nil {
+		o = *opts
+	}
+	v, err := verify(newBudget(ctx, o.MaxSteps), file, &o)
 	if err != nil {
 		return nil, err
 	}
@@ -142,23 +153,28 @@ func judged(fields []*Field) (given []ades.PDFSignature, at []int) {
 	return given, at
 }
 
-func verify(ctx context.Context, file []byte, opts *VerifyOptions) (*verification, error) {
-	var o VerifyOptions
-	if opts != nil {
-		o = *opts
-	}
-	r, err := openReader(ctx, file, &ReadOptions{Password: o.Password, MaxSignatures: o.Limits.MaxSignatures})
+func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) {
+	o := *opts
+	r, err := openReader(b, file, &ReadOptions{Password: o.Password, MaxSignatures: o.Limits.MaxSignatures})
 	if err != nil {
 		return nil, err
 	}
 	v := &verification{reader: r, options: o.VerifyOptions, result: &Result{Signatures: make([]*Signature, len(r.fields))}}
-	store, present := readStore(r.doc)
+	store, present := readStore(b, r.doc)
+	if b.err != nil {
+		return nil, b.err
+	}
 	v.result.Store = Store{present, len(store.Certificates), len(store.CRLs), len(store.OCSPResponses)}
 
 	given, at := judged(r.fields)
 	if len(given) > 0 {
 		inner, err := ades.VerifyPAdES(given, store, &o.VerifyOptions)
 		if inner == nil {
+			return nil, err
+		}
+		// The verification of the signatures themselves cannot be stopped
+		// part way.
+		if err := b.ctx.Err(); err != nil {
 			return nil, err
 		}
 		v.inner = inner
@@ -198,7 +214,7 @@ func verify(ctx context.Context, file []byte, opts *VerifyOptions) (*verificatio
 			if o.SkipChangeAnalysis {
 				s.fail(i, ades.Indeterminate, ades.SigConstraintsFailure, fmt.Errorf("%w: later revisions were not analysed", ErrModified))
 			} else {
-				refused, err := r.changes(ctx, f, s, passed)
+				refused, err := r.changes(o.ChangeOptions, f, s, passed)
 				if err != nil {
 					return nil, err
 				}
@@ -211,6 +227,9 @@ func verify(ctx context.Context, file []byte, opts *VerifyOptions) (*verificatio
 		if s.Valid() {
 			passed[f.object] = f.widget
 		}
+	}
+	if b.err != nil {
+		return nil, b.err
 	}
 	return v, nil
 }
@@ -235,34 +254,10 @@ func blank(b []byte) bool {
 
 // changes fills in what was changed after the revision of f, and returns the
 // first change the signature does not permit.
-func (r *reader) changes(ctx context.Context, f *Field, s *Signature, passed map[int]int) (*Change, error) {
-	var refused *Change
-	outside := func(why string) {
-		c := Change{Kind: ChangeOther, Description: why}
-		s.Changes = append(s.Changes, c)
-		if refused == nil {
-			refused = &c
-		}
-	}
-	// What a reader could take differently from the parser used here is not
-	// compared, but refused.
-	revisions := r.doc.Revisions()
-	if slices.ContainsFunc(revisions, func(v onepdf.Revision) bool { return v.XRefOffset() < 0 }) {
-		outside("the file is damaged, so later changes cannot be ruled out")
-		return refused, nil
-	}
-	if last := revisions[len(revisions)-1].EndOffset(); last >= 0 && last < int64(len(r.file)) && !blank(r.file[last:]) {
-		outside("data follows the last revision")
-	}
-	changes, first, err := compare(ctx, f.signed, r.doc)
+func (r *reader) changes(opts ChangeOptions, f *Field, s *Signature, passed map[int]int) (*Change, error) {
+	changes, refused, err := analyse(r.budget, opts, r.file, f.signed, r.doc, r.form(f.signed))
 	if err != nil {
 		return nil, err
-	}
-	for _, d := range []*onepdf.Document{f.signed, r.doc} {
-		if slices.ContainsFunc(d.Diagnostics(), func(x onepdf.Diagnostic) bool { return x.Severity != onepdf.DiagInfo }) {
-			outside("the file is damaged, so later changes cannot be ruled out")
-			break
-		}
 	}
 	for _, c := range changes {
 		if c.needs != 0 && c.Allowed && (c.field == 0 || passed[c.needs] != c.field) {
@@ -274,9 +269,6 @@ func (r *reader) changes(ctx context.Context, f *Field, s *Signature, passed map
 			}
 		}
 		s.Changes = append(s.Changes, c)
-	}
-	if refused == nil {
-		refused = first
 	}
 	return refused, nil
 }

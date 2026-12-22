@@ -47,7 +47,11 @@ type SignOptions struct {
 	// the certificates, and 64 KiB more for a signer with a PKIXCertificate.
 	ContentsReserve int
 	// Rect places a visible signature on page Page, counted from zero.
-	// Without it the signature is invisible.
+	// Without it the signature is invisible. A visible signature in a new field
+	// shows something the earlier signers of the file did not see, so their
+	// signatures are then valid only under
+	// [ChangeOptions.AllowNewVisibleSignatures]. An empty field that they
+	// already had in its place needs no option.
 	Rect *onepdf.Rect
 	Page int
 	// Appearance of a visible signature. Nil shows the signer and the time.
@@ -127,7 +131,7 @@ func place(ctx context.Context, file []byte, signer cms.Signer, o *SignOptions) 
 	if err != nil {
 		return nil, err
 	}
-	r := &reader{ctx: ctx, opts: ReadOptions{Password: o.Password}}
+	r := &reader{budget: newBudget(ctx, 0), opts: ReadOptions{Password: o.Password}}
 	doc, err := r.open(file, true)
 	if err != nil {
 		return nil, err
@@ -311,7 +315,8 @@ func (p *Prepared) ToBeSigned() cms.ToBeSigned {
 
 // Complete puts the signature into the prepared file and returns it. file must
 // be the one of [Prepared.File], unchanged, or the error matches
-// [ErrSourceChanged]. A signature that does not verify with the signer's
+// [ErrSourceChanged]. So does a state whose place for the signature or whose
+// digest does not fit that file. A signature that does not verify with the signer's
 // certificate is an error matching onecrypto.ErrTampered. signature is as
 // [cms.Prepared.Complete] takes it.
 func (p *Prepared) Complete(file, signature []byte) (signed []byte, err error) {
@@ -322,9 +327,28 @@ func (p *Prepared) Complete(file, signature []byte) (signed []byte, err error) {
 	if sha256.Sum256(file) != p.sum || p.holeStart < 0 || p.holeEnd < p.holeStart+2 || p.holeEnd > int64(len(file)) {
 		return nil, ErrSourceChanged
 	}
+	// The state may have been stored where others could write to it: the
+	// place must still be empty, and the digest that of the rest of the file.
+	hole := file[p.holeStart:p.holeEnd]
+	if hole[0] != '<' || hole[len(hole)-1] != '>' || len(bytes.Trim(hole[1:len(hole)-1], "0")) != 0 {
+		return nil, ErrSourceChanged
+	}
+	prepared := &placed{file: file, holeStart: p.holeStart, holeEnd: p.holeEnd}
+	sum := sha256.New()
+	if _, err := io.Copy(sum, prepared.content()); err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(sum.Sum(nil), p.digest[:]) {
+		return nil, ErrSourceChanged
+	}
 	message, err := p.message.CompleteBytes(nil, [][]byte{signature})
 	if err != nil {
 		return nil, err
+	}
+	// And what is signed must be a signature of those very bytes (RFC 5652
+	// section 5.4: its message-digest attribute).
+	if _, err := cms.VerifyDetached(bytes.NewReader(message), prepared.content(), &cms.VerifyOptions{SignatureOnly: true}); err != nil {
+		return nil, fmt.Errorf("%w: the prepared signature is over other bytes: %w", ErrSourceChanged, err)
 	}
 	out := bytes.Clone(file)
 	if err := fill(out, p.holeStart, p.holeEnd, message); err != nil {

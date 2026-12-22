@@ -15,18 +15,28 @@
 // at the end of a revision and leave out the signature's own Contents string
 // and nothing else.
 //
-// Later changes are judged strictly, and anything not listed here makes the
-// earlier signature not valid:
+// Later changes are judged strictly. Anything that can alter what a page shows
+// makes the earlier signature not valid unless an option of [ChangeOptions]
+// names it, so that a caller who reads only the error is protected. Without
+// one, these are accepted:
 //
-//   - a document security store, document metadata and extensions;
-//   - document time-stamps;
-//   - unless the document is certified with level 1: new signature fields and
-//     signatures, and the filling in of form fields that no signature has
-//     locked;
-//   - with certification level 3 only: annotations.
+//   - a document security store, document metadata, information and
+//     extensions;
+//   - invisible document time-stamps;
+//   - unless the document is certified with level 1: new invisible signature
+//     fields and signatures, and a signature in an empty field whose place the
+//     signed revision fixed. A signature that shows something is accepted only
+//     when it is itself valid.
 //
-// A new signature field that shows something on a page is accepted only when
-// its own signature verifies, because what it shows may hide signed content.
+// The options add the filling in of form fields
+// ([ChangeOptions.AllowFormFilling]), signatures shown in new or moved fields
+// ([ChangeOptions.AllowNewVisibleSignatures]) and annotations on a document
+// certified with level 3 ([ChangeOptions.AllowAnnotations]). The security
+// store, metadata, information and field appearances may change only in
+// objects that nothing else in the file refers to.
+//
+// The work of one call is bounded ([ChangeOptions.MaxSteps]) and stops with
+// the context.
 //
 // Verification cannot say what a signed page looks like: content that a signer
 // was shown differently (optional content, fonts left out of the file, scripts)

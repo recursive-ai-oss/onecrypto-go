@@ -18,7 +18,7 @@ func FuzzVerify(f *testing.F) {
 	f.Add(long)
 	f.Add(update(signed, "/Info 4 0 R", map[int]string{4: stream("", "BT ET")}))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		res, err := pdf.Verify(data, &pdf.VerifyOptions{VerifyOptions: p.trust})
+		res, err := pdf.Verify(context.Background(), data, &pdf.VerifyOptions{VerifyOptions: p.trust})
 		if res == nil {
 			if err == nil {
 				t.Fatal("neither result nor error")
