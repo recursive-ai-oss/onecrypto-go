@@ -349,6 +349,7 @@ const (
 	preparedRequest
 	preparedCRL
 	preparedAttributeCertificate
+	preparedMessage
 )
 
 // Prepared is a structure waiting for its signature: the first half of signing
@@ -488,7 +489,7 @@ func ParsePrepared(data []byte) (*Prepared, error) {
 		return nil, errs.New(errs.ErrUnsupported, "pkix: unknown version of a prepared state")
 	}
 	kind, err := f[1].Int64()
-	if err != nil || !f[1].IsUniversal(der.TagInteger) || kind < int64(preparedCertificate) || kind > int64(preparedAttributeCertificate) {
+	if err != nil || !f[1].IsUniversal(der.TagInteger) || kind < int64(preparedCertificate) || kind > int64(preparedMessage) {
 		return nil, bad
 	}
 	p := &Prepared{kind: preparedKind(kind)}
