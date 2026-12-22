@@ -7,6 +7,7 @@ package ades
 import (
 	"cmp"
 	"crypto/x509"
+	"fmt"
 	"slices"
 	"time"
 
@@ -277,15 +278,24 @@ func (c *examination) readToken(s *stamp, a alternative, proof time.Time) error 
 // trusted judges the authority of a token at the proven time.
 func (c *examination) trusted(t *token, proof time.Time) error {
 	p := c.val.path(t.signer, pathQuery{at: proof, purpose: forTimestamping})
-	switch {
-	case p.status != ChainTrusted:
-		return p.err
-	case p.revocation == RevocationRevoked:
-		return p.err
-	case p.revocation != RevocationGood && !c.opts.AllowUnknownRevocation:
+	if p.status != ChainTrusted || !c.accepts(p) {
 		return p.err
 	}
 	return nil
+}
+
+// accepts reports whether the revocation status of a path will do.
+func (c *examination) accepts(p pathResult) bool {
+	return p.revocation == RevocationGood ||
+		p.revocation == RevocationUnknown && c.opts.AllowUnknownRevocation && !p.curtailed
+}
+
+// shortOfData is ErrValidationData, with what was there and not taken in.
+func (c *examination) shortOfData() error {
+	if c.ev.unread != nil {
+		return fmt.Errorf("%w: data the signature carries could not be read: %w", ErrValidationData, c.ev.unread)
+	}
+	return ErrValidationData
 }
 
 // stampOrder is the order time-stamps are judged in: those that date others
@@ -358,7 +368,7 @@ func (c *examination) certificate() {
 	if p.x509Chain != nil {
 		c.out.Chains = [][]*x509.Certificate{p.x509Chain}
 	}
-	if p.revocation == RevocationRevoked || p.revocation != RevocationGood && !c.opts.AllowUnknownRevocation {
+	if !c.accepts(p) {
 		c.fail(Indeterminate, p.sub, p.err)
 	}
 }
@@ -425,7 +435,7 @@ func (c *examination) validationData(index int) (validationMaterial, error) {
 		case p.status != ChainTrusted || p.revocation == RevocationRevoked:
 			return p, &VerifyError{index, Indeterminate, p.sub, p.err}
 		case p.revocation != RevocationGood:
-			return p, ErrValidationData
+			return p, c.shortOfData()
 		}
 		return p, nil
 	}

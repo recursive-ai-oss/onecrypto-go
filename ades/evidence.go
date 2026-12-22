@@ -287,6 +287,9 @@ type pathResult struct {
 	err        error
 	revocation RevocationStatus
 	revokedAt  time.Time
+	// curtailed is set when a work limit left the status open: revocation
+	// data was not read, which no option allows.
+	curtailed bool
 	// crls, ocsps and signers are what settled the status of the path.
 	crls    []*crlItem
 	ocsps   []*ocspItem
@@ -432,6 +435,12 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 			if c := v.held(x); c != nil && !slices.Contains(r.signers, c) {
 				r.signers = append(r.signers, c)
 			}
+		}
+	}
+	if report.LimitReached && r.revocation != RevocationRevoked {
+		r.curtailed, r.revocation = true, RevocationUnknown
+		if r.status == ChainTrusted {
+			r.sub, r.err = RevocationDataNotYetObtained, limited("work on revocation data")
 		}
 	}
 	if v.ev.unread != nil && r.revocation != RevocationRevoked {

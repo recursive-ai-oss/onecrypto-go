@@ -128,14 +128,15 @@ func VerifyXAdES(data []byte, opts *VerifyOptions) (*XAdESResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return verifyDocument(d, &o)
-}
-
-func verifyDocument(d *xmldsig.Document, o *VerifyOptions) (*XAdESResult, error) {
-	given, err := callerEvidence(o)
+	given, err := callerEvidence(&o)
 	if err != nil {
 		return nil, err
 	}
+	// The signatures of a document share one budget of digested octets.
+	return verifyDocument(d, &o, given, xmldsig.NewBudget(o.Limits))
+}
+
+func verifyDocument(d *xmldsig.Document, o *VerifyOptions, given *evidence, budget *xmldsig.Budget) (*XAdESResult, error) {
 	res := &XAdESResult{Document: d}
 	list := d.Signatures()
 	if len(list) == 0 {
@@ -149,8 +150,6 @@ func verifyDocument(d *xmldsig.Document, o *VerifyOptions) (*XAdESResult, error)
 		return res, limited("signature count")
 	}
 	var first error
-	// The signatures of a document share one budget of digested octets.
-	budget := xmldsig.NewBudget(o.Limits)
 	for i, s := range list {
 		c := examine(d, s, o, given, budget)
 		if budget.Exhausted() {

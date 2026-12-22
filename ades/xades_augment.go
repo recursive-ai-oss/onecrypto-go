@@ -169,7 +169,7 @@ func (a *augmenter) raise(level Level) error {
 		}
 	}
 	if c = a.examine(); c.out.Level < level {
-		return ErrValidationData
+		return c.shortOfData()
 	}
 	return nil
 }
@@ -240,7 +240,7 @@ func (a *augmenter) stamp(kind TimestampKind, level Level) error {
 		case p.status != ChainTrusted || p.revocation == RevocationRevoked:
 			return p.err
 		case level > LevelT && p.revocation != RevocationGood:
-			return ErrValidationData
+			return c.shortOfData()
 		}
 	}
 

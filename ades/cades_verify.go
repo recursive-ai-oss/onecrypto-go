@@ -32,17 +32,22 @@ func VerifyCAdES(message []byte, content io.Reader, opts *VerifyOptions) (*CAdES
 	if err != nil {
 		return nil, err
 	}
+	return d.verify(content, &o, given)
+}
+
+// verify verifies every signer of a parsed message.
+func (d *cadesDocument) verify(content io.Reader, o *VerifyOptions, given *evidence) (*CAdESResult, error) {
 	if content != nil && !d.sd.Detached {
 		return nil, formatError("content was supplied for a signature that holds its own")
 	}
-	if err := d.verifyIntegrity(content, &o, given); err != nil {
+	if err := d.verifyIntegrity(content, o, given); err != nil {
 		return nil, err
 	}
 	res := &CAdESResult{ContentType: d.sd.ContentType, Detached: d.sd.Detached}
 	var first error
 	sound := true
 	for i, si := range d.sd.Signers {
-		c, err := d.examine(si, &o, given)
+		c, err := d.examine(si, o, given)
 		if err != nil {
 			return nil, err
 		}

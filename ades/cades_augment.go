@@ -182,7 +182,7 @@ func (a *cadesAugmenter) raise(level Level, value []byte) error {
 		return err
 	}
 	if c.out.Level < level {
-		return ErrValidationData
+		return c.shortOfData()
 	}
 	return nil
 }
@@ -264,7 +264,7 @@ func (a *cadesAugmenter) stamp(kind TimestampKind, level Level, value []byte) er
 		case p.status != ChainTrusted || p.revocation == RevocationRevoked:
 			return p.err
 		case level > LevelT && p.revocation != RevocationGood:
-			return ErrValidationData
+			return c.shortOfData()
 		}
 	}
 	if index != nil {
