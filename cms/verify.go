@@ -831,15 +831,24 @@ func (v *verifier) checkSignature(si *SignerInfo, c *pkix.Certificate, s scheme,
 		return none, fail(rule, "RFC 4055 3.3", errs.ErrWrongKey, "the certificate key does not allow this signature algorithm")
 	}
 
-	// message is the digest of what is signed, or for EdDSA the signed
-	// octets themselves.
+	if s.kind == kindPQ {
+		// The digest signs the content where there are signed attributes, and
+		// has no part otherwise, except in a composite, which is tied to one.
+		pre, least, only := pqDigest(pqAlgorithm(key.pub), key.pub)
+		if only && s.hash != pre || signed != nil && hashSize(s.hash) < least {
+			return none, fail(rule, "RFC 9882 3.3", errs.ErrPolicy, "the digest algorithm is not one for this signature algorithm")
+		}
+	}
+
+	// message is the digest of what is signed, or for the signatures made
+	// over the octets themselves, those.
 	message := signed
 	switch {
 	case s.kind.pure():
 		if message == nil {
 			if !d.held {
 				return none, fail(rule, "RFC 8419 3", errs.ErrUnsupported,
-					"EdDSA without signed attributes needs the whole content: use VerifyBytes or VerifyDetached")
+					"a signature over the content itself needs the whole content: use VerifyBytes or VerifyDetached")
 			}
 			// Each such check hashes the whole content again, so signers and
 			// certificates must not multiply the work without bound.
@@ -966,7 +975,8 @@ func (sd *SignedData) VerifyDetached(content io.Reader, opts *VerifyOptions) (*R
 		hashes.add(h)
 		if si.signedAttrs == nil {
 			bare = true
-			hold = hold || si.SignatureAlgorithm.Algorithm.Equal(oidEd25519) || si.SignatureAlgorithm.Algorithm.Equal(oidEd448)
+			oid := si.SignatureAlgorithm.Algorithm
+			hold = hold || oid.Equal(oidEd25519) || oid.Equal(oidEd448) || pqSignatureOID(oid)
 		}
 	}
 	w := hashes.writer()

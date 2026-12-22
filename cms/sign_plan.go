@@ -264,6 +264,8 @@ func signatureAlgorithm(b *der.Builder, s scheme) {
 			b.OID(oidEd25519)
 		case kindEd448:
 			b.OID(oidEd448)
+		case kindPQ:
+			b.OID(s.oid)
 		}
 	})
 }
@@ -356,8 +358,11 @@ func (s *signerPlan) toBeSigned(data []byte, digests map[crypto.Hash][]byte) ToB
 	t := ToBeSigned{Data: data, Hash: publicHash(s.scheme.hash)}
 	if s.signedAttributes != nil {
 		t.Data = s.signedAttributes
-		// Ed448 has no digest of the message for a key to sign.
-		if s.scheme.kind != kindEd448 {
+		// Ed448 and the post-quantum keys have no digest of the message to
+		// sign.
+		if s.scheme.kind == kindPQ {
+			t.Hash = 0
+		} else if s.scheme.kind != kindEd448 {
 			h := newHash(s.scheme.hash)
 			h.Write(t.Data)
 			t.Digest = h.Sum(nil)
@@ -384,7 +389,7 @@ func (s *signerPlan) signWith(key crypto.Signer, random io.Reader, t ToBeSigned)
 	message := bytes.Clone(t.Digest)
 	var opts crypto.SignerOpts = publicHash(s.scheme.hash)
 	switch s.scheme.kind {
-	case kindEd25519, kindEd448:
+	case kindEd25519, kindEd448, kindPQ:
 		message, opts = bytes.Clone(t.Data), crypto.Hash(0)
 	case kindPSS:
 		opts = &rsa.PSSOptions{SaltLength: s.scheme.salt, Hash: s.scheme.hash}

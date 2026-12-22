@@ -48,6 +48,8 @@ type RecipientInfo struct {
 	originator      *pkix.AlgorithmIdentifier
 	originatorPoint []byte
 	ukm             []byte
+	// KEM: the rest of a KEMRecipientInfo, whose ukm is above.
+	kem *kemEntry
 	// Password: the key derivation, nil when absent.
 	derivation *pkix.AlgorithmIdentifier
 }
@@ -234,8 +236,9 @@ func (p *recipientParser) one(e der.Element) (*RecipientInfo, error) {
 			return nil, malformed("recipient")
 		}
 		t, err := f[0].OID()
-		if t.Equal(oidORIKEM) {
+		if err == nil && t.Equal(oidORIKEM) {
 			ri.Type = RecipientKEM
+			err = ri.keyEncapsulation(f[1])
 		}
 		return ri, err
 	}

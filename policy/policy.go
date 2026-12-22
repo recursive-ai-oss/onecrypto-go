@@ -47,6 +47,7 @@ const (
 	SHA3_384 Algorithm = "SHA3-384"
 	SHA3_512 Algorithm = "SHA3-512"
 	SHAKE256 Algorithm = "SHAKE256"
+	SHAKE128 Algorithm = "SHAKE128"
 )
 
 // Brainpool key types (RFC 5639).
@@ -607,7 +608,7 @@ func Standard() *Policy {
 	for _, a := range composite.KEMAlgorithms() {
 		p.Rules[Algorithm(a.String())] = ok
 	}
-	for _, a := range []Algorithm{SHA224, SHA256, SHA384, SHA512, SHA3_256, SHA3_384, SHA3_512, SHAKE256,
+	for _, a := range []Algorithm{SHA224, SHA256, SHA384, SHA512, SHA3_256, SHA3_384, SHA3_512, SHAKE256, SHAKE128,
 		RSA, P256, P384, P521, Ed25519, Ed448, X25519, X448, MLKEM768, MLKEM1024, MLDSA65, MLDSA87,
 		AES128GCM, AES192GCM, AES256GCM, AES128CCM, AES192CCM, AES256CCM, ChaCha20Poly1305,
 		BrainpoolP256r1, BrainpoolP384r1, BrainpoolP512r1,

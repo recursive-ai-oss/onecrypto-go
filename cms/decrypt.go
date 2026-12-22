@@ -41,8 +41,9 @@ type RecipientKey struct {
 	PKIXCertificate *pkix.Certificate
 	// Key is an RSA crypto.Decrypter (an *rsa.PrivateKey or a key held
 	// elsewhere), an *ecdh.PrivateKey or *ecdsa.PrivateKey, a private key of
-	// the x448 or brainpool package, or a
-	// onecrypto.KeyAgreer for an elliptic-curve key held elsewhere.
+	// the x448 or brainpool package, an ML-KEM or composite ML-KEM
+	// decapsulation key, or a onecrypto.KeyAgreer for a key of one of these
+	// kinds held elsewhere.
 	//
 	// For PKCS #1 v1.5 key transport, a Decrypter that is not an
 	// *rsa.PrivateKey is called with rsa.PKCS1v15DecryptOptions giving the
@@ -344,13 +345,14 @@ func match(recipients []*RecipientInfo, keys []RecipientKey) (matched, error) {
 				agreer = a
 			}
 		}
+		kem := agreer != nil && kemAlgorithm(agreer.Public()) != nil
 		var found []matched
 		var passwords, keks []*RecipientInfo
 		for _, ri := range recipients {
 			m := matched{index: i, key: k, kind: ri.Type, entries: []*RecipientInfo{ri}, decrypter: decrypter, agreer: agreer}
 			switch ri.Type {
-			case RecipientKeyTransport, RecipientKeyAgreement:
-				if ri.Type == RecipientKeyTransport && decrypter == nil || ri.Type == RecipientKeyAgreement && agreer == nil {
+			case RecipientKeyTransport, RecipientKeyAgreement, RecipientKEM:
+				if ri.Type == RecipientKeyTransport && decrypter == nil || ri.Type == RecipientKeyAgreement && (agreer == nil || kem) || ri.Type == RecipientKEM && !kem {
 					continue
 				}
 				for j, id := range ri.IDs {
@@ -421,6 +423,8 @@ func (d *decryption) contentKey(m matched, keyLen int) (cek []byte, good bool, e
 		got, good, err = d.transported(m, ri, keyLen)
 	case RecipientKeyAgreement:
 		got, good, err = d.agreed(m, ri, keyLen)
+	case RecipientKEM:
+		got, good, err = d.encapsulated(m, ri, keyLen)
 	case RecipientKEK:
 		for _, ri := range m.entries {
 			var w keyWrap

@@ -16,12 +16,13 @@ import (
 
 // ToBeSigned is what one signer of a [Prepared] message has to sign.
 type ToBeSigned struct {
-	// Data is the signed message: the DER signed attributes. Ed25519 and
-	// Ed448 sign these octets. It is nil for a signer without signed attributes.
+	// Data is the signed message: the DER signed attributes. Ed25519, Ed448
+	// and the post-quantum keys sign these octets, with crypto.Hash(0). It is
+	// nil for a signer without signed attributes.
 	Data []byte
 	// Hash and Digest are what RSA and ECDSA keys sign. For RSASSA-PSS the
 	// salt is as long as the digest, or as long as an id-RSASSA-PSS key
-	// demands. For Ed448 Hash is zero and Digest nil.
+	// demands. For Ed448 and the post-quantum keys Hash is zero and Digest nil.
 	Hash   crypto.Hash
 	Digest []byte
 }
@@ -95,7 +96,7 @@ func planDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOption
 		o = *opts
 	}
 	o.Detached = true
-	if h == hashSHAKE256 {
+	if isSHAKE(h) {
 		return nil, unsupported("digest algorithm")
 	}
 	signers = slices.Clone(signers)
@@ -111,6 +112,9 @@ func planDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOption
 	want := h
 	if h == 0 {
 		want = hashSHAKE256
+		if len(p.signers) > 0 && p.signers[0].scheme.hash == hashSHAKE128 {
+			want = hashSHAKE128
+		}
 	}
 	for _, s := range p.signers {
 		switch {
@@ -134,8 +138,11 @@ func planDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOption
 
 // digestName names a digest algorithm for an error.
 func digestName(h crypto.Hash) string {
-	if h == hashSHAKE256 {
+	switch h {
+	case hashSHAKE256:
 		return "SHAKE256"
+	case hashSHAKE128:
+		return "SHAKE128"
 	}
 	return h.String()
 }
@@ -166,7 +173,8 @@ func (p *Prepared) ToBeSigned() []ToBeSigned {
 // Complete writes the message with the given signatures, one for each signer
 // in the order of [Prepared.ToBeSigned]: PKCS #1 v1.5 or PSS signatures for
 // RSA, the DER Ecdsa-Sig-Value for ECDSA, the 64 octets for Ed25519, the 114
-// for Ed448. Each is
+// for Ed448, and the encoding of its own
+// package for a post-quantum key. Each is
 // checked against its certificate before anything is written, and one that
 // does not verify returns an error matching onecrypto.ErrTampered.
 //
@@ -295,6 +303,7 @@ func (p *Prepared) MarshalBinary() ([]byte, error) {
 				write(d.hash)
 			}
 			write(hashSHAKE256)
+			write(hashSHAKE128)
 		})
 		b.Sequence(func(b *der.Builder) {
 			for _, s := range p.plan.signers {
@@ -422,7 +431,7 @@ func digestElement(e der.Element) (crypto.Hash, bool) {
 		return 0, false
 	}
 	h, ok := signerDigestHash(a)
-	return h, ok && (h == hashSHAKE256 || writableDigest(h))
+	return h, ok && (isSHAKE(h) || writableDigest(h))
 }
 
 func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) {
@@ -441,8 +450,9 @@ func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) 
 	if !ok {
 		return nil, bad
 	}
-	// Signer.Digest stays zero for Ed448, which has no choice of digest.
-	if hash != hashSHAKE256 {
+	// Signer.Digest stays zero for the SHAKE digests, which only a key's
+	// default chooses.
+	if !isSHAKE(hash) {
 		s.Digest = hash
 	}
 	if !f[2].IsUniversal(der.TagBoolean) || !f[3].IsUniversal(der.TagBoolean) || !f[4].IsUniversal(der.TagOctetString) {

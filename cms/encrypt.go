@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/brainpool"
+	"recursiveai.org/go/onecrypto/composite"
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/gcm"
+	"recursiveai.org/go/onecrypto/mlkem"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/x448"
@@ -29,7 +31,8 @@ import (
 type Recipient struct {
 	// Certificate of an RSA key (RSAES-OAEP key transport), or of an ECDH key on
 	// P-256, P-384, P-521 or a Brainpool curve or an X25519 or X448 key (ephemeral-static key
-	// agreement).
+	// agreement), or of an ML-KEM or composite ML-KEM key (a KEMRecipientInfo,
+	// RFC 9629, with HKDF-SHA-256 and AES-256 key wrap).
 	// An RSA key gets RSAES-OAEP unless PKCS1v15 is set.
 	//
 	// The certificate is not validated: whether it is trusted, current and not
@@ -330,6 +333,25 @@ func (e *encryption) certificateRecipient(b *der.Builder, r *Recipient, key []by
 	}
 	if _, isRSA := pub.(*rsa.PublicKey); r.PKCS1v15 && !isRSA {
 		return 0, errs.New(errs.ErrFormat, "cms: PKCS #1 v1.5 key transport needs an RSA key")
+	}
+	if a := kemAlgorithm(pub); a != nil {
+		// RFC 9935 5: these keys are for key encipherment.
+		if err := usable(x509.KeyUsageKeyEncipherment); err != nil {
+			return 0, err
+		}
+		var shared, ciphertext []byte
+		switch k := pub.(type) {
+		case *mlkem.EncapsulationKey:
+			shared, ciphertext = k.Encapsulate()
+		case *composite.EncapsulationKey:
+			if shared, ciphertext, err = k.Encapsulate(); err != nil {
+				return 0, err
+			}
+		default:
+			return 0, unsupported("recipient key type")
+		}
+		// RFC 5652 6.1: an other recipient makes the version 3.
+		return 3, e.kemRecipient(b, r, a, shared, ciphertext, key, ski, issuerAndSerial)
 	}
 	var agreement crypto.PublicKey
 	switch k := pub.(type) {
