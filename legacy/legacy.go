@@ -1,8 +1,10 @@
 // Package legacy holds algorithms that are needed to read old data and must not
-// be used to write new data. Nothing in it encrypts: a [Cipher] offers only the
-// inverse of its block function, and the modes only decrypt. A Cipher is
-// therefore not a [crypto/cipher.Block], and cannot be handed to a standard
-// library mode to encrypt with.
+// be used to write new data: the Blowfish, CAST5, IDEA and Twofish block
+// ciphers, the RIPEMD-160 hash and DSA signature verification. Nothing in it
+// encrypts or signs: a [Cipher] offers only the inverse of its block function,
+// and the modes only decrypt. A Cipher is therefore not a
+// [crypto/cipher.Block], and cannot be handed to a standard library mode to
+// encrypt with.
 //
 // Decryption here is not authenticated. Changed or truncated ciphertext, and a
 // wrong key, produce wrong plaintext without any error. Check an authentication
@@ -18,8 +20,8 @@ import (
 	"recursiveai.org/go/onecrypto/internal/errs"
 )
 
-// Cipher is a legacy block cipher, keyed for decryption. Only the ciphers of
-// this package implement it.
+// Cipher is a block cipher keyed for decryption: one of the legacy ciphers of
+// this package, or any block cipher wrapped by [FromBlock].
 type Cipher interface {
 	// BlockSize returns the block size in bytes.
 	BlockSize() int
