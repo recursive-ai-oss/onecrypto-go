@@ -53,6 +53,14 @@ func (n *node) certificate() *pkix.Certificate {
 
 type sigKey struct{ signed, key, alg string }
 
+// sharedSigKey also holds what a result depends on besides, as validations
+// with different options may share a Budget.
+type sharedSigKey struct {
+	sigKey
+	at     int64
+	policy *policy.Policy
+}
+
 // sigResult is one checked signature: whether it is right, and what the
 // caller's policy says about it.
 type sigResult struct {
@@ -71,8 +79,11 @@ type engine struct {
 	sigs     map[sigKey]sigResult
 	issuers  map[*node][]*node // ordered candidates from the pool
 
-	steps, signatures, signers, paths int
-	limitHit                          bool
+	// spent counts work, separately for the caller's data and for what is
+	// done on behalf of the embedded data; source says which is being read.
+	spent    [2]work
+	source   int
+	limitHit bool
 	// limitCount counts the times a limit stopped something, so that a
 	// caller can tell whether one stopped it.
 	limitCount int
@@ -80,6 +91,7 @@ type engine struct {
 	nameConstraints map[*pkix.NameConstraints]*preparedConstraints
 
 	// For revocation.
+	nodes     map[*pkix.Certificate]*node
 	crls      map[*pkix.CRL]*crlIndex
 	listIDs   map[*pkix.CRL][sha256.Size]byte
 	wanted    map[string]bool // serial numbers lists are indexed by
@@ -88,6 +100,11 @@ type engine struct {
 	cycles    int
 	ownerName map[*node]string
 }
+
+// work is what a validation has spent of its limits.
+type work struct{ steps, signatures, signers, paths int }
+
+func (e *engine) work() *work { return &e.spent[e.source] }
 
 // permissive accepts every signature this module can check. It separates
 // whether a signature is right from whether the caller's policy allows it.
@@ -109,6 +126,11 @@ func newEngine(o Options) *engine {
 		nameConstraints: map[*pkix.NameConstraints]*preparedConstraints{},
 		wanted:          map[string]bool{},
 		crls:            map[*pkix.CRL]*crlIndex{}, listIDs: map[*pkix.CRL][sha256.Size]byte{}, signerOK: map[string]signerResult{}, inUse: map[string]bool{},
+	}
+	if o.Budget != nil {
+		e.nodes = o.Budget.nodes
+	} else {
+		e.nodes = map[*pkix.Certificate]*node{}
 	}
 	if e.o.DataTime.IsZero() {
 		e.o.DataTime = e.o.Time
@@ -137,13 +159,13 @@ func newEngine(o Options) *engine {
 			continue
 		}
 		e.want(c)
-		n := certNode(c)
+		n := e.node(c)
 		if !seen[n.id] {
 			seen[n.id] = true
 			e.byName[n.nameKey] = append(e.byName[n.nameKey], n)
 		}
 	}
-	for _, r := range o.OCSP {
+	for _, r := range slices.Concat(o.OCSP, o.EmbeddedOCSP) {
 		if r != nil {
 			for _, c := range r.Certificates {
 				e.want(c)
@@ -151,6 +173,16 @@ func newEngine(o Options) *engine {
 		}
 	}
 	return e
+}
+
+// node returns the node of a certificate that is not an anchor, made once.
+func (e *engine) node(c *pkix.Certificate) *node {
+	n, ok := e.nodes[c]
+	if !ok {
+		n = certNode(c)
+		e.nodes[c] = n
+	}
+	return n
 }
 
 func (e *engine) limit() {
@@ -164,11 +196,24 @@ func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIde
 	if r, ok := e.sigs[k]; ok {
 		return r
 	}
-	if e.signatures >= e.limits.MaxSignatures {
+	shared := sharedSigKey{k, at.Unix(), e.o.Policy}
+	budget := e.o.Budget
+	if budget != nil {
+		if r, ok := budget.signatureCache[shared]; ok {
+			e.sigs[k] = r
+			return r
+		}
+	}
+	// Signed data is hashed, so a long list costs more than one check.
+	cost := 1 + len(signed)>>18
+	if e.work().signatures > e.limits.MaxSignatures-cost || budget != nil && budget.spent[e.source].signatures > budget.signatures-cost {
 		e.limit()
 		return sigResult{err: errs.New(errs.ErrLimit, "validate: too many signatures to check")}
 	}
-	e.signatures++
+	e.work().signatures += cost
+	if budget != nil {
+		budget.spent[e.source].signatures += cost
+	}
 	p := e.o.Policy
 	if p == nil {
 		p = policy.Standard()
@@ -186,6 +231,9 @@ func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIde
 		}
 	}
 	e.sigs[k] = r
+	if budget != nil {
+		budget.signatureCache[shared] = r
+	}
 	return r
 }
 
@@ -280,11 +328,11 @@ func (s *search) reject(c *node, why string) {
 
 func (s *search) evaluate(path []*node) (done bool) {
 	e := s.e
-	if e.paths >= e.limits.MaxPaths*(1+s.req.depth) {
+	if e.work().paths >= e.limits.MaxPaths*(1+s.req.depth) {
 		e.limit()
 		return true
 	}
-	e.paths++
+	e.work().paths++
 	a := e.check(path, s.req)
 	if s.best == nil || a.better(s.best) {
 		s.best = a
@@ -297,11 +345,14 @@ func (s *search) evaluate(path []*node) (done bool) {
 func (s *search) extend(path []*node) bool {
 	e := s.e
 	last := path[len(path)-1]
-	if e.steps >= e.limits.MaxSearchSteps {
+	if b := e.o.Budget; e.work().steps >= e.limits.MaxSearchSteps || b != nil && b.spent[e.source].steps >= b.steps {
 		e.limit()
 		return true
 	}
-	e.steps++
+	e.work().steps++
+	if b := e.o.Budget; b != nil {
+		b.spent[e.source].steps++
+	}
 
 	found, tried := false, 0
 	issuerName := last.cert.Issuer.MatchKey()
@@ -378,7 +429,7 @@ func (e *engine) build(target *node, req request) *search {
 
 func (e *engine) run(c *pkix.Certificate) *Report {
 	e.want(c)
-	s := e.build(certNode(c), request{anchors: e.anchors})
+	s := e.build(e.node(c), request{anchors: e.anchors})
 	r := &Report{Time: e.o.Time, Rejected: s.refused, LimitReached: e.limitHit}
 	for _, n := range s.unchain {
 		r.Unchained = append(r.Unchained, n.cert)
@@ -538,7 +589,9 @@ func (a *attempt) fill(r *Report) {
 		r.Chain = append(r.Chain, c)
 	}
 	if len(a.path) == 1 {
-		r.Revocation = Unknown
+		// The target is itself trusted: what was read about it is reported.
+		r.Revocation = a.revocation[0].Status
+		r.Chain[0].Revocation = a.revocation[0]
 	}
 	if a.policies != nil {
 		r.Policies, r.ExplicitPolicy = a.policies.authorities, a.policies.explicit

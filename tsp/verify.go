@@ -373,6 +373,15 @@ func names(c *pkix.Certificate, g pkix.GeneralName) bool {
 func (r *Report) trust(c *pkix.Certificate, sd *cms.SignedData, opts *VerifyOptions) {
 	o := opts.Validate
 	o.Intermediates = slices.Concat(o.Intermediates, sd.Certificates, opts.Certificates)
+	// What the token carries is read too, and may only be believed for its own
+	// signature.
+	var limits policy.Limits
+	if o.Policy != nil {
+		limits = o.Policy.Limits
+	}
+	crls, responses := sd.RevocationData(limits)
+	o.EmbeddedCRLs = slices.Concat(o.EmbeddedCRLs, crls)
+	o.EmbeddedOCSP = slices.Concat(o.EmbeddedOCSP, responses)
 	now := o.Time
 	if now.IsZero() {
 		now = time.Now()
@@ -383,7 +392,7 @@ func (r *Report) trust(c *pkix.Certificate, sd *cms.SignedData, opts *VerifyOpti
 	// Data gathered after the time-stamp is as good as data from its time, and
 	// better evidence. A revocation or a hold it reports always stands;
 	// otherwise it only settles a status that was unknown.
-	if o.DataTime.IsZero() && report.Revocation != validate.Revoked && len(o.CRLs)+len(o.OCSP) > 0 {
+	if o.DataTime.IsZero() && report.Revocation != validate.Revoked && len(o.CRLs)+len(o.OCSP)+len(o.EmbeddedCRLs)+len(o.EmbeddedOCSP) > 0 {
 		later := o
 		later.DataTime = now
 		again, _ := validate.Validate(c, &later)

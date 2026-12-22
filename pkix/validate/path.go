@@ -198,7 +198,9 @@ func (e *engine) check(path []*node, req request) *attempt {
 		default:
 			a.fail(RuleSignature, p, "RFC 5280 6.1.3 (a)(1)", sig.err.Error())
 		}
-		if at.Before(c.NotBefore) || at.After(c.NotAfter) {
+		// The signer of revocation data, the target of a nested validation, is
+		// judged at the time it signed, by authorisedSigner.
+		if !(req.nested && last) && (at.Before(c.NotBefore) || at.After(c.NotAfter)) {
 			a.fail(RuleValidity, p, "RFC 5280 6.1.3 (a)(2)", "not valid at the reference time")
 		}
 		if !c.Issuer.Match(issuer.name) {

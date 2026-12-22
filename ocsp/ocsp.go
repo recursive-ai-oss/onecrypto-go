@@ -180,6 +180,10 @@ type VerifyOptions struct {
 // an authorised responder's current answer is that the certificate is good.
 // Otherwise the returned status is revoked or unknown and the error says why;
 // an unknown status must never be taken for good.
+//
+// A good answer with Revocation.ResponderUnchecked set comes from a delegated
+// responder whose own revocation status nothing showed. Set
+// VerifyOptions.Validate.Revocation to require it.
 func Verify(response []byte, cert, issuer *pkix.Certificate, o *VerifyOptions) (validate.Revocation, error) {
 	var none validate.Revocation
 	var v VerifyOptions
