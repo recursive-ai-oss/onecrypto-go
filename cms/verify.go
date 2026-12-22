@@ -3,7 +3,6 @@ package cms
 import (
 	"bytes"
 	"crypto"
-	"crypto/ed25519"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/asn1"
@@ -228,7 +227,7 @@ func (d *digests) sum(h crypto.Hash) ([]byte, bool) {
 	if !d.held {
 		return nil, false
 	}
-	w := h.New()
+	w := newHash(h)
 	w.Write(d.content)
 	if d.sums == nil {
 		d.sums = map[crypto.Hash][]byte{}
@@ -387,11 +386,11 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 		return r
 	}
 
-	hash, ok := digestHash(si.DigestAlgorithm)
+	hash, ok := signerDigestHash(si.DigestAlgorithm)
 	if !ok {
 		return reject(fail("digest-algorithm", "RFC 5652 5.3", errs.ErrUnsupported, "digest algorithm %v not supported", si.DigestAlgorithm.Algorithm))
 	}
-	r.DigestAlgorithm = policy.HashAlgorithm(hash)
+	r.DigestAlgorithm = hashAlgorithm(hash)
 	s, e := signatureScheme(si.SignatureAlgorithm, hash)
 	if e != nil {
 		return reject(e)
@@ -402,7 +401,7 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 		hashes = append(hashes, s.mgf)
 	}
 	for _, h := range hashes {
-		decision := v.policy.Check(policy.HashAlgorithm(h), policy.Verify, v.at)
+		decision := v.policy.Check(hashAlgorithm(h), policy.Verify, v.at)
 		if err := decision.Err(); err != nil {
 			return reject(&ruleError{"policy", "policy", err})
 		}
@@ -657,15 +656,15 @@ func (v *verifier) checkSignature(si *SignerInfo, c *pkix.Certificate, s scheme,
 		return none, fail(rule, "RFC 4055 3.3", errs.ErrWrongKey, "the certificate key does not allow this signature algorithm")
 	}
 
-	// message is the digest of what is signed, or for Ed25519 the signed
+	// message is the digest of what is signed, or for EdDSA the signed
 	// octets themselves.
 	message := signed
 	switch {
-	case s.kind == kindEd25519:
+	case s.kind.pure():
 		if message == nil {
 			if !d.held {
 				return none, fail(rule, "RFC 8419 3", errs.ErrUnsupported,
-					"Ed25519 without signed attributes needs the whole content: use VerifyBytes or VerifyDetached")
+					"EdDSA without signed attributes needs the whole content: use VerifyBytes or VerifyDetached")
 			}
 			// Each such check hashes the whole content again, so signers and
 			// certificates must not multiply the work without bound.
@@ -674,11 +673,8 @@ func (v *verifier) checkSignature(si *SignerInfo, c *pkix.Certificate, s scheme,
 			}
 			message = d.content
 		}
-		if _, ok := key.pub.(ed25519.PublicKey); !ok {
-			return none, fail(rule, ref, errs.ErrUnsupported, "key type not supported")
-		}
 	case signed != nil:
-		h := s.hash.New()
+		h := newHash(s.hash)
 		h.Write(signed)
 		message = h.Sum(nil)
 	default:
@@ -693,10 +689,6 @@ func (v *verifier) checkSignature(si *SignerInfo, c *pkix.Certificate, s scheme,
 	}
 	return decision, nil
 }
-
-// maxCountersignatureDepth is how many countersignatures of countersignatures
-// are followed.
-const maxCountersignatureDepth = 4
 
 // checkCountersignatures judges the countersignatures over one signer, and
 // those over them, without recursion. Only a limit makes it fail.
@@ -724,7 +716,7 @@ func (v *verifier) checkCountersignatures(index int, signer *SignerResult, trust
 				switch {
 				case err != nil:
 					r = &SignerResult{SignatureError: &SignerError{index, true, "countersignature", "RFC 5652 11.4", err}}
-				case t.depth > maxCountersignatureDepth:
+				case t.depth > v.limits.MaxCountersignatureDepth:
 					r = &SignerResult{Signer: si, SignatureError: &SignerError{index, true, "countersignature", "RFC 5652 11.4", limited("countersignature depth")}}
 				default:
 					d := &digests{content: t.r.Signer.Signature, held: true}
@@ -794,7 +786,7 @@ func (sd *SignedData) Verify(opts *VerifyOptions) (*Result, error) {
 
 // VerifyDetached checks every signer of a parsed detached SignedData over
 // content. The content is read once and not held in memory, except when a
-// signer used Ed25519 without signed attributes, which signs the content
+// signer used EdDSA without signed attributes, which signs the content
 // itself; that case holds it, up to the MaxContentSize limit.
 func (sd *SignedData) VerifyDetached(content io.Reader, opts *VerifyOptions) (*Result, error) {
 	if !sd.Detached {
@@ -805,14 +797,14 @@ func (sd *SignedData) VerifyDetached(content io.Reader, opts *VerifyOptions) (*R
 	hold, bare := false, false
 	var hashes hashSet
 	for _, si := range sd.Signers {
-		h, ok := digestHash(si.DigestAlgorithm)
+		h, ok := signerDigestHash(si.DigestAlgorithm)
 		if !ok {
 			continue // reported for that signer
 		}
 		hashes.add(h)
 		if si.signedAttrs == nil {
 			bare = true
-			hold = hold || si.SignatureAlgorithm.Algorithm.Equal(oidEd25519)
+			hold = hold || si.SignatureAlgorithm.Algorithm.Equal(oidEd25519) || si.SignatureAlgorithm.Algorithm.Equal(oidEd448)
 		}
 	}
 	w := hashes.writer()

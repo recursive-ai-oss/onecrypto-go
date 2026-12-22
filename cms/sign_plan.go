@@ -22,8 +22,9 @@ type signerPlan struct {
 	key    signerKey
 	scheme scheme
 	// certificate is the signer's.
-	certificate *pkix.Certificate
-	bySubjectID bool
+	certificate        *pkix.Certificate
+	bySubjectID        bool
+	signingCertificate SigningCertificate
 	// bare is true for a signer without signed attributes.
 	bare bool
 	// signedAttributes is the DER SET OF that is signed.
@@ -60,7 +61,7 @@ func planSigner(s Signer, pol *policy.Policy, needKey bool) (*signerPlan, error)
 		return nil, err
 	}
 	now := time.Now()
-	if err := pol.Check(policy.HashAlgorithm(scheme.hash), policy.Sign, now).Err(); err != nil {
+	if err := pol.Check(hashAlgorithm(scheme.hash), policy.Sign, now).Err(); err != nil {
 		return nil, err
 	}
 	if err := pol.CheckKey(key.pub, policy.Sign, now).Err(); err != nil {
@@ -78,6 +79,7 @@ func planSigner(s Signer, pol *policy.Policy, needKey bool) (*signerPlan, error)
 	return &signerPlan{
 		key: key, scheme: scheme, certificate: c, bySubjectID: s.SubjectKeyID, bare: s.NoSignedAttributes,
 		extraSigned: s.SignedAttributes, unsigned: s.UnsignedAttributes,
+		signingCertificate: s.SigningCertificate,
 	}, nil
 }
 
@@ -162,7 +164,7 @@ func carried(signers []Signer, o SignOptions) (certificates, crls [][]byte, err 
 // needsContent reports whether a signature is over the content itself and not
 // over a digest of it.
 func (p *plan) needsContent() bool {
-	return slices.ContainsFunc(p.signers, func(s *signerPlan) bool { return s.bare && s.scheme.kind == kindEd25519 })
+	return slices.ContainsFunc(p.signers, func(s *signerPlan) bool { return s.bare && s.scheme.kind.pure() })
 }
 
 // hash copies content to dst and returns its digests, by the algorithms of the
@@ -204,17 +206,6 @@ func (p *plan) read(dst io.Writer, content io.Reader) error {
 		}
 	}
 	return nil
-}
-
-// digestAlgorithm is written without parameters (RFC 5754 2).
-func digestAlgorithm(b *der.Builder, h crypto.Hash) {
-	b.Sequence(func(b *der.Builder) {
-		for _, d := range digestOIDs {
-			if d.hash == h {
-				b.OID(d.oid)
-			}
-		}
-	})
 }
 
 // signatureAlgorithm writes the identifier of a scheme Signer.scheme made.
@@ -259,6 +250,8 @@ func signatureAlgorithm(b *der.Builder, s scheme) {
 			}
 		case kindEd25519:
 			b.OID(oidEd25519)
+		case kindEd448:
+			b.OID(oidEd448)
 		}
 	})
 }
@@ -270,6 +263,37 @@ func attributeSet(b *der.Builder, a Attribute) {
 			for _, v := range a.Values {
 				b.Raw(v)
 			}
+		})
+	})
+}
+
+// signingCertificateAttribute names the signer's certificate by its hash, its
+// issuer and its serial number (RFC 5035, or RFC 2634 5.4 for version 1).
+func (s *signerPlan) signingCertificateAttribute(attribute func(asn1.ObjectIdentifier, func(*der.Builder))) {
+	id, hash := OIDAttributeSigningCertificateV2, crypto.SHA256 // the default of RFC 5035
+	switch s.signingCertificate {
+	case SigningCertificateNone:
+		return
+	case SigningCertificateV1:
+		// SHA-1 here is fixed by the form, which the caller asked for.
+		id, hash = OIDAttributeSigningCertificate, crypto.SHA1
+	}
+	attribute(id, func(b *der.Builder) {
+		certHash := hash.New()
+		certHash.Write(s.certificate.Raw)
+		b.Sequence(func(b *der.Builder) {
+			b.Sequence(func(b *der.Builder) {
+				b.Sequence(func(b *der.Builder) {
+					b.OctetString(certHash.Sum(nil))
+					b.Sequence(func(b *der.Builder) {
+						// GeneralNames holding one directoryName.
+						b.Sequence(func(b *der.Builder) {
+							b.Explicit(4, func(b *der.Builder) { b.Raw(s.certificate.Issuer.Raw) })
+						})
+						b.BigInt(s.certificate.SerialNumber)
+					})
+				})
+			})
 		})
 	})
 }
@@ -292,25 +316,7 @@ func (p *plan) attributes(s *signerPlan, contentType asn1.ObjectIdentifier, dige
 		if !p.signingTime.IsZero() {
 			attribute(OIDAttributeSigningTime, func(b *der.Builder) { b.Time(p.signingTime) })
 		}
-		// RFC 5035: SigningCertificateV2 with the default hash, SHA-256.
-		attribute(OIDAttributeSigningCertificateV2, func(b *der.Builder) {
-			certHash := crypto.SHA256.New()
-			certHash.Write(s.certificate.Raw)
-			b.Sequence(func(b *der.Builder) {
-				b.Sequence(func(b *der.Builder) {
-					b.Sequence(func(b *der.Builder) {
-						b.OctetString(certHash.Sum(nil))
-						b.Sequence(func(b *der.Builder) {
-							// GeneralNames holding one directoryName.
-							b.Sequence(func(b *der.Builder) {
-								b.Explicit(4, func(b *der.Builder) { b.Raw(s.certificate.Issuer.Raw) })
-							})
-							b.BigInt(s.certificate.SerialNumber)
-						})
-					})
-				})
-			})
-		})
+		s.signingCertificateAttribute(attribute)
 		// RFC 6211: the [1] tag replaces that of the AlgorithmIdentifier.
 		attribute(OIDAttributeAlgorithmProtection, func(b *der.Builder) {
 			var signature der.Builder
@@ -335,12 +341,15 @@ func (p *plan) attributes(s *signerPlan, contentType asn1.ObjectIdentifier, dige
 // content, of which data is nil when it is not held. digests are those of the
 // content.
 func (s *signerPlan) toBeSigned(data []byte, digests map[crypto.Hash][]byte) ToBeSigned {
-	t := ToBeSigned{Data: data, Hash: s.scheme.hash}
+	t := ToBeSigned{Data: data, Hash: publicHash(s.scheme.hash)}
 	if s.signedAttributes != nil {
 		t.Data = s.signedAttributes
-		h := s.scheme.hash.New()
-		h.Write(t.Data)
-		t.Digest = h.Sum(nil)
+		// Ed448 has no digest of the message for a key to sign.
+		if s.scheme.kind != kindEd448 {
+			h := newHash(s.scheme.hash)
+			h.Write(t.Data)
+			t.Digest = h.Sum(nil)
+		}
 	} else {
 		t.Digest = bytes.Clone(digests[s.scheme.hash])
 	}
@@ -350,7 +359,7 @@ func (s *signerPlan) toBeSigned(data []byte, digests map[crypto.Hash][]byte) ToB
 // check reports whether signature is good for what was to be signed.
 func (s *signerPlan) check(t ToBeSigned, signature []byte) bool {
 	message := t.Digest
-	if s.scheme.kind == kindEd25519 {
+	if s.scheme.kind.pure() {
 		message = t.Data
 	}
 	return s.scheme.verify(s.key.pub, message, signature)
@@ -361,9 +370,9 @@ func (s *signerPlan) check(t ToBeSigned, signature []byte) bool {
 func (s *signerPlan) signWith(key crypto.Signer, random io.Reader, t ToBeSigned) ([]byte, error) {
 	// The key gets copies, so that what is checked is what was meant.
 	message := bytes.Clone(t.Digest)
-	var opts crypto.SignerOpts = s.scheme.hash
+	var opts crypto.SignerOpts = publicHash(s.scheme.hash)
 	switch s.scheme.kind {
-	case kindEd25519:
+	case kindEd25519, kindEd448:
 		message, opts = bytes.Clone(t.Data), crypto.Hash(0)
 	case kindPSS:
 		opts = &rsa.PSSOptions{SaltLength: s.scheme.salt, Hash: s.scheme.hash}

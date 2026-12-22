@@ -242,7 +242,7 @@ func TestEncryptRefuses(t *testing.T) {
 		"3DES":            {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.TripleDESCBC}, onecrypto.ErrPolicy},
 		"ChaCha20":        {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.ChaCha20Poly1305}, onecrypto.ErrUnsupported},
 		"CBC, strict":     {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.AES256CBC, Policy: policy.Strict()}, onecrypto.ErrPolicy},
-		"SHA-1 OAEP":      {[]cms.Recipient{{Certificate: rsa, OAEPHash: 3}}, cms.EncryptOptions{}, onecrypto.ErrPolicy},
+		"SHA-1 OAEP":      {[]cms.Recipient{{Certificate: rsa, OAEPHash: 3}}, cms.EncryptOptions{Policy: policy.Strict()}, onecrypto.ErrPolicy},
 		"key usage":       {[]cms.Recipient{{Certificate: noSigning}}, cms.EncryptOptions{}, onecrypto.ErrPolicy},
 		"few iterations":  {[]cms.Recipient{{Password: []byte("p"), Iterations: 10}}, cms.EncryptOptions{}, onecrypto.ErrPolicy},
 		"auth attributes": {[]cms.Recipient{kek}, cms.EncryptOptions{Cipher: policy.AES256CBC, AuthAttributes: []cms.Attribute{note}}, onecrypto.ErrFormat},

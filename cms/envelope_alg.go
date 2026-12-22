@@ -78,17 +78,11 @@ var kdfSchemes = []struct {
 
 // hashAlgorithm names a hash for the policy.
 func hashAlgorithm(h crypto.Hash) policy.Algorithm {
-	switch h {
-	case crypto.SHA1:
-		return policy.SHA1
-	case crypto.SHA224:
-		return policy.SHA224
-	case crypto.SHA256:
-		return policy.SHA256
-	case crypto.SHA384:
-		return policy.SHA384
-	case crypto.SHA512:
-		return policy.SHA512
+	if h == hashSHAKE256 {
+		return policy.SHAKE256
+	}
+	if a := policy.HashAlgorithm(h); a != "" {
+		return a
 	}
 	return policy.Algorithm(h.String())
 }
@@ -109,15 +103,22 @@ var contentCiphers = []contentCipher{
 	{policy.AES128GCM, aesOID(6), 16, true, false},
 	{policy.AES192GCM, aesOID(26), 24, true, false},
 	{policy.AES256GCM, aesOID(46), 32, true, false},
+	{policy.AES128CCM, aesOID(7), 16, true, false},
+	{policy.AES192CCM, aesOID(27), 24, true, false},
+	{policy.AES256CCM, aesOID(47), 32, true, false},
 	{policy.TripleDESCBC, oidDESEDE3CBC, 24, false, true},
 	{policy.RC2CBC, oidRC2CBC, 0, false, true},
+}
+
+func (c contentCipher) isCCM() bool {
+	return c.name == policy.AES128CCM || c.name == policy.AES192CCM || c.name == policy.AES256CCM
 }
 
 // contentAlgorithm is a content cipher with its parameters.
 type contentAlgorithm struct {
 	contentCipher
-	iv      []byte // or the GCM nonce
-	tagLen  int    // GCM
+	iv      []byte // or the nonce of GCM and CCM
+	tagLen  int    // GCM and CCM
 	rc2Bits int
 }
 
@@ -154,7 +155,8 @@ func parseContentAlgorithm(a pkix.AlgorithmIdentifier) (contentAlgorithm, error)
 	ok := false
 	switch {
 	case c.aead:
-		// RFC 5084 3.2: the nonce and, by default 12, the length of the tag.
+		// RFC 5084 3.1 and 3.2: the nonce and, by default 12, the length of
+		// the tag.
 		f, err := e.Children()
 		if err != nil || !e.IsUniversal(der.TagSequence) || len(f) < 1 || len(f) > 2 {
 			return c, bad
@@ -163,12 +165,27 @@ func parseContentAlgorithm(a pkix.AlgorithmIdentifier) (contentAlgorithm, error)
 		c.tagLen = 12
 		if len(f) == 2 {
 			n, err := f[1].Int64()
-			if err != nil || !f[1].IsUniversal(der.TagInteger) || n < 12 || n > 16 {
+			if err != nil || !f[1].IsUniversal(der.TagInteger) || n < 4 || n > 16 {
 				return c, bad
 			}
 			c.tagLen = int(n)
 		}
-		ok = ok && len(c.iv) >= 1 && len(c.iv) <= maxNonce
+		switch {
+		case c.isCCM():
+			// CCM also has tags of 4 and 6 octets, too short to stop a
+			// forger; they are not read.
+			if c.tagLen%2 != 0 {
+				return c, bad
+			}
+			if c.tagLen < 8 {
+				return c, unsupported("a CCM tag shorter than 8 octets")
+			}
+			ok = ok && len(c.iv) >= 7 && len(c.iv) <= 13
+		case c.tagLen < 12:
+			return c, bad
+		default:
+			ok = ok && len(c.iv) >= 1 && len(c.iv) <= maxNonce
+		}
 	case c.name == policy.RC2CBC:
 		// RFC 3370 5.2.
 		f, err := e.Children()

@@ -16,7 +16,9 @@ import (
 	"encoding/binary"
 	"math/big"
 
+	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/pkix"
 )
@@ -56,6 +58,7 @@ var (
 	oidRSAPSS        = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 10}
 	oidMGF1          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 8}
 	oidEd25519       = asn1.ObjectIdentifier{1, 3, 101, 112}
+	oidEd448         = asn1.ObjectIdentifier{1, 3, 101, 113}
 )
 
 type signatureKind uint8
@@ -65,7 +68,12 @@ const (
 	kindPSS
 	kindECDSA
 	kindEd25519
+	kindEd448
 )
+
+// pure reports whether the signature is over the message itself and not over a
+// digest of it.
+func (k signatureKind) pure() bool { return k == kindEd25519 || k == kindEd448 }
 
 var signatureOIDs = []struct {
 	oid  asn1.ObjectIdentifier
@@ -91,6 +99,7 @@ var signatureOIDs = []struct {
 	{asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 11}, kindECDSA, crypto.SHA3_384},
 	{asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 12}, kindECDSA, crypto.SHA3_512},
 	{oidEd25519, kindEd25519, 0},
+	{oidEd448, kindEd448, 0},
 }
 
 // scheme is how one signature is made. mgf and salt are for RSASSA-PSS only.
@@ -128,6 +137,10 @@ func signatureScheme(a pkix.AlgorithmIdentifier, digest crypto.Hash) (scheme, *r
 		// RFC 8419 3.1: Ed25519 goes with SHA-512.
 		if s.kind == kindEd25519 && digest != crypto.SHA512 {
 			return scheme{}, fail(rule, "RFC 8419 3.1", errs.ErrFormat, "Ed25519 requires SHA-512 as digest algorithm")
+		}
+		// RFC 8419 3.1: Ed448 goes with SHAKE256, which nothing else here does.
+		if (s.kind == kindEd448) != (digest == hashSHAKE256) {
+			return scheme{}, fail(rule, "RFC 8419 3.1", errs.ErrFormat, "signature and digest algorithms disagree")
 		}
 		return scheme{kind: s.kind, hash: digest}, nil
 	}
@@ -254,16 +267,18 @@ func (s scheme) fits(pub crypto.PublicKey) bool {
 	switch pub.(type) {
 	case *rsa.PublicKey:
 		return s.kind == kindRSA || s.kind == kindPSS
-	case *ecdsa.PublicKey:
+	case *ecdsa.PublicKey, *brainpool.PublicKey:
 		return s.kind == kindECDSA
 	case ed25519.PublicKey:
 		return s.kind == kindEd25519
+	case ed448.PublicKey:
+		return s.kind == kindEd448
 	}
 	return false
 }
 
 // verify reports whether signature is good under pub, which fits the scheme.
-// signed is the digest of the message, or for Ed25519 the message itself.
+// signed is the digest of the message, or for EdDSA the message itself.
 // Nothing here is secret.
 func (s scheme) verify(pub crypto.PublicKey, signed, signature []byte) bool {
 	switch pub := pub.(type) {
@@ -281,6 +296,10 @@ func (s scheme) verify(pub crypto.PublicKey, signed, signature []byte) bool {
 		return ecdsa.VerifyASN1(pub, signed, signature)
 	case ed25519.PublicKey:
 		return ed25519.Verify(pub, signed, signature)
+	case ed448.PublicKey:
+		return ed448.Verify(pub, signed, signature)
+	case *brainpool.PublicKey:
+		return brainpool.VerifyASN1(pub, signed, signature)
 	}
 	return false
 }

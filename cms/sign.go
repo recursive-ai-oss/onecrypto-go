@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
@@ -49,11 +51,35 @@ type Signer struct {
 	// NoSignedAttributes signs the content directly. It is allowed only for
 	// content of type id-data.
 	NoSignedAttributes bool
+	// SigningCertificate is the form of the signed attribute naming the
+	// certificate. The zero value is SigningCertificateV2.
+	SigningCertificate SigningCertificate
 }
+
+// SigningCertificate is the form of the attribute that binds a signature to
+// the signer's certificate, so that another certificate for the same key
+// cannot be put in its place.
+type SigningCertificate uint8
+
+// The forms of the signing-certificate attribute.
+const (
+	// SigningCertificateV2 is the attribute of RFC 5035, with SHA-256.
+	SigningCertificateV2 SigningCertificate = iota
+	// SigningCertificateV1 is the attribute of RFC 2634, whose hash is
+	// SHA-1. Use it only for readers that know nothing newer.
+	SigningCertificateV1
+	// SigningCertificateNone leaves the attribute out: nothing signed then
+	// says which certificate the signer meant.
+	SigningCertificateNone
+)
 
 // DefaultDigest returns the digest algorithm used for a public key when
 // Signer.Digest is zero: SHA-256 for RSA, P-224 and P-256, SHA-384 for P-384,
-// SHA-512 for P-521 and Ed25519 (RFC 8419).
+// SHA-512 for P-521 and Ed25519 (RFC 8419), and SHA-256, SHA-384 or SHA-512
+// for brainpoolP256r1, P384r1 and P512r1.
+//
+// For Ed448 it returns zero and no error: its digest is SHAKE256 with 64
+// octets of output (RFC 8419 2.3), which crypto.Hash has no value for.
 func DefaultDigest(pub crypto.PublicKey) (crypto.Hash, error) {
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
@@ -69,6 +95,17 @@ func DefaultDigest(pub crypto.PublicKey) (crypto.Hash, error) {
 		}
 	case ed25519.PublicKey:
 		return crypto.SHA512, nil
+	case ed448.PublicKey:
+		return 0, nil
+	case *brainpool.PublicKey:
+		switch k.Curve().Size() {
+		case 32:
+			return crypto.SHA256, nil
+		case 48:
+			return crypto.SHA384, nil
+		case 64:
+			return crypto.SHA512, nil
+		}
 	}
 	return 0, unsupported("signing key type")
 }
@@ -81,7 +118,7 @@ func DefaultDigest(pub crypto.PublicKey) (crypto.Hash, error) {
 // Sign use another digest.
 func (s Signer) DigestAlgorithm() (crypto.Hash, error) {
 	_, scheme, err := s.scheme()
-	return scheme.hash, err
+	return publicHash(scheme.hash), err
 }
 
 // writableDigest reports whether new signatures may use h.
@@ -125,10 +162,16 @@ func (s Signer) scheme() (signerKey, scheme, error) {
 		digest = s.Digest
 	}
 	_, ed := key.pub.(ed25519.PublicKey)
+	_, long := key.pub.(ed448.PublicKey)
+	if long && s.Digest == 0 {
+		digest = hashSHAKE256
+	}
 	switch {
+	case long && s.Digest != 0:
+		return key, none, unsupported("a digest other than SHAKE256 with Ed448: leave Signer.Digest zero")
 	case ed && digest != crypto.SHA512:
 		return key, none, unsupported("a digest other than SHA-512 with Ed25519")
-	case !writableDigest(digest):
+	case !long && !writableDigest(digest):
 		return key, none, errs.New(errs.ErrPolicy, "cms: digest algorithm not allowed for new signatures")
 	}
 
@@ -136,7 +179,9 @@ func (s Signer) scheme() (signerKey, scheme, error) {
 	switch pub := key.pub.(type) {
 	case ed25519.PublicKey:
 		out.kind = kindEd25519
-	case *ecdsa.PublicKey:
+	case ed448.PublicKey:
+		out.kind = kindEd448
+	case *ecdsa.PublicKey, *brainpool.PublicKey:
 		out.kind = kindECDSA
 	case *rsa.PublicKey:
 		out.kind = kindRSA
@@ -174,7 +219,12 @@ func MICAlg(signers ...Signer) (string, error) {
 		}
 		if !seen[h] {
 			seen[h] = true
-			names = append(names, strings.ToLower(h.String()))
+			// RFC 8551 3.5.3.2 has no name for SHAKE256.
+			name := "unknown"
+			if h != 0 {
+				name = strings.ToLower(h.String())
+			}
+			names = append(names, name)
 		}
 	}
 	if len(names) == 0 {
@@ -215,6 +265,9 @@ func checkExtraAttributes(attrs []Attribute, signed bool) error {
 }
 
 func checkSigner(s Signer) error {
+	if s.SigningCertificate > SigningCertificateNone {
+		return errs.New(errs.ErrFormat, "cms: unknown signing-certificate form")
+	}
 	if s.NoSignedAttributes && len(s.SignedAttributes) > 0 {
 		return errs.New(errs.ErrFormat, "cms: signed attributes given with NoSignedAttributes")
 	}
@@ -262,8 +315,8 @@ type SignOptions struct {
 // The signers of a message form a SET, which DER orders by encoding: the
 // order of [Result].Signers is not the order of signers.
 //
-// Ed25519 without signed attributes signs the content itself and needs all of
-// it: Sign returns an error matching onecrypto.ErrUnsupported, use
+// Ed25519 and Ed448 without signed attributes sign the content itself and
+// need all of it: Sign returns an error matching onecrypto.ErrUnsupported, use
 // [SignBytes]. A signer without signed attributes is also refused, with an
 // error matching onecrypto.ErrFormat, when the content is itself a set of
 // signed attributes, since the message would be refused on verification.
@@ -273,7 +326,7 @@ func Sign(w io.Writer, content io.Reader, signers []Signer, opts *SignOptions) e
 		return err
 	}
 	if p.needsContent() {
-		return unsupported("Ed25519 without signed attributes over a stream")
+		return unsupported("EdDSA without signed attributes over a stream")
 	}
 	if p.detached {
 		if err := p.read(io.Discard, content); err != nil {
