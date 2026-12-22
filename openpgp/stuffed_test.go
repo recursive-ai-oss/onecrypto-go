@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -252,12 +253,63 @@ func TestJunkFoundWhenJudged(t *testing.T) {
 	}
 
 	// Nor for a key as costly as a stranger cares to make it.
-	modulus := bytes.Repeat([]byte{0xff}, (maxMarkedRSABits+8)/8)
+	modulus := bytes.Repeat([]byte{0xff}, (maxJudgedRSABits+8)/8)
 	got = read()
 	got.Primary.Public.Algorithm = packet.RSA
 	got.Primary.Public.MPIs = []packet.MPI{{Bits: uint16(8 * len(modulus)), Bytes: modulus}, {Bits: 17, Bytes: []byte{1, 0, 1}}}
 	if got.junkAmong(policy.Standard(), time.Now()) != nil || got.junk.set != nil {
 		t.Error("looked for junk under a large RSA key")
+	}
+}
+
+// The signatures that fail to check are counted over all user IDs together,
+// which leaves a certificate with many of its own alone.
+func TestOneBudgetOfChecks(t *testing.T) {
+	c := newCertificate(t, Curve25519)
+	for i := range maxUserIDs - 1 {
+		if err := c.AddUserID(fmt.Sprint("u", i), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !usable(c) {
+		t.Error("disabled by its own user IDs")
+	}
+	public, err := newCertificate(t, Curve25519).Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := public.UserIDs[0].Signatures[0]
+	lists := [][]*packet.Framed{public.packets}
+	for i := range maxFailedChecks/maxSelfChecks + 1 {
+		lists = append(lists, []*packet.Framed{{Packet: &packet.UserID{ID: []byte(fmt.Sprint("added ", i))}}},
+			unsound(own, packet.SigPositiveCertification, maxSelfChecks))
+	}
+	ring, err := ParseCertificates(octetsOf(t, lists...), policy.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No list is over its bound, but together they are: the junk is found.
+	if !usable(ring[0]) {
+		t.Error("disabled by junk on added user IDs")
+	}
+	// Where it cannot be found, the judgement ends at the total.
+	ring[0].junk = nil
+	if usable(ring[0]) {
+		t.Error("no bound over the user IDs together")
+	}
+}
+
+// No work is spent on an RSA key as large as a stranger cares to make it.
+func TestOversizedRSAKeyNotJudged(t *testing.T) {
+	c, err := newCertificate(t, Curve25519).Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	modulus := bytes.Repeat([]byte{0xff}, (maxJudgedRSABits+8)/8)
+	c.Primary.Public.Algorithm = packet.RSA
+	c.Primary.Public.MPIs = []packet.MPI{{Bits: uint16(8 * len(modulus)), Bytes: modulus}, {Bits: 17, Bytes: []byte{1, 0, 1}}}
+	if s := c.Primary.State(timeOf(c.Primary.Public.Created+60), nil); s.Valid || s.Reason != "RSA key over 8192 bits" {
+		t.Error(s.Valid, s.Reason)
 	}
 }
 

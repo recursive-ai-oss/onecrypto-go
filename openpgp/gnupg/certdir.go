@@ -286,8 +286,8 @@ func (d *CertDir) insert(ctx context.Context, name string, c *openpgp.Certificat
 //
 // With an error matching onecrypto.ErrLimit, merged may still be returned, with
 // changed set: it is existing with the revocations of incoming, as
-// [openpgp.Certificate.Merge] describes. [CertDir.Insert] stores it and returns
-// the error.
+// [openpgp.Certificate.Merge] describes. Keep and store it then, or the
+// revocations are lost: [CertDir.Insert] stores it and returns the error.
 func Merge(existing, incoming *openpgp.Certificate) (merged *openpgp.Certificate, changed bool, err error) {
 	var before bytes.Buffer
 	if _, err := existing.WriteTo(&before); err != nil {
