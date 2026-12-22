@@ -32,5 +32,34 @@ func FuzzParse(f *testing.F) {
 		if again.Nodes != d.Nodes {
 			t.Fatalf("%d nodes, then %d", d.Nodes, again.Nodes)
 		}
+		// A canonical document is its own canonical form.
+		for _, a := range []Algorithm{C14N10, C14N11, Exclusive} {
+			m := Method{Algorithm: a, Comments: true}
+			budget := int64(1 << 22)
+			out, err := d.Canonicalize(Subset{}, m, &budget)
+			if err != nil {
+				if !errors.Is(err, errs.ErrLimit) {
+					t.Fatalf("canonicalize: %v", err)
+				}
+				continue
+			}
+			big := testLimits
+			big.MaxSize = 1 << 23
+			c, err := Parse(out, big)
+			if errors.Is(err, errs.ErrLimit) {
+				continue
+			}
+			if err != nil {
+				t.Fatalf("canonical form %q: %v", out, err)
+			}
+			budget = 1 << 22
+			if twice, err := c.Canonicalize(Subset{}, m, &budget); err == nil && string(twice) != string(out) {
+				t.Fatalf("%q, then %q", out, twice)
+			}
+			for _, n := range d.IDs {
+				budget = 1 << 22
+				d.Canonicalize(Subset{Apex: n}, m, &budget)
+			}
+		}
 	})
 }
