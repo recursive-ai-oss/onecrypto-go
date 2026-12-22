@@ -359,3 +359,20 @@ func TestChecks(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func FuzzParseSignerInfo(f *testing.F) {
+	sd, err := cms.ParseSignedData(read(f, "openssl/p256.der"), policy.Limits{})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(sd.Signers[0].Raw)
+	f.Fuzz(func(t *testing.T, data []byte) {
+		s, err := cms.ParseSignerInfo(data, policy.Limits{})
+		if err != nil {
+			return
+		}
+		if again, err := cms.ParseSignerInfo(s.Raw, policy.Limits{}); err != nil || !bytes.Equal(again.Signature, s.Signature) {
+			t.Fatal("what was accepted does not parse again:", err)
+		}
+	})
+}
