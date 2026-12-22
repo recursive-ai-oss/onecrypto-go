@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	_ "crypto/sha256"
+	"errors"
 	"math/big"
 	"strconv"
 	"strings"
@@ -94,6 +95,27 @@ func TestSmartCardDecrypt(t *testing.T) {
 		got, err := k.Decrypt(nil, ciphertext, session)
 		if err != nil || len(got) != len(key) || bytes.Equal(got, key) {
 			t.Fatal("configured stand-in", err)
+		}
+	}
+}
+
+// Some agents answer READKEY for a key they lack with an unrelated code.
+func TestUnknownKeygrip(t *testing.T) {
+	for have, want := range map[string]Reason{"ERR 67108881 No secret key\n": KeyNotFound, "OK\n": Refused,
+		"ERR 67108963 Operation cancelled\n": Refused} {
+		client := NewGPG(GPGOptions{NoForwardEnvironment: true, Dial: gpgScript(func(line string) string {
+			switch {
+			case strings.HasPrefix(line, "READKEY "):
+				return "ERR 67109125 Invalid value passed to IPC\n"
+			case strings.HasPrefix(line, "HAVEKEY "):
+				return have
+			}
+			return "OK\n"
+		})})
+		_, err := client.Key(context.Background(), strings.Repeat("A", 40))
+		var e *Error
+		if !errors.As(err, &e) || e.Reason != want {
+			t.Errorf("HAVEKEY %q: %v", have, err)
 		}
 	}
 }

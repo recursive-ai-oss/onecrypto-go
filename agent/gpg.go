@@ -13,6 +13,7 @@ import (
 	"crypto/sha1"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -219,6 +220,24 @@ func isKeygrip(s string) bool {
 	return err == nil && len(b) == 20
 }
 
+// missing gives the error for a refused READKEY. What an agent answers there
+// for a key it does not hold differs between versions (some say "invalid value
+// passed to IPC"), so it is asked with HAVEKEY, whose documented answer is "no
+// secret key" (GnuPG manual, "Check whether a key is available"). Any other
+// answer leaves the refusal as it was.
+func (a *assuan) missing(grip string, refused error) error {
+	var e *Error
+	if !errors.As(refused, &e) || e.Reason != Refused {
+		return refused
+	}
+	_, err := a.command("HAVEKEY "+grip, nil)
+	var none *Error
+	if errors.As(err, &none) && none.Reason == KeyNotFound {
+		return none
+	}
+	return refused
+}
+
 // readKey returns the public key of a keygrip.
 func (a *assuan) readKey(grip string) (crypto.PublicKey, error) {
 	r, err := a.command("READKEY "+grip, nil)
@@ -339,7 +358,7 @@ func (g *GPG) Key(ctx context.Context, keygrip string) (crypto.PrivateKey, error
 	defer a.close()
 	pub, err := a.readKey(keygrip)
 	if err != nil {
-		return nil, err
+		return nil, a.missing(keygrip, err)
 	}
 	return g.key(ctx, keygrip, pub)
 }
