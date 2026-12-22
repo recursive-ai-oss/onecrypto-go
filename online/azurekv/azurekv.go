@@ -153,7 +153,7 @@ type Options struct {
 	// StandInSecret keys the bytes [Key.Decrypt] gives for a session key whose
 	// PKCS #1 v1.5 padding is wrong: at least 16 random octets, secret and the
 	// same in every process that uses the key. Without it such decryption is
-	// refused.
+	// an error, and the caller supplies the stand-in: see [Key.Decrypt].
 	StandInSecret []byte
 }
 
@@ -492,13 +492,14 @@ func (k *Key) SupportsDecryption(opts crypto.DecrypterOpts) bool { return k.decr
 // Decrypt has the vault decrypt ciphertext. Every refusal of the ciphertext is
 // rsa.ErrDecryption.
 //
-// With the SessionKeyLen of rsa.PKCS1v15DecryptOptions, as cms sets, a
-// ciphertext the vault refuses gives stand-in bytes from
-// Options.StandInSecret and no error. Without that secret the call fails
-// before anything is sent, since a stand-in that changes between processes
-// would show the padding to whoever sends a message twice. Without a
-// SessionKeyLen, PKCS #1 v1.5 tells whoever sees the error whether the padding
-// was right. random is not used.
+// With the SessionKeyLen of rsa.PKCS1v15DecryptOptions, as cms sets, and with
+// Options.StandInSecret, a ciphertext the vault refuses gives stand-in bytes
+// from that secret and no error. Without the secret such a ciphertext, and a
+// plaintext of another length, is rsa.ErrDecryption: the caller has to go on
+// with a stand-in of its own that is the same every time for the same
+// ciphertext, as packages cms and openpgp do. Answering a stranger with the
+// error, or with random bytes, shows whether the PKCS #1 v1.5 padding was
+// right, as it does without a SessionKeyLen. random is not used.
 func (k *Key) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOpts) ([]byte, error) {
 	alg := k.decryption(opts)
 	if alg == "" {
@@ -513,10 +514,7 @@ func (k *Key) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOpts)
 		return nil, fail(Argument)
 	}
 	var other []byte
-	if sessionKey > 0 {
-		if len(k.opts.StandInSecret) == 0 {
-			return nil, &Error{Reason: Argument, Err: errors.New("PKCS #1 v1.5 session keys need Options.StandInSecret")}
-		}
+	if sessionKey > 0 && len(k.opts.StandInSecret) != 0 {
 		var err error
 		if other, err = standin.Key(k.opts.StandInSecret, pub, ciphertext, sessionKey); err != nil {
 			return nil, err
@@ -531,7 +529,7 @@ func (k *Key) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOpts)
 		return nil, err
 	}
 	if other == nil {
-		if err != nil {
+		if err != nil || sessionKey > 0 && len(plain) != sessionKey {
 			return nil, rsa.ErrDecryption
 		}
 		return plain, nil

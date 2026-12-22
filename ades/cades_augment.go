@@ -75,6 +75,9 @@ func AugmentCAdES(ctx context.Context, message []byte, level Level, opts *Augmen
 	// do not.
 	var values [][]byte
 	for _, si := range a.doc.sd.Signers {
+		if slices.ContainsFunc(values, func(v []byte) bool { return bytes.Equal(v, si.Signature) }) {
+			return nil, formatError("two signers have the same signature value")
+		}
 		values = append(values, si.Signature)
 	}
 	for _, v := range values {
@@ -124,7 +127,16 @@ func (a *cadesAugmenter) replace(message []byte) error {
 	if err != nil {
 		return err
 	}
-	d.content, d.integrity = a.doc.content, a.doc.integrity
+	// The signature values are distinct, and nothing that was verified
+	// changes as the message grows.
+	d.content, d.integrity = a.doc.content, map[*cms.SignerInfo]*cms.SignerResult{}
+	for old, r := range a.doc.integrity {
+		for _, si := range d.sd.Signers {
+			if bytes.Equal(si.Signature, old.Signature) {
+				d.integrity[si] = r
+			}
+		}
+	}
 	a.doc = d
 	return nil
 }

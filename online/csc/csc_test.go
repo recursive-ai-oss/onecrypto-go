@@ -136,3 +136,16 @@ func TestEchoedSecretsStayOut(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestClientCredentialsNeedHTTPS(t *testing.T) {
+	seen := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		seen = true
+		io.WriteString(w, `{"access_token":"t"}`)
+	}))
+	defer server.Close()
+	token, err := csc.ClientCredentials(nil, server.URL, "id", "secret")(context.Background(), false)
+	if err == nil || token != "" || seen {
+		t.Fatal("the client secret went over plain http:", err)
+	}
+}

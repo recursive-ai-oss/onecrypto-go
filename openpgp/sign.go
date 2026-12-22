@@ -139,6 +139,10 @@ func newDataDigest(s *signing, o *SignOptions, typ packet.SignatureType) (*dataD
 	if err != nil {
 		return nil, err
 	}
+	for _, to := range o.intended {
+		// RFC 9580 5.2.3.36: critical in version 6 signatures.
+		sig.Hashed = append(sig.Hashed, packet.Subpacket{Type: packet.SubIntendedRecipient, Critical: sig.Version == 6, Data: to})
+	}
 	h, err := newDigest(sig)
 	if err != nil {
 		return nil, err

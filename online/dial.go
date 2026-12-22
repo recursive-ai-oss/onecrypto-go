@@ -139,6 +139,8 @@ func (f *Fetcher) transports(o *Options) (trusted, guarded http.RoundTripper) {
 		c = c.Clone()
 		// A URL taken from untrusted data does not get to ask who we are.
 		c.Certificates, c.GetClientCertificate, c.NextProtos = nil, nil, nil
+		// Nor to resume a session in which the caller's transport said so.
+		c.ClientSessionCache = nil
 		strict.TLSClientConfig = c
 	}
 	return open, strict

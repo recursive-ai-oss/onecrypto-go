@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
+	"errors"
 	"io"
 
 	"recursiveai.org/go/onecrypto/brainpool"
@@ -75,12 +76,17 @@ func (k *GPGRSAKey) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]
 	return sig, nil
 }
 
-// raw returns ciphertext to the private exponent, as long as the modulus.
-func (k *GPGRSAKey) raw(ciphertext []byte) ([]byte, error) {
+// raw returns ciphertext to the private exponent, as long as the modulus. When
+// unpadded is true the key's holder removed the PKCS #1 v1.5 padding itself,
+// and the result is the message as it is.
+func (k *GPGRSAKey) raw(ciphertext []byte) (out []byte, unpadded bool, err error) {
 	size := (k.public.(*rsa.PublicKey).N.BitLen() + 7) / 8
-	v, err := k.decrypt(encValue("rsa", "a", ciphertext))
+	v, unpadded, err := k.decrypt(encValue("rsa", "a", ciphertext))
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if unpadded {
+		return v, true, nil
 	}
 	defer clear(v)
 	n := v
@@ -88,11 +94,11 @@ func (k *GPGRSAKey) raw(ciphertext []byte) ([]byte, error) {
 		n = n[1:]
 	}
 	if len(n) > size {
-		return nil, fail(Protocol)
+		return nil, false, fail(Protocol)
 	}
-	out := make([]byte, size)
+	out = make([]byte, size)
 	copy(out[size-len(n):], n)
-	return out, nil
+	return out, false, nil
 }
 
 // standInSecret is a secret only the holder of the key can compute, the same in
@@ -112,9 +118,14 @@ func (k *GPGRSAKey) standInSecret() ([]byte, error) {
 			block = sha256.Sum256(block[:])
 			copy(fixed[i:], block[:])
 		}
-		m, err := k.raw(fixed)
+		m, unpadded, err := k.raw(fixed)
 		if err != nil {
 			return nil, err
+		}
+		if unpadded {
+			// Not the private operation on the fixed value.
+			clear(m)
+			return nil, &Error{Reason: Refused, Err: errors.New("the key holder removes the padding itself")}
 		}
 		sum := sha256.Sum256(m)
 		clear(m)
@@ -124,15 +135,20 @@ func (k *GPGRSAKey) standInSecret() ([]byte, error) {
 }
 
 // Decrypt decrypts with PKCS #1 v1.5 (opts nil or *rsa.PKCS1v15DecryptOptions)
-// or OAEP (*rsa.OAEPOptions). The agent does the private-key operation and the
-// padding is removed here.
+// or OAEP (*rsa.OAEPOptions). The agent does the private-key operation. The
+// padding is removed here, unless the agent says that a smart card or token
+// has removed it.
 //
 // With a SessionKeyLen, a ciphertext whose padding is wrong gives that many
 // stand-in bytes and no error, the same ones every time and in every process,
-// as cms asks of a key held elsewhere; the secret they come from takes one
-// more decryption by the agent, once per key value. Without a SessionKeyLen,
-// PKCS #1 v1.5 tells whoever sees the error whether the padding was right:
-// never answer strangers that way. random is not used.
+// as cms asks of a key held elsewhere; the secret they come from is
+// GPGOptions.StandInSecret, or takes one more decryption by the agent, once
+// per key value. A card or token checks the padding itself and refuses that
+// extra decryption, so without GPGOptions.StandInSecret a ciphertext with wrong
+// padding, or a plaintext of another length, is then an error, and the caller
+// has to go on with a stand-in of its own, as packages cms and openpgp do.
+// Without a SessionKeyLen, PKCS #1 v1.5 tells whoever sees the error whether
+// the padding was right: never answer strangers that way. random is not used.
 func (k *GPGRSAKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOpts) ([]byte, error) {
 	pub := k.public.(*rsa.PublicKey)
 	size := (pub.N.BitLen() + 7) / 8
@@ -159,23 +175,45 @@ func (k *GPGRSAKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.Decrypte
 	if len(ciphertext) != size || !belowModulus(ciphertext, pub) {
 		return nil, rsa.ErrDecryption
 	}
-	var other []byte
-	if sessionKey > 0 {
-		secret, err := k.standInSecret()
-		if err != nil {
-			return nil, err
-		}
-		if other, err = standin.Key(secret, pub, ciphertext, sessionKey); err != nil {
-			return nil, err
-		}
-	}
-	em, err := k.raw(ciphertext)
+	configured := k.gpg.opts.StandInSecret
+	standIn := func(secret []byte) ([]byte, error) { return standin.Key(secret, pub, ciphertext, sessionKey) }
+	em, unpadded, err := k.raw(ciphertext)
 	if err != nil {
+		// A card refuses a ciphertext with wrong padding.
+		var e *Error
+		if sessionKey > 0 && len(configured) != 0 && errors.As(err, &e) && e.Reason == Refused {
+			return standIn(configured)
+		}
 		return nil, err
 	}
 	defer clear(em)
+	if unpadded {
+		switch {
+		case oaep != nil:
+			return nil, rsa.ErrDecryption
+		case sessionKey == 0 || len(em) == sessionKey:
+			return append([]byte(nil), em...), nil
+		case len(configured) != 0:
+			return standIn(configured)
+		}
+		return nil, rsa.ErrDecryption
+	}
 	if oaep != nil {
 		return unpadOAEP(em, oaep)
+	}
+	var other []byte
+	if sessionKey > 0 {
+		// Whether or not the padding is right, so that its cost tells nothing.
+		secret, err := k.standInSecret()
+		var e *Error
+		switch {
+		case err == nil:
+			if other, err = standIn(secret); err != nil {
+				return nil, err
+			}
+		case !errors.As(err, &e) || e.Reason != Refused:
+			return nil, err
+		}
 	}
 	return unpadPKCS1(em, other)
 }
@@ -305,7 +343,7 @@ func (k *GPGECKey) SharedSecret(point []byte) ([]byte, error) {
 		}
 		size = (len(pub.Bytes()) - 1) / 2
 	}
-	v, err := k.decrypt(encValue("ecdh", "e", point))
+	v, _, err := k.decrypt(encValue("ecdh", "e", point))
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +424,7 @@ func (k *GPGXKey) SharedSecret(u []byte) ([]byte, error) {
 	if len(u) != size {
 		return nil, fail(Argument)
 	}
-	v, err := k.decrypt(encValue("ecdh", "e", send))
+	v, _, err := k.decrypt(encValue("ecdh", "e", send))
 	if err != nil {
 		return nil, err
 	}

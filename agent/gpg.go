@@ -13,9 +13,11 @@ import (
 	"crypto/sha1"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,7 +53,8 @@ type GPGOptions struct {
 	Timeout time.Duration
 	// StandInSecret, of at least 16 octets, is used by [GPGRSAKey.Decrypt] in
 	// place of the secret it otherwise derives from the key itself. Leave it
-	// nil.
+	// nil, except for keys on a smart card or token, from which no secret can
+	// be derived: see [GPGRSAKey.Decrypt].
 	StandInSecret []byte
 }
 
@@ -217,6 +220,24 @@ func isKeygrip(s string) bool {
 	return err == nil && len(b) == 20
 }
 
+// missing gives the error for a refused READKEY. What an agent answers there
+// for a key it does not hold differs between versions (some say "invalid value
+// passed to IPC"), so it is asked with HAVEKEY, whose documented answer is "no
+// secret key" (GnuPG manual, "Check whether a key is available"). Any other
+// answer leaves the refusal as it was.
+func (a *assuan) missing(grip string, refused error) error {
+	var e *Error
+	if !errors.As(refused, &e) || e.Reason != Refused {
+		return refused
+	}
+	_, err := a.command("HAVEKEY "+grip, nil)
+	var none *Error
+	if errors.As(err, &none) && none.Reason == KeyNotFound {
+		return none
+	}
+	return refused
+}
+
 // readKey returns the public key of a keygrip.
 func (a *assuan) readKey(grip string) (crypto.PublicKey, error) {
 	r, err := a.command("READKEY "+grip, nil)
@@ -337,7 +358,7 @@ func (g *GPG) Key(ctx context.Context, keygrip string) (crypto.PrivateKey, error
 	defer a.close()
 	pub, err := a.readKey(keygrip)
 	if err != nil {
-		return nil, err
+		return nil, a.missing(keygrip, err)
 	}
 	return g.key(ctx, keygrip, pub)
 }
@@ -469,31 +490,34 @@ func (k *gpgKey) pksign(hash crypto.Hash, input []byte, algorithm string) (*sexp
 	return value, nil
 }
 
-// decrypt asks for PKDECRYPT of an (enc-val) and returns the value.
-func (k *gpgKey) decrypt(encrypted []byte) ([]byte, error) {
+// decrypt asks for PKDECRYPT of an (enc-val) and returns the value. unpadded
+// says that whoever holds the key, such as a smart card, has already removed
+// the padding: the agent reports it with the status "PADDING 0" (GnuPG manual,
+// "Decrypting a session key").
+func (k *gpgKey) decrypt(encrypted []byte) (value []byte, unpadded bool, err error) {
 	a, err := k.gpg.session(k.ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer a.close()
 	if _, err := a.command("SETKEY "+k.grip, nil); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	r, err := a.command("PKDECRYPT", map[string][]byte{"CIPHERTEXT": encrypted})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer clear(r.data)
 	// The agent ends this expression, unlike the others, with a NUL.
 	s, err := parseSexp(bytes.TrimSuffix(r.data, []byte{0}))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// The reply is the one pair (value <octets>), some versions with a NUL after.
 	if s.name() != "value" || len(s.list) != 2 || s.list[1].list != nil {
-		return nil, fail(Protocol)
+		return nil, false, fail(Protocol)
 	}
-	return append([]byte(nil), s.list[1].atom...), nil
+	return append([]byte(nil), s.list[1].atom...), slices.Contains(r.status, "PADDING 0"), nil
 }
 
 // encValue builds (enc-val (algorithm (name value))).

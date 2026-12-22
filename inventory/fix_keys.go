@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/openpgp"
@@ -178,8 +179,60 @@ func (f *fixer) reencryptPGP(data []byte, armored bool) error {
 	if err != nil {
 		return failed(UnsupportedTarget, err)
 	}
+	// Judged by what was written: the library picks each recipient's key.
+	safe, classical, err := pgpRecipientKinds(out.Bytes(), armored)
+	if err != nil {
+		return &FixError{UnsupportedTarget, err}
+	}
+	if !safe {
+		return refuse(UnsupportedTarget, "no recipient has a post-quantum encryption key, so the new message would be no safer")
+	}
+	if classical {
+		f.say("a recipient without a post-quantum key can still open the message: it stays exposed through that key")
+	}
 	f.add(sameSuffix, out.Bytes(), false)
 	return nil
+}
+
+// pgpRecipientKinds says whether a message is encrypted to at least one
+// post-quantum key, and whether to at least one that is not.
+func pgpRecipientKinds(message []byte, armored bool) (safe, classical bool, err error) {
+	var in io.Reader = bytes.NewReader(message)
+	if armored {
+		if in, err = packet.NewArmorReader(in, nil); err != nil {
+			return false, false, err
+		}
+	}
+	r := packet.NewReader(in)
+	for {
+		h, body, err := r.Next()
+		if err != nil {
+			return false, false, err
+		}
+		if h.Tag != packet.TagPublicKeySessionKey {
+			// The session keys come first (RFC 9580 10.3).
+			return safe, classical, nil
+		}
+		// RFC 9580 5.1: the algorithm follows the key ID in version 3, and the
+		// counted key version and fingerprint in version 6.
+		b, err := io.ReadAll(io.LimitReader(body, 64<<10))
+		if err != nil {
+			return false, false, err
+		}
+		at := 9
+		if len(b) > 1 && b[0] == 6 {
+			at = 2 + int(b[1])
+		}
+		if len(b) <= at {
+			return false, false, errors.New("a session key packet is too short")
+		}
+		switch policy.Classify(pgpAlgorithm(packet.PublicKeyAlgorithm(b[at]), kex).AlgorithmInfo) {
+		case policy.PostQuantum, policy.Hybrid:
+			safe = true
+		default:
+			classical = true
+		}
+	}
 }
 
 // rotate moves a key to a new algorithm. For SSH keys, OpenSSH has no

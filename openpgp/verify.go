@@ -5,9 +5,11 @@ import (
 	"compress/bzip2"
 	"compress/flate"
 	"compress/zlib"
+	"encoding"
 	"errors"
 	"hash"
 	"io"
+	"math"
 	"slices"
 	"time"
 
@@ -22,40 +24,112 @@ type pending struct {
 	onePass *packet.OnePassSignature
 	sig     *packet.Signature
 	level   int
-	hash    hash.Hash // nil when the digest cannot be computed
+	digest  *digest // nil when none was started
 	hashErr error
-	text    *textWriter
 }
 
-// start prepares the digest from what is known ahead of the data.
-func (p *pending) start() {
+// digest is the hash of the signed data, as far as signatures share it: the
+// algorithm, the version 6 salt and the text form. What follows the data
+// differs for each signature and goes into a copy.
+type digest struct {
+	h    hash.Hash
+	text *textWriter
+}
+
+func (d *digest) Write(b []byte) (int, error) {
+	if d.text != nil {
+		return d.text.Write(b)
+	}
+	return d.h.Write(b)
+}
+
+// copyOf returns a hash in the state of d. A hash that cannot be copied is
+// never shared and is returned itself.
+func (d *digest) copyOf(a packet.HashAlgorithm) (hash.Hash, error) {
+	m, ok := d.h.(encoding.BinaryMarshaler)
+	if !ok {
+		return d.h, nil
+	}
+	state, err := m.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	info, _ := hashFor(a)
+	h := info.new()
+	u, ok := h.(encoding.BinaryUnmarshaler)
+	if !ok {
+		return nil, unsupported("this digest algorithm")
+	}
+	return h, u.UnmarshalBinary(state)
+}
+
+// maxDigests is the most times the content of one message is hashed.
+const maxDigests = 8
+
+type digestKey struct {
+	hash packet.HashAlgorithm
+	salt string
+	text bool
+}
+
+// digests are the hashes one content has to go through.
+type digests struct {
+	shared  map[digestKey]*digest
+	writers []io.Writer
+}
+
+// start gives p the digest of what is known of it ahead of the data.
+func (v *verifier) start(ds *digests, p *pending) error {
 	var s packet.Signature
-	switch {
-	case p.sig != nil:
+	if p.sig != nil {
 		s = *p.sig
-	default:
+		// A version 6 salt makes a hash of its own: none is spent on a key
+		// that was not given.
+		if s.Version == 6 && len(v.candidates(p.sig)) == 0 {
+			return nil
+		}
+	} else {
 		o := p.onePass
 		s.Version, s.Type, s.Hash, s.Salt = o.Version, o.Type, o.Hash, o.Salt
+		if o.Version == 6 && !v.hasKey(o.Fingerprint) {
+			return nil
+		}
+	}
+	key := digestKey{hash: s.Hash, text: s.Type == packet.SigText}
+	if s.Version == 6 {
+		key.salt = string(s.Salt)
 	}
 	h, err := newDigest(&s)
 	if err != nil {
 		p.hashErr = err
-		return
+		return nil
 	}
-	p.hash = h
-	if s.Type == packet.SigText {
-		p.text = &textWriter{w: h}
+	if p.digest = ds.shared[key]; p.digest != nil {
+		return nil
 	}
+	if len(ds.writers) >= maxDigests {
+		return limited("signature digest count")
+	}
+	p.digest = &digest{h: h}
+	if key.text {
+		p.digest.text = &textWriter{w: h}
+	}
+	ds.writers = append(ds.writers, p.digest)
+	if _, ok := h.(encoding.BinaryMarshaler); ok {
+		if ds.shared == nil {
+			ds.shared = map[digestKey]*digest{}
+		}
+		ds.shared[key] = p.digest
+	}
+	return nil
 }
 
-func (p *pending) Write(b []byte) (int, error) {
-	switch {
-	case p.text != nil:
-		p.text.Write(b)
-	case p.hash != nil:
-		p.hash.Write(b)
-	}
-	return len(b), nil
+// hasKey reports whether a given certificate has the key with the
+// fingerprint.
+func (v *verifier) hasKey(fingerprint []byte) bool {
+	return slices.ContainsFunc(v.opts.Certificates, func(c *Certificate) bool {
+		return slices.ContainsFunc(c.Keys(), func(k *Key) bool { return bytes.Equal(k.Fingerprint(), fingerprint) })
+	})
 }
 
 // textWriter writes text in the canonical form, every line ending in CR LF
@@ -94,6 +168,11 @@ type verifier struct {
 	limits  policy.Limits
 	now     time.Time
 	packets int // read so far
+	// encryptedTo are the primary key fingerprints of the certificates the
+	// content is known to have been encrypted to.
+	encryptedTo [][]byte
+	// compressed counts the input of the outermost compressed packet.
+	compressed *countedReader
 }
 
 func newVerifier(opts *VerifyOptions) *verifier {
@@ -105,6 +184,9 @@ func newVerifier(opts *VerifyOptions) *verifier {
 		v.opts.Policy = policy.Standard()
 	}
 	v.limits = v.opts.Policy.Limits.WithDefaults()
+	if len(v.opts.EncryptedTo) > 0 {
+		v.encryptedTo = [][]byte{v.opts.EncryptedTo}
+	}
 	if v.now = v.opts.Time; v.now.IsZero() {
 		v.now = time.Now()
 	}
@@ -154,7 +236,7 @@ func (v *verifier) next(r packetSource, skipped *int) (*packet.Header, io.Reader
 
 // small reads a whole packet that is not message content.
 func (v *verifier) small(tag packet.Tag, body io.Reader, budget *int) (packet.Packet, error) {
-	b, err := io.ReadAll(io.LimitReader(body, int64(*budget)+1))
+	b, err := io.ReadAll(io.LimitReader(body, min(int64(*budget), math.MaxInt64-1)+1))
 	if err != nil {
 		return nil, err
 	}
@@ -309,14 +391,15 @@ func (v *verifier) message(dst io.Writer, r packetSource, requireSigned, digest 
 	if literal.Date != 0 {
 		result.ModTime = time.Unix(int64(literal.Date), 0).UTC()
 	}
-	writers := []io.Writer{dst}
+	var ds digests
 	for _, p := range list {
 		if digest {
-			p.start()
-			writers = append(writers, p)
+			if err := v.start(&ds, p); err != nil {
+				return nil, err
+			}
 		}
 	}
-	if _, err := io.Copy(io.MultiWriter(writers...), content); err != nil {
+	if _, err := io.Copy(io.MultiWriter(append([]io.Writer{dst}, ds.writers...)...), content); err != nil {
 		return nil, err
 	}
 	// Unwind: at each level, the signatures that match its one-pass packets,
@@ -384,12 +467,13 @@ func VerifyDetached(signature, content io.Reader, opts *VerifyOptions) (*Result,
 	if err != nil {
 		return nil, err
 	}
-	var writers []io.Writer
+	var ds digests
 	for _, p := range list {
-		p.start()
-		writers = append(writers, p)
+		if err := v.start(&ds, p); err != nil {
+			return nil, err
+		}
 	}
-	if _, err := io.Copy(io.MultiWriter(writers...), content); err != nil {
+	if _, err := io.Copy(io.MultiWriter(ds.writers...), content); err != nil {
 		return nil, err
 	}
 	result := &Result{}
@@ -430,10 +514,25 @@ func (v *verifier) signatures(in io.Reader) ([]*pending, error) {
 type boundedReader struct {
 	r    io.Reader
 	left int64
+	// With a ratio above zero, the output is also held to that many octets for
+	// each one that source has given.
+	ratio, out int64
+	source     *countedReader
+}
+
+type countedReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countedReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 func (b *boundedReader) Read(p []byte) (int, error) {
-	if int64(len(p)) > b.left+1 {
+	if int64(len(p))-1 > b.left {
 		p = p[:b.left+1]
 	}
 	n, err := b.r.Read(p)
@@ -441,6 +540,9 @@ func (b *boundedReader) Read(p []byte) (int, error) {
 		return 0, limited("decompressed size")
 	}
 	b.left -= int64(n)
+	if b.out += int64(n); b.ratio > 0 && b.out/b.ratio > b.source.n {
+		return 0, limited("decompression ratio")
+	}
 	return n, err
 }
 
@@ -461,6 +563,11 @@ func (v *verifier) decompress(body io.Reader) (io.Reader, error) {
 	if _, err := io.ReadFull(body, a[:]); err != nil {
 		return nil, malformed("compressed data")
 	}
+	// Nested layers are measured against what the message itself spent.
+	if v.compressed == nil {
+		v.compressed = &countedReader{r: body}
+		body = v.compressed
+	}
 	var r io.Reader
 	switch packet.CompressionAlgorithm(a[0]) {
 	case packet.Uncompressed:
@@ -479,7 +586,8 @@ func (v *verifier) decompress(body io.Reader) (io.Reader, error) {
 		return nil, unsupported("this compression algorithm")
 	}
 	// The packets inside are bounded too, whatever their kind.
-	return &boundedReader{r: decompressed{r}, left: v.limits.MaxDecompressedSize}, nil
+	return &boundedReader{r: decompressed{r}, left: v.limits.MaxDecompressedSize,
+		ratio: int64(v.limits.MaxDecompressionRatio), source: v.compressed}, nil
 }
 
 // conclude judges every signature and decides the error of the call.
@@ -526,6 +634,24 @@ func (v *verifier) candidates(s *packet.Signature) []*Key {
 	return out
 }
 
+// intended reports whether the signature names its intended recipients (RFC
+// 9580 5.2.3.36), and whether one the content was encrypted to is among them.
+func (v *verifier) intended(s *packet.Signature) (named, listed bool) {
+	for _, p := range s.Hashed {
+		if p.Type != packet.SubIntendedRecipient {
+			continue
+		}
+		named = true
+		// A key version octet, then the primary key fingerprint.
+		for _, to := range v.encryptedTo {
+			if len(p.Data) == 1+len(to) && bytes.Equal(p.Data[1:], to) {
+				return true, true
+			}
+		}
+	}
+	return named, false
+}
+
 // maxNesting is the most compressed packets one inside another.
 const maxNesting = 4
 
@@ -570,17 +696,20 @@ func (v *verifier) judge(p *pending, literal []byte, tried *int) *Signature {
 	if err != nil {
 		return fail(err)
 	}
-	if p.hash == nil {
+	if p.digest == nil {
 		if p.hashErr == nil {
-			return set(StatusUnsupported, errs.ErrUnsupported, "the one-pass packet is of an unknown version")
+			return set(StatusInvalid, errs.ErrTampered, "the one-pass packet names another key")
 		}
 		return fail(p.hashErr)
 	}
-	// Copy the digest state: the trailer differs for each signature.
-	if err := trailer(p.hash, s, literal); err != nil {
+	h, err := p.digest.copyOf(s.Hash)
+	if err != nil {
 		return fail(err)
 	}
-	digest := p.hash.Sum(nil)
+	if err := trailer(h, s, literal); err != nil {
+		return fail(err)
+	}
+	digest := h.Sum(nil)
 	var key *Key
 	var checkErr error
 	for _, k := range candidates {
@@ -610,6 +739,12 @@ func (v *verifier) judge(p *pending, literal []byte, tried *int) *Signature {
 		return set(StatusRejected, errs.ErrPolicy, "made in the future")
 	case signatureExpired(s, v.now):
 		return set(StatusRejected, errs.ErrPolicy, "the signature has expired")
+	}
+	switch named, listed := v.intended(s); {
+	case named && len(v.encryptedTo) == 0:
+		return set(StatusRejected, errs.ErrPolicy, "the signature is for named recipients, and it is not known that the content was encrypted to one of them")
+	case named && !listed:
+		return set(StatusRejected, errs.ErrPolicy, "the signature is for other recipients than the one the content was encrypted to")
 	}
 	j := key.cert.judge(out.Created, v.now, v.opts.Policy)
 	j.revokers = append(slices.Clip(v.opts.Certificates), v.opts.Revokers...)

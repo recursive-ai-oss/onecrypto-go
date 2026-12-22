@@ -67,16 +67,22 @@ func TestScanThenFix(t *testing.T) {
 
 	// Flags may follow the operands, as the commands a scan prints have them.
 	new := filepath.Join(s.dir, "ca.pq.pem")
-	s.run(0, nil, "fix", "reissue", "ca.pem", "--to", "ml-dsa-65")
+	s.run(exitFound, nil, "fix", "reissue", "ca.pem", "--to", "ml-dsa-65")
+	s.run(0, nil, "fix", "reissue", "ca.pem", "--to", "ml-dsa-65", "--unencrypted-key")
 	if _, err := os.Stat(new); err == nil {
 		t.Fatal("a dry run wrote a file")
 	}
-	s.run(0, nil, "fix", "-from", "scan.json")
-	s.run(0, nil, "fix", "reissue", "ca.pem", "-apply")
+	// Nothing shows how the old key was kept, so a new one in the clear takes
+	// the caller's word.
+	s.run(exitFound, nil, "fix", "reissue", "ca.pem", "-apply")
+	s.run(exitFound, nil, "fix", "-from", "scan.json")
+	s.run(0, nil, "fix", "-from", "scan.json", "-unencrypted-key")
+	s.run(exitUsage, nil, "fix", "reissue", "ca.pem", "-tsa-ca", "ca.pem")
+	s.run(0, nil, "fix", "reissue", "ca.pem", "-apply", "-unencrypted-key")
 	if _, err := os.Stat(new); err != nil {
 		t.Fatal(err)
 	}
-	s.run(exitFound, nil, "fix", "reissue", "ca.pem", "-apply")
+	s.run(exitFound, nil, "fix", "reissue", "ca.pem", "-apply", "-unencrypted-key")
 	s.run(exitUsage, nil, "fix", "replace", "ca.pem")
 	s.run(exitUsage, nil, "fix", "-from", "ca.pem")
 	s.file("empty", []byte("\n"))

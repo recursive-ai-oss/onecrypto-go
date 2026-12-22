@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -11,11 +12,46 @@ import (
 
 	"recursiveai.org/go/onecrypto/inventory"
 	"recursiveai.org/go/onecrypto/online"
+	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/tsp"
 )
 
 func init() { commands["fix"] = fix }
+
+// maxAnchors bounds a file of certificates to trust.
+const maxAnchors = 1 << 20
+
+// certificates reads the certificates of a PEM or DER file.
+func (e *environment) certificates(name string) ([]*pkix.Certificate, error) {
+	data, err := e.read(name, maxAnchors)
+	if err != nil {
+		return nil, err
+	}
+	var out []*pkix.Certificate
+	for rest := data; ; {
+		var b *pem.Block
+		if b, rest = pem.Decode(rest); b == nil {
+			break
+		}
+		if b.Type == "CERTIFICATE" {
+			c, err := pkix.ParseCertificate(b.Bytes)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, c)
+		}
+	}
+	if out == nil {
+		c, err := pkix.ParseCertificate(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s holds no certificate", name)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
 
 const fixUsage = `usage: onecrypto fix reissue|re-sign|re-encrypt|rotate [flags] file
        onecrypto fix -from scan.json [flags]
@@ -26,7 +62,19 @@ write. The new files go beside the input as name.pq.ext, or where -out says;
 no file is ever overwritten and the input is never changed.
 
 -from runs every finding of a report that 'onecrypto scan -json' wrote. The
-report names the files to be fixed: use one you made and have looked at.
+report names the files to be fixed, which are read with your keys and
+passwords and may lie anywhere: use one you made and have looked at.
+
+A message is signed again only when you vouch for every one of its signers: a
+-verify-cert that is the signer's certificate or that of the CA that issued it,
+or -ca; for OpenPGP, the signer's certificate. -force overrides this.
+
+A new private key that replaces one which is not at hand, as when a certificate
+is reissued, needs -new-passphrase-file, or -unencrypted-key to write it
+unprotected.
+
+-tsa takes a time-stamp from any authority whose token is correctly signed.
+-tsa-ca also requires the authority's certificate to chain to the one given.
 
 Targets: ml-dsa-44, ml-dsa-65, ml-dsa-87, ml-dsa-65-ed25519, ed25519,
 ml-kem-512, ml-kem-768, ml-kem-1024, x25519-ml-kem-768, x448-ml-kem-1024.
@@ -52,16 +100,17 @@ func fix(ctx context.Context, env *environment, args []string) int {
 	o.StringVar(&q.SignerCertificate, "signer-cert", "", "`certificate` to sign again with")
 	o.StringVar(&q.SignerKey, "signer-key", "", "`key` to sign again with; for OpenPGP a secret key alone")
 	o.StringVar(&q.Content, "content", "", "`file` a detached signature signs")
-	o.Var(&verify, "verify-cert", "`certificate` to check the old OpenPGP signature with, or another issuer's (repeatable)")
+	o.Var(&verify, "verify-cert", "`certificate` of a signer or CA you vouch for (repeatable)")
 	o.BoolVar(&q.Replace, "replace", false, "drop the old signatures")
-	o.StringVar(&q.Force, "force", "", "go on although the original is not vouched for, for this `reason`")
+	o.StringVar(&q.Force, "force", "", "go on although the original does not verify or is not vouched for, for this `reason`")
 	o.StringVar(&q.Key, "key", "", "`key` that opens the old message")
 	o.StringVar(&q.KeyCertificate, "key-cert", "", "`certificate` of -key, for CMS")
 	o.Var(&recipients, "recipient", "`certificate` to encrypt to (repeatable)")
 	passwordFile := o.String("password-file", "", "`file` with the password of the keys read")
 	newFile := o.String("new-passphrase-file", "", "`file` with the passphrase for new keys")
-	o.BoolVar(&q.AllowUnencryptedKey, "unencrypted-key", false, "write a new key unprotected although the old one was protected")
+	o.BoolVar(&q.AllowUnencryptedKey, "unencrypted-key", false, "write a new key unprotected although the old one was, or may have been, protected")
 	tsa := o.String("tsa", "", "time-stamp a new CMS signature at this `URL`")
+	tsaCA := o.String("tsa-ca", "", "accept a time-stamp only from an authority this `certificate` vouches for")
 	operands, status, done := o.parse(args)
 	if done {
 		return status
@@ -76,6 +125,9 @@ func fix(ctx context.Context, env *environment, args []string) int {
 		return o.badUsage("want a verb and one file")
 	case *from == "" && !slices.Contains([]string{"reissue", "re-sign", "re-encrypt", "rotate"}, operands[0]):
 		return o.badUsage("the verb is reissue, re-sign, re-encrypt or rotate")
+	}
+	if *tsaCA != "" && *tsa == "" {
+		return o.badUsage("-tsa-ca goes with -tsa")
 	}
 	switch *preset {
 	case "standard":
@@ -112,6 +164,13 @@ func fix(ctx context.Context, env *environment, args []string) int {
 	}
 	if *tsa != "" {
 		client := &tsp.Client{Send: (&online.TSA{URL: *tsa}).Send}
+		if *tsaCA != "" {
+			anchors, err := env.certificates(*tsaCA)
+			if err != nil {
+				return o.fail(exitUsage, err.Error())
+			}
+			client.Verify = &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(anchors...), Policy: q.Policy}}
+		}
 		q.Timestamp = client.Timestamp
 	}
 

@@ -18,6 +18,7 @@ import (
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/xmldsig"
 )
 
 // The SubFilter values of PDF signatures this package judges.
@@ -224,7 +225,7 @@ func VerifyPAdES(signatures []PDFSignature, store PDFStore, opts *VerifyOptions)
 		note(base.addOCSP(c, true))
 	}
 
-	d := &pdfDocument{entries: entries, opts: &o, given: given, base: base}
+	d := &pdfDocument{entries: entries, opts: &o, given: given, base: base, budget: newBudget(&o)}
 	res := &PAdESResult{}
 	var first error
 	for i, e := range entries {
@@ -298,7 +299,9 @@ type pdfDocument struct {
 	// given is the evidence of the caller, and base it with that of the
 	// store.
 	given, base *evidence
-	stamps      int
+	// stamps and budget are shared by everything in the file.
+	stamps int
+	budget *xmldsig.Budget
 }
 
 // documentStamp describes the document time-stamp at index j.
@@ -333,6 +336,7 @@ func (d *pdfDocument) addDocumentStamps(c *examination, i int) error {
 func (d *pdfDocument) examineTimestamp(i int, result *PAdESSignature) (*examination, error) {
 	e := d.entries[i]
 	c := newExamination(d.opts, d.base, &result.Outcome)
+	c.documentStamp = true
 	c.out.SigningTime = e.in.SigningTime
 	if e.err != nil {
 		c.fail(TotalFailed, FormatFailure, e.err)
@@ -396,7 +400,7 @@ func (d *pdfDocument) examineSignature(i int, result *PAdESSignature) (*examinat
 	case e.in.SignedContent == nil:
 		return nil, formatError("a signature without signed content")
 	}
-	doc := &cadesDocument{data: e.message, sd: e.sd, budget: newBudget(d.opts)}
+	doc := &cadesDocument{data: e.message, sd: e.sd, budget: d.budget, stamps: d.stamps}
 	if err := doc.verifyIntegrity(e.in.SignedContent, d.opts, d.base); err != nil {
 		return nil, err
 	}
@@ -411,6 +415,7 @@ func (d *pdfDocument) examineSignature(i int, result *PAdESSignature) (*examinat
 	if err := c.collectStamps(); err != nil {
 		return nil, err
 	}
+	d.stamps = doc.stamps
 	// The stamps of the signature itself cover no document time-stamp.
 	if err := d.addDocumentStamps(c.examination, i); err != nil {
 		return nil, err

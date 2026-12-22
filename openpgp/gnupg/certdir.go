@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -110,7 +111,7 @@ func (d *CertDir) Get(name string) (StoredCert, error) {
 		return StoredCert{}, err
 	}
 	max := d.limits.OpenPGP.MaxContentSize
-	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	data, err := io.ReadAll(io.LimitReader(f, min(max, math.MaxInt64-1)+1))
 	if err != nil {
 		return StoredCert{}, err
 	}

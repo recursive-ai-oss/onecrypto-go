@@ -37,6 +37,11 @@ type Authentication struct {
 // scope, each carries at most its amount, and independent paths add up. The
 // roots are trusted without limit. A required amount of zero means 120.
 //
+// Every path ends in a certification of userID itself: a direct key signature
+// can make its target a trusted introducer, but vouches for none of its names.
+// The scope of a trust signature limits what its target key certifies (RFC
+// 9580 5.2.3.22), not the certification that carries it.
+//
 // The user ID must be one the target certifies itself at the network's instant;
 // for any other the amount is zero.
 func (n *Network) Authenticate(roots [][]byte, target []byte, userID string, required int) (Authentication, error) {
@@ -142,7 +147,11 @@ func (n *Network) path(s *scopes, used map[[2]string]int, roots []string, target
 				if amount <= 0 {
 					continue
 				}
-				if e.Target == target && (e.UserID == userID || e.UserID == "") {
+				// Only a certification of the user ID vouches for the name. A
+				// direct key signature is about the key (RFC 9580 5.2.1.10) and
+				// serves delegation only. The certification's own expression does
+				// not apply to it: it limits what the target key signs (5.2.3.22).
+				if e.Target == target && e.UserID == userID {
 					if found == nil || amount > found.amount {
 						found = &flowState{amount: amount, edge: e, parent: from}
 					}

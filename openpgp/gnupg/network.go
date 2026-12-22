@@ -56,7 +56,8 @@ type Edge struct {
 	// Issuer and Target are primary key fingerprints, as strings of octets.
 	Issuer, Target string
 	// UserID is the user ID certified, empty for a direct key signature,
-	// which is about every user ID of the target.
+	// which is about the key: it can delegate trust, but vouches for no user
+	// ID of the target.
 	UserID string
 	// Depth above zero makes the target a trusted introducer through that
 	// many steps; Amount is how far the certification is trusted, 120 being

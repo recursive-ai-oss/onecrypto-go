@@ -70,6 +70,11 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 			}
 		}
 	}
+	if !o.NoIntendedRecipients && !o.HideRecipients && len(o.Hidden)+len(o.Passwords) == 0 && len(to) <= maxIntended {
+		for _, c := range to {
+			signOpts.intended = append(signOpts.intended, append([]byte{c.Primary.Public.Version}, c.Fingerprint()...))
+		}
+	}
 	switch o.Compression {
 	case packet.Uncompressed, packet.ZIP, packet.ZLIB:
 	default:
@@ -132,6 +137,8 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 const (
 	maxRecipients = 4096
 	maxPasswords  = 16
+	// maxIntended is the most recipients a signature names.
+	maxIntended = 256
 )
 
 func encryptOptions(opts *EncryptOptions) EncryptOptions {
@@ -322,5 +329,9 @@ func DecryptSessionKey(msg io.Reader, keys Keyring, opts *DecryptOptions) (*Sess
 		return nil, err
 	}
 	c, _ := selectKey(h, list, p.dataInput)
-	return &SessionKey{Cipher: c.cipher, Key: c.key}, nil
+	to, _ := c.certificates()
+	if to == nil && d.opts.SessionKey != nil {
+		to = slices.Clone(d.opts.SessionKey.EncryptedTo)
+	}
+	return &SessionKey{Cipher: c.cipher, Key: c.key, EncryptedTo: to}, nil
 }

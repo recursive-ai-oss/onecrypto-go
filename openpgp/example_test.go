@@ -305,3 +305,25 @@ func ExampleCertificate_Merge() {
 	fmt.Println(published.HasSecret())
 	// Output: true
 }
+
+// In PGP/MIME the signature is often found in content that an earlier call
+// decrypted, so the second call is told whom that content was encrypted to.
+func ExampleVerifyOptions_encryptedTo() {
+	sender, me := ada(), ada()
+	// The signature names me as its recipient.
+	msg, err := openpgp.EncryptBytes([]byte("Hello"), openpgp.Keyring{me}, &openpgp.EncryptOptions{
+		Signers: []openpgp.Signer{{Certificate: sender}},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	verify := &openpgp.VerifyOptions{Certificates: openpgp.Keyring{sender}}
+	signed, decrypted, err := openpgp.DecryptBytes(msg, openpgp.Keyring{me}, &openpgp.DecryptOptions{Verify: verify})
+	if err != nil {
+		log.Fatal(err)
+	}
+	// Verifying a signature found in the plaintext would take this.
+	verify.EncryptedTo = decrypted.EncryptedTo
+	fmt.Printf("%s %v\n", signed, bytes.Equal(verify.EncryptedTo, me.Fingerprint()))
+	// Output: Hello true
+}

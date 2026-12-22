@@ -14,7 +14,10 @@ import (
 )
 
 // Exchange is one recorded request and its answer. Request headers are not
-// kept, so a recording holds no bearer token; response bodies are kept whole.
+// kept, but URLs are, and response bodies are kept whole: these hold whatever
+// secrets a service answers with, such as OAuth access tokens, signing
+// activation data and key-server management tokens. Treat a recording of such
+// exchanges as a credential, and record them only against test accounts.
 type Exchange struct {
 	Method string `json:"method"`
 	URL    string `json:"url"`
