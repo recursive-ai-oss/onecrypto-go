@@ -24,9 +24,9 @@ func wrapAES(kek, cek []byte, padded bool) ([]byte, error) {
 	return keywrap.Wrap(b, cek)
 }
 
-// unwrapKey unwraps a content key that must come out keyLen bytes long. It
-// reports failure as one bit, whatever went wrong.
-func unwrapKey(w keyWrap, kek, wrapped []byte, keyLen int) ([]byte, bool) {
+// unwrapKey unwraps a content key that must come out keyLen bytes long, or
+// any MAC key length. It reports failure as one bit, whatever went wrong.
+func (d *decryption) unwrapKey(w keyWrap, kek, wrapped []byte, keyLen int) ([]byte, bool) {
 	if len(kek) != w.keyLen {
 		return nil, false
 	}
@@ -42,7 +42,7 @@ func unwrapKey(w keyWrap, kek, wrapped []byte, keyLen int) ([]byte, bool) {
 		unwrap = keywrap.UnwrapPadded
 	}
 	cek, err := unwrap(b, wrapped)
-	if err != nil || len(cek) != keyLen {
+	if err != nil || !d.fits(len(cek), keyLen) {
 		return nil, false
 	}
 	return cek, true
@@ -100,23 +100,29 @@ const maxPasswordWrapped = 512
 
 // unwrapPassword reverses wrapPassword (RFC 3211 2.3.2). The content key must
 // be keyLen bytes long; the check value and the length are compared in
-// constant time.
-func unwrapPassword(b cipher.Block, iv, wrapped []byte, keyLen int) ([]byte, bool) {
+// constant time. A MAC key states its own length, which is then used once the
+// check has passed.
+func (d *decryption) unwrapPassword(b cipher.Block, iv, wrapped []byte, keyLen int) ([]byte, bool) {
 	bs := b.BlockSize()
 	n := len(wrapped)
-	if n < 2*bs || n%bs != 0 || n > maxPasswordWrapped || keyLen+4 > n || keyLen < 3 {
+	if n < 2*bs || n%bs != 0 || n > maxPasswordWrapped || keyLen < 3 || !d.anyLength && keyLen+4 > n {
 		return nil, false
 	}
 	buf := make([]byte, n)
+	defer clear(buf)
 	// Undo the second pass: its last block first, whose plaintext is the IV the
 	// pass started from.
 	cipher.NewCBCDecrypter(b, wrapped[n-2*bs:n-bs]).CryptBlocks(buf[n-bs:], wrapped[n-bs:])
 	cipher.NewCBCDecrypter(b, buf[n-bs:]).CryptBlocks(buf[:n-bs], wrapped[:n-bs])
 	cipher.NewCBCDecrypter(b, iv).CryptBlocks(buf, buf)
-	ok := subtle.ConstantTimeByteEq(buf[0], byte(keyLen))
 	check := [3]byte{^buf[4], ^buf[5], ^buf[6]}
-	ok &= subtle.ConstantTimeCompare(check[:], buf[1:4])
-	cek := slices.Clone(buf[4 : 4+keyLen])
-	clear(buf)
-	return cek, ok == 1
+	ok := subtle.ConstantTimeCompare(check[:], buf[1:4])
+	if d.anyLength {
+		if stated := int(buf[0]); ok == 1 && d.fits(stated, keyLen) && stated+4 <= n {
+			return slices.Clone(buf[4 : 4+stated]), true
+		}
+		return nil, false
+	}
+	ok &= subtle.ConstantTimeByteEq(buf[0], byte(keyLen))
+	return slices.Clone(buf[4 : 4+keyLen]), ok == 1
 }

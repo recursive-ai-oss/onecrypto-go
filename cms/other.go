@@ -572,7 +572,8 @@ type AuthenticatedResult struct {
 // A message without a recipient for any of the keys gives an error matching
 // onecrypto.ErrWrongKey. Once a recipient matched, every failure of the MAC,
 // a wrong key and altered data alike, gives one error matching
-// onecrypto.ErrTampered. A MAC key must be as long as the digest.
+// onecrypto.ErrTampered. A MAC key of 16 to 128 bytes is accepted; with
+// PKCS #1 v1.5 key transport it must be as long as the digest.
 func VerifyAuthenticated(w io.Writer, msg io.Reader, keys []RecipientKey, opts *DecryptOptions) (*AuthenticatedResult, error) {
 	if w == nil {
 		w = io.Discard
@@ -588,6 +589,7 @@ func VerifyAuthenticatedDetached(msg, content io.Reader, keys []RecipientKey, op
 
 func verifyAuthenticated(w io.Writer, msg, detached io.Reader, keys []RecipientKey, opts *DecryptOptions) (*AuthenticatedResult, error) {
 	d := newDecryption(opts)
+	d.anyLength = true
 	r, err := openClear(msg, d.limits, OIDAuthenticatedData, detached != nil)
 	if err != nil {
 		return nil, err

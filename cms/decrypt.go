@@ -137,7 +137,10 @@ type decryption struct {
 	// capped limits the content to MaxContentSize whatever the cipher; release
 	// writes GCM content before its tag is checked.
 	capped, release bool
-	warnings        []policy.Decision
+	// anyLength accepts a key of another length than asked: a MAC key may have
+	// any (RFC 5652 9).
+	anyLength bool
+	warnings  []policy.Decision
 }
 
 func newDecryption(opts *DecryptOptions) *decryption {
@@ -315,6 +318,14 @@ func random(n int) ([]byte, error) {
 	return b, err
 }
 
+// The lengths of a MAC key that are accepted.
+const minMACKey, maxMACKey = 16, 128
+
+// fits reports whether a recovered key of n bytes is one of keyLen.
+func (d *decryption) fits(n, keyLen int) bool {
+	return n == keyLen || d.anyLength && n >= minMACKey && n <= maxMACKey
+}
+
 // contentKey recovers the content key of keyLen bytes. An error is about what
 // anyone can see in the message. When good is false the key could not be
 // recovered, for whatever reason, and cek is random: the caller goes on to
@@ -338,7 +349,7 @@ func (d *decryption) contentKey(m matched, keyLen int) (cek []byte, good bool, e
 			if w, err = d.wrapAlgorithm(ri.KeyEncryptionAlgorithm); err != nil {
 				break
 			}
-			if got, good = unwrapKey(w, m.key.KEK, ri.EncryptedKeys[0], keyLen); good {
+			if got, good = d.unwrapKey(w, m.key.KEK, ri.EncryptedKeys[0], keyLen); good {
 				break
 			}
 		}
@@ -349,6 +360,9 @@ func (d *decryption) contentKey(m matched, keyLen int) (cek []byte, good bool, e
 		return nil, false, err
 	}
 	if good {
+		if len(got) != len(cek) {
+			cek = make([]byte, len(got))
+		}
 		copy(cek, got)
 		clear(got)
 	}
@@ -400,7 +414,7 @@ func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]by
 			}
 		}
 		out, err := m.decrypter.Decrypt(rand.Reader, encrypted, options)
-		if err != nil || len(out) != keyLen {
+		if err != nil || !d.fits(len(out), keyLen) {
 			return nil, false, nil
 		}
 		return out, true, nil
@@ -534,7 +548,7 @@ func (d *decryption) agreed(m matched, ri *RecipientInfo, keyLen int) ([]byte, b
 			return nil, false, err
 		}
 		defer clear(kek)
-		cek, unwrapped := unwrapKey(w, kek, ri.EncryptedKeys[m.entry], keyLen)
+		cek, unwrapped := d.unwrapKey(w, kek, ri.EncryptedKeys[m.entry], keyLen)
 		return cek, good && unwrapped, nil
 	}
 	return nil, false, unsupported("key agreement algorithm " + alg.Algorithm.String())
@@ -690,7 +704,7 @@ func (d *decryption) fromPassword(m matched, keyLen int) ([]byte, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		if cek, ok := unwrapPassword(block, p.cipher.iv, p.wrapped, keyLen); ok {
+		if cek, ok := d.unwrapPassword(block, p.cipher.iv, p.wrapped, keyLen); ok {
 			return cek, true, nil
 		}
 	}
