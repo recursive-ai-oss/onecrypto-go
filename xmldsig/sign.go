@@ -153,6 +153,15 @@ func SignDocument(d *Document, signer Signer, opts *SignOptions) (*Document, err
 	if err != nil {
 		return nil, err
 	}
+	return p.Sign(signer.Key)
+}
+
+// Sign signs the prepared state with the key of the certificate it was
+// prepared for and completes the document.
+func (p *Prepared) Sign(key crypto.Signer) (*Document, error) {
+	if key == nil {
+		return nil, errs.New(errs.ErrWrongKey, "xmldsig: signer without a key")
+	}
 	message, options := p.signedInfo, crypto.SignerOpts(crypto.Hash(0))
 	if !p.scheme.eddsa() {
 		h := p.scheme.hash.New()
@@ -162,7 +171,7 @@ func SignDocument(d *Document, signer Signer, opts *SignOptions) (*Document, err
 			options = &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: p.scheme.hash}
 		}
 	}
-	value, err := signer.Key.Sign(rand.Reader, message, options)
+	value, err := key.Sign(rand.Reader, message, options)
 	if err != nil {
 		return nil, err
 	}
