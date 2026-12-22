@@ -25,8 +25,9 @@ const (
 func limits() policy.Limits { return policy.Limits{} }
 
 // envelope is EnvelopedData with AES-128-CBC content and RSA PKCS #1 v1.5 key
-// transport (RFC 8894 3.2.2). It is built here because the v1.5 transport is
-// SCEP's and nothing else should write it by default.
+// transport (RFC 8894 3.2.2), for requests Client.keyTransport has let
+// through. It is built here because the v1.5 transport is SCEP's and nothing
+// else should write it by default.
 func envelope(data []byte, to *pkix.Certificate, toKey *rsa.PublicKey) ([]byte, error) {
 	secret := make([]byte, 32)
 	rand.Read(secret)

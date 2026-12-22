@@ -6,11 +6,15 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/asn1"
 	"errors"
 	"io"
+	"math/big"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -53,18 +57,22 @@ func certificate(t testing.TB, name string, key *rsa.PrivateKey) *pkix.Certifica
 
 // fault spoils one thing of the replies.
 type fault struct {
-	signer, transaction, nonce, otherKey, otherRecipient, noNonce bool
-	status                                                        string
+	signer, transaction, nonce, otherKey, otherRecipient, noNonce, sha1 bool
+	status                                                              string
 }
 
 type authority struct {
 	t     testing.TB
 	ca    *pkix.Certificate
 	fault fault
+	// sent counts the requests received, types the pkiMessages among them.
+	sent  int
+	types []string
 }
 
 func (a *authority) RoundTrip(r *http.Request) (*http.Response, error) {
 	var body []byte
+	a.sent++
 	switch r.URL.Query().Get("operation") {
 	case "GetCACaps":
 		body = []byte("POSTPKIOperation\nSHA-256\nAES\n")
@@ -78,18 +86,25 @@ func (a *authority) RoundTrip(r *http.Request) (*http.Response, error) {
 		ContentLength: int64(len(body)), Request: r}, nil
 }
 
-func (a *authority) reply(request []byte) []byte {
+func (a *authority) reply(message []byte) []byte {
 	t := a.t
-	sd, err := cms.ParseSignedData(request, limits())
+	sd, err := cms.ParseSignedData(message, limits())
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := sd.Signers[0]
 	transaction, _ := single(s, oidTransactionID, der.TagPrintableString)
 	nonce, _ := single(s, oidSenderNonce, der.TagOctetString)
+	messageType, _ := single(s, oidMessageType, der.TagPrintableString)
+	a.types = append(a.types, messageType)
 	csrDER, _, err := cms.DecryptBytes(sd.Content, []cms.RecipientKey{{PKIXCertificate: a.ca, Key: keys()[0]}}, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Polls and retrievals name what they want and carry no request: they are
+	// answered for the device of the tests.
+	if messageType != pkcsReq && messageType != renewalReq {
+		csrDER, _ = request(t)
 	}
 	csr, err := pkix.ParseRequest(csrDER)
 	if err != nil {
@@ -102,24 +117,20 @@ func (a *authority) reply(request []byte) []byte {
 		}
 	}
 	issued, err := pkix.CreateCertificate(&pkix.CertificateTemplate{Subject: csr.Subject, PublicKey: info,
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}, a.ca, keys()[0], nil)
+		SerialNumber: big.NewInt(7),
+		NotBefore:    time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}, a.ca, keys()[0], nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var list der.Builder
-	list.Sequence(func(b *der.Builder) {
-		b.OID(cms.OIDSignedData)
-		b.Explicit(0, func(b *der.Builder) {
-			b.Sequence(func(b *der.Builder) {
-				b.Int64(1)
-				b.Set(func(*der.Builder) {})
-				b.Sequence(func(b *der.Builder) { b.OID(cms.OIDData) })
-				b.Constructed(der.ClassContext, 0, func(b *der.Builder) { b.Raw(issued.Raw) })
-				b.Set(func(*der.Builder) {})
-			})
-		})
-	})
-	certs, err := list.Bytes()
+	issuedX509, err := x509.ParseCertificate(issued.Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crls [][]byte
+	if messageType == getCRL {
+		crls = [][]byte{{0x30, 0x00}}
+	}
+	certs, err := cms.CertificatesOnly([]*x509.Certificate{issuedX509}, crls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +177,85 @@ func (a *authority) reply(request []byte) []byte {
 	if a.fault.signer {
 		signer, key = certificate(t, "CA", keys()[2]), keys()[2]
 	}
+	if a.fault.sha1 {
+		return signSHA1(t, content, signer, key, attributes)
+	}
 	out, err := cms.SignBytes(content, []cms.Signer{{PKIXCertificate: signer, Key: key, Digest: crypto.SHA256,
 		SignedAttributes: attributes}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// signSHA1 builds the SignedData by hand, since the library does not write
+// SHA-1.
+func signSHA1(t testing.TB, content []byte, signer *pkix.Certificate, key *rsa.PrivateKey, attributes []cms.Attribute) []byte {
+	oidSHA1 := asn1.ObjectIdentifier{1, 3, 14, 3, 2, 26}
+	digest := sha1.Sum(content)
+	contentType, err := attribute(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 3}, func(b *der.Builder) { b.OID(cms.OIDData) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageDigest, err := attribute(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 4}, func(b *der.Builder) { b.OctetString(digest[:]) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var set der.Builder
+	set.Set(func(b *der.Builder) {
+		for _, x := range append(attributes, contentType, messageDigest) {
+			b.Sequence(func(b *der.Builder) {
+				b.OID(x.Type)
+				b.Set(func(b *der.Builder) { b.Raw(x.Values[0]) })
+			})
+		}
+	})
+	signed, err := set.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha1.Sum(signed)
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA1, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	implicit := bytes.Clone(signed)
+	implicit[0] = 0xa0 // [0] IMPLICIT in SignerInfo (RFC 5652 5.3).
+	algorithm := func(b *der.Builder, id asn1.ObjectIdentifier) {
+		b.Sequence(func(b *der.Builder) {
+			b.OID(id)
+			b.Null()
+		})
+	}
+	var b der.Builder
+	b.Sequence(func(b *der.Builder) {
+		b.OID(cms.OIDSignedData)
+		b.Explicit(0, func(b *der.Builder) {
+			b.Sequence(func(b *der.Builder) {
+				b.Int64(1)
+				b.Set(func(b *der.Builder) { algorithm(b, oidSHA1) })
+				b.Sequence(func(b *der.Builder) {
+					b.OID(cms.OIDData)
+					b.Explicit(0, func(b *der.Builder) { b.OctetString(content) })
+				})
+				b.Constructed(der.ClassContext, 0, func(b *der.Builder) { b.Raw(signer.Raw) })
+				b.Set(func(b *der.Builder) {
+					b.Sequence(func(b *der.Builder) {
+						b.Int64(1)
+						b.Sequence(func(b *der.Builder) {
+							b.Raw(signer.Issuer.Raw)
+							b.BigInt(signer.SerialNumber)
+						})
+						algorithm(b, oidSHA1)
+						b.Raw(implicit)
+						algorithm(b, oidRSA)
+						b.OctetString(signature)
+					})
+				})
+			})
+		})
+	})
+	out, err := b.Bytes()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +265,7 @@ func (a *authority) reply(request []byte) []byte {
 func client(t testing.TB, f fault) *Client {
 	a := &authority{t: t, ca: certificate(t, "CA", keys()[0]), fault: f}
 	sum := sha256.Sum256(a.ca.Raw)
-	return &Client{URL: "http://ca.test/scep", Fingerprint: sum[:],
+	return &Client{URL: "http://ca.test/scep", Fingerprint: sum[:], AllowPKCS1v15: true,
 		Fetcher: online.New(&online.Options{Transport: a, TransportChecksAddresses: true})}
 }
 
@@ -238,6 +326,74 @@ func TestFingerprint(t *testing.T) {
 	c.Fingerprint = make([]byte, 32)
 	if _, err := c.CACertificates(context.Background()); !errors.Is(err, onecrypto.ErrTampered) {
 		t.Fatal(err)
+	}
+}
+
+func TestSHA1Reply(t *testing.T) {
+	csr, key := request(t)
+	c := client(t, fault{sha1: true})
+	if r, err := c.Enroll(context.Background(), csr, key); r != nil || !errors.Is(err, onecrypto.ErrPolicy) {
+		t.Fatal(r, err)
+	}
+	c.AllowSHA1 = true
+	if r, err := c.Enroll(context.Background(), csr, key); err != nil || r.Status != Success {
+		t.Fatal(r, err)
+	}
+}
+
+func TestLaterRequests(t *testing.T) {
+	ctx := context.Background()
+	csr, key := request(t)
+	current, serial := certificate(t, "device", key), big.NewInt(7)
+	c := client(t, fault{status: "3"})
+	pending, err := c.Enroll(ctx, csr, key)
+	if err != nil || pending.Status != Pending {
+		t.Fatal(pending, err)
+	}
+	c = client(t, fault{})
+	for name, send := range map[string]func() (*Response, error){
+		"renew": func() (*Response, error) { return c.Renew(ctx, csr, current, key) },
+		"poll":  func() (*Response, error) { return c.Poll(ctx, pending.Transaction) },
+		"cert":  func() (*Response, error) { return c.GetCertificate(ctx, serial, current, key) },
+	} {
+		r, err := send()
+		if err != nil || r.Status != Success || r.Certificate == nil || r.Certificate.SerialNumber.Cmp(serial) != 0 {
+			t.Fatal(name, r, err)
+		}
+	}
+	if r, err := c.GetCRL(ctx, serial, current, key); err != nil || len(r.CRL) == 0 {
+		t.Fatal(r, err)
+	}
+	if _, err := c.GetCertificate(ctx, big.NewInt(8), current, key); !errors.Is(err, onecrypto.ErrTampered) {
+		t.Fatal(err)
+	}
+}
+
+func TestKeyTransportNotAsked(t *testing.T) {
+	ctx := context.Background()
+	csr, key := request(t)
+	current := certificate(t, "device", key)
+	pending, err := client(t, fault{status: "3"}).Enroll(ctx, csr, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &authority{t: t, ca: certificate(t, "CA", keys()[0])}
+	c := &Client{URL: "http://ca.test/scep",
+		Fetcher: online.New(&online.Options{Transport: server, TransportChecksAddresses: true})}
+	for name, send := range map[string]func() error{
+		"enroll":   func() error { _, err := c.Enroll(ctx, csr, key); return err },
+		"one call": func() error { _, _, err := Enroll(ctx, c, "CN=device", ""); return err },
+		"renew":    func() error { _, err := c.Renew(ctx, csr, current, key); return err },
+		"poll":     func() error { _, err := c.Poll(ctx, pending.Transaction); return err },
+		"cert":     func() error { _, err := c.GetCertificate(ctx, big.NewInt(7), current, key); return err },
+		"crl":      func() error { _, err := c.GetCRL(ctx, big.NewInt(7), current, key); return err },
+	} {
+		if err := send(); !errors.Is(err, onecrypto.ErrPolicy) || !strings.Contains(err.Error(), "AllowPKCS1v15") {
+			t.Error(name, err)
+		}
+	}
+	if server.sent != 0 {
+		t.Fatal("something was sent:", server.sent)
 	}
 }
 

@@ -7,11 +7,21 @@
 //
 // # Algorithms
 //
-// Messages are signed with SHA-256 and encrypted with AES-128-CBC. SCEP has no
-// way to agree on a key transport, and authorities read RSA PKCS #1 v1.5
-// only, so that is what carries the content key: using this package asks for
-// it. Triple DES and SHA-1 are never written; they are read only when allowed.
-// The authority's and the client's keys must be RSA.
+// Messages are signed with SHA-256 and encrypted with AES-128-CBC. Triple DES
+// and SHA-1 are never written; they are read only when allowed. The
+// authority's and the client's keys must be RSA.
+//
+// # Key transport
+//
+// Every request encrypts its content key to the authority with RSA PKCS #1
+// v1.5. It is best avoided: a recipient that lets anyone tell good padding
+// from bad can be made to decrypt captured messages (Bleichenbacher's attack),
+// and newer protocols use OAEP or key agreement instead. SCEP (RFC 8894) has
+// no way to agree on another key transport, and its servers generally expect
+// this one, so it has to be asked for: set Client.AllowPKCS1v15. Without it,
+// enrolment, renewal, polling and retrieval fail before anything is sent, with
+// an error matching onecrypto.ErrPolicy. [Client.Capabilities] and
+// [Client.CACertificates] encrypt nothing and work either way.
 //
 // # What is checked
 //
@@ -61,7 +71,7 @@ import (
 	"recursiveai.org/go/onecrypto/pkix"
 )
 
-// Client speaks to one SCEP authority. Set URL, and Fingerprint. The methods
+// Client speaks to one SCEP authority. Set URL, Fingerprint and AllowPKCS1v15. The methods
 // may be called concurrently.
 type Client struct {
 	// URL is the authority's address, such as
@@ -78,6 +88,10 @@ type Client struct {
 	Fingerprint []byte
 	// ForceGet sends PKIOperation with GET although the server takes POST.
 	ForceGet bool
+	// AllowPKCS1v15 permits requests whose content key is carried with RSA
+	// PKCS #1 v1.5, which SCEP servers expect. The zero value refuses, and
+	// with it every request: see the package documentation.
+	AllowPKCS1v15 bool
 	// AllowSHA1 accepts SHA-1 in replies and in an issued certificate.
 	AllowSHA1 bool
 	// AllowTripleDES reads replies encrypted with Triple DES.
@@ -180,8 +194,12 @@ var failNames = map[string]string{"0": "bad-alg", "1": "bad-message-check", "2":
 
 // Enroll makes a 3072-bit RSA key, asks for a certificate for subject
 // (written as in RFC 4514) with the challenge password, if not empty, and
-// returns both. A pending answer is a [*PendingError].
+// returns both. A pending answer is a [*PendingError]. c.AllowPKCS1v15 must be
+// set.
 func Enroll(ctx context.Context, c *Client, subject, challenge string) (*pkix.Certificate, crypto.Signer, error) {
+	if err := c.keyTransport(); err != nil {
+		return nil, nil, err
+	}
 	name, err := pkix.ParseNameString(subject)
 	if err != nil {
 		return nil, nil, err
@@ -532,6 +550,9 @@ func (c *Client) Poll(ctx context.Context, t *Transaction) (*Response, error) {
 	if t == nil {
 		return nil, enroll.Unsupported("scep: no transaction")
 	}
+	if err := c.keyTransport(); err != nil {
+		return nil, err
+	}
 	ca, err := c.authority(ctx)
 	if err != nil {
 		return nil, err
@@ -559,6 +580,9 @@ func nameDER(n pkix.Name) []byte {
 func (c *Client) retrieve(ctx context.Context, messageType string, serial *big.Int, cert *pkix.Certificate, key crypto.Signer) (*Response, error) {
 	if serial == nil || cert == nil || key == nil {
 		return nil, enroll.Unsupported("scep: a serial number, a certificate and its key are needed")
+	}
+	if err := c.keyTransport(); err != nil {
+		return nil, err
 	}
 	ca, err := c.authority(ctx)
 	if err != nil {
@@ -607,8 +631,20 @@ func (c *Client) GetCRL(ctx context.Context, serial *big.Int, cert *pkix.Certifi
 	return c.retrieve(ctx, getCRL, serial, cert, key)
 }
 
+// keyTransport refuses the one key transport SCEP has unless it was asked for.
+// Callers check it before their first exchange.
+func (c *Client) keyTransport() error {
+	if c.AllowPKCS1v15 {
+		return nil
+	}
+	return enroll.Refused("scep: the request needs RSA PKCS #1 v1.5 key transport; set Client.AllowPKCS1v15 to permit it")
+}
+
 // operation sends one pkiMessage and reads the reply.
 func (c *Client) operation(ctx context.Context, messageType string, data []byte, t *Transaction) (*Response, error) {
+	if err := c.keyTransport(); err != nil {
+		return nil, err
+	}
 	ca, err := c.authority(ctx)
 	if err != nil {
 		return nil, err

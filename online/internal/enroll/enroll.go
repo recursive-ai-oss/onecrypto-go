@@ -26,6 +26,9 @@ func Unverified(msg string) error { return errs.New(errs.ErrTampered, msg) }
 // Unsupported is something the client does not do.
 func Unsupported(msg string) error { return errs.New(errs.ErrUnsupported, msg) }
 
+// Refused is something that must be asked for and was not.
+func Refused(msg string) error { return errs.New(errs.ErrPolicy, msg) }
+
 // Limit is an exceeded bound.
 func Limit(msg string) error { return errs.New(errs.ErrLimit, msg) }
 
