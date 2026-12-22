@@ -4,6 +4,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/hex"
 	"slices"
 
 	"recursiveai.org/go/onecrypto/policy"
@@ -273,6 +274,14 @@ type SecretKey struct {
 	// fields, or the plain ones with their checksum. It is secret.
 	Data []byte
 }
+
+// String names the key without showing any of its secret data.
+func (k *SecretKey) String() string {
+	return "openpgp secret key " + hex.EncodeToString(k.Fingerprint())
+}
+
+// GoString is String.
+func (k *SecretKey) GoString() string { return k.String() }
 
 // Protection says how the secret fields of a key are encrypted.
 type Protection struct {

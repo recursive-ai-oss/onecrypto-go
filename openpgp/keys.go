@@ -3,7 +3,6 @@ package openpgp
 import (
 	"bufio"
 	"bytes"
-	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -62,6 +61,7 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 	var out Keyring
 	var cert *Certificate
 	var sigs *[]*packet.Signature // where the next signature goes
+	skipping := false             // inside a certificate of an unknown version
 	for _, f := range packets {
 		var key *Key
 		switch p := f.Packet.(type) {
@@ -71,14 +71,22 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 			key = &Key{Public: &p.PublicKey, Secret: p}
 		}
 		tag := f.Packet.Tag()
+		if key != nil {
+			key.fingerprint, key.keyID = key.Public.Fingerprint(), key.Public.KeyID()
+		}
 		switch {
 		case key != nil && !key.Public.Subkey:
+			skipping = false
 			cert = &Certificate{Primary: key}
 			key.cert = cert
 			out = append(out, cert)
 			sigs = &key.Signatures
-		case tag == packet.TagPublicKey || tag == packet.TagSecretKey:
-			return nil, unsupported("a primary key of this version")
+		case key == nil && (tag == packet.TagPublicKey || tag == packet.TagSecretKey):
+			// A key of an unknown version is left out, with what follows it.
+			skipping, cert = true, nil
+			continue
+		case skipping:
+			continue
 		case tag == packet.TagMarker || tag == packet.TagTrust || tag == packet.TagPadding:
 			continue
 		case cert == nil:
@@ -115,6 +123,9 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 		cert.packets = append(cert.packets, f)
 	}
 	if len(out) == 0 {
+		if skipping {
+			return nil, unsupported("a primary key of this version")
+		}
 		return nil, malformed("certificate: no key")
 	}
 	return out, nil
@@ -172,6 +183,9 @@ func matches(k *Key, id []byte) bool {
 		kid := k.KeyID()
 		return bytes.Equal(kid[:], id)
 	}
+	if k.fingerprint != nil {
+		return bytes.Equal(k.fingerprint, id)
+	}
 	return len(id) >= 16 && bytes.Equal(k.Fingerprint(), id)
 }
 
@@ -222,6 +236,3 @@ func (u *UserID) Email() string {
 	}
 	return ""
 }
-
-// hasCategory reports whether err matches category.
-func hasCategory(err, category error) bool { return errors.Is(err, category) }

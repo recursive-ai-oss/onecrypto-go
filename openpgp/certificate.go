@@ -1,6 +1,7 @@
 package openpgp
 
 import (
+	"slices"
 	"time"
 
 	"recursiveai.org/go/onecrypto/openpgp/packet"
@@ -27,7 +28,9 @@ type Key struct {
 	// Signatures are those that follow the key, as read and not yet checked.
 	Signatures []*packet.Signature
 
-	cert *Certificate
+	cert        *Certificate
+	fingerprint []byte // computed once when read
+	keyID       [8]byte
 }
 
 // Certificate returns the certificate the key belongs to.
@@ -37,11 +40,21 @@ func (k *Key) Certificate() *Certificate { return k.cert }
 func (k *Key) IsPrimary() bool { return k.cert != nil && k.cert.Primary == k }
 
 // Fingerprint returns the key's fingerprint.
-func (k *Key) Fingerprint() []byte { return k.Public.Fingerprint() }
+func (k *Key) Fingerprint() []byte {
+	if k.fingerprint != nil {
+		return slices.Clone(k.fingerprint)
+	}
+	return k.Public.Fingerprint()
+}
 
 // KeyID returns the 8-octet key ID, which is short enough to collide on
 // purpose: identify keys by fingerprint.
-func (k *Key) KeyID() [8]byte { return k.Public.KeyID() }
+func (k *Key) KeyID() [8]byte {
+	if k.fingerprint != nil {
+		return k.keyID
+	}
+	return k.Public.KeyID()
+}
 
 // Algorithm returns the public-key algorithm.
 func (k *Key) Algorithm() packet.PublicKeyAlgorithm { return k.Public.Algorithm }

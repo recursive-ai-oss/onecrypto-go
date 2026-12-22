@@ -13,6 +13,9 @@ import (
 // so that a certificate stuffed with bad ones costs little.
 const maxSelfChecks = 32
 
+// maxUserIDs bounds the user IDs looked at for the primary one.
+const maxUserIDs = 128
+
 // signedKey writes what a signature over keys and user IDs covers: the primary
 // key, then the subkey or the user ID (RFC 9580 5.2.4).
 func signedKey(primary *Key, s *packet.Signature, sub *Key, user *UserID) ([]byte, error) {
@@ -43,12 +46,18 @@ func signedKey(primary *Key, s *packet.Signature, sub *Key, user *UserID) ([]byt
 // verifyKeySignature checks one signature made by signer over keys of the
 // certificate of primary. It does not judge the signer or the signature's
 // lifetime.
+//
+// A revocation is honoured whatever its digest and critical subpackets: setting
+// it aside would leave a revoked key in use.
 func verifyKeySignature(signer, primary *Key, s *packet.Signature, sub *Key, user *UserID, p *policy.Policy, now time.Time) error {
-	if !versionsMatch(signer.Public.Version, s.Version) || !knownCritical(s) {
+	revocation := s.Type == packet.SigKeyRevocation || s.Type == packet.SigSubkeyRevocation || s.Type == packet.SigCertificationRevocation
+	if !versionsMatch(signer.Public.Version, s.Version) || !revocation && !knownCritical(s) {
 		return malformed("self-signature")
 	}
-	if _, err := judgeDigest(s, p, now); err != nil {
-		return err
+	if !revocation {
+		if _, err := judgeDigest(s, p, now); err != nil {
+			return err
+		}
 	}
 	h, err := newDigest(s)
 	if err != nil {
@@ -133,7 +142,7 @@ func (j *judge) revocation(sigs []*packet.Signature, sub *Key, user *UserID, typ
 	primary := j.cert.Primary
 	checks := 0
 	for _, s := range sigs {
-		if s.Type != typ || !j.selfSignature(s) || checks >= maxSelfChecks {
+		if s.Type != typ || !j.selfSignature(s) {
 			continue
 		}
 		code := byte(0)
@@ -147,7 +156,11 @@ func (j *judge) revocation(sigs []*packet.Signature, sub *Key, user *UserID, typ
 		if soft && ok && int64(created) > j.at.Unix() {
 			continue
 		}
-		checks++
+		// Bad revocations must not crowd out a good one, so too many of them
+		// count as one.
+		if checks++; checks > maxSelfChecks {
+			return "too many revocation signatures"
+		}
 		if verifyKeySignature(primary, primary, s, sub, user, j.policy, j.now) == nil {
 			return "revoked"
 		}
@@ -235,7 +248,7 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 	var best *packet.Signature
 	var rank int64 = -1
 	for i, u := range j.cert.UserIDs {
-		if i >= maxSelfChecks || u.Attribute != nil {
+		if i >= maxUserIDs || u.Attribute != nil {
 			continue
 		}
 		s := j.userBinding(u)

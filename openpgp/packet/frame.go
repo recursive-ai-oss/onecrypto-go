@@ -202,7 +202,9 @@ func (b *bodyReader) Read(p []byte) (int, error) {
 	}
 	n, err := b.r.Read(p)
 	b.left -= int64(n)
-	if err != nil {
+	// An EOF that comes with data is reported by the next read, unless the
+	// packet is complete by then.
+	if err != nil && (err != io.EOF || n == 0) {
 		b.err = truncated(err)
 		if n > 0 {
 			return n, nil

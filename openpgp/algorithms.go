@@ -4,7 +4,7 @@ package openpgp
 
 import (
 	"crypto"
-	"crypto/dsa"
+	"crypto/dsa" //lint:ignore SA1019 old DSA signatures are still verified, never made
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
