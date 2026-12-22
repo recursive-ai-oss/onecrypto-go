@@ -14,8 +14,8 @@ import (
 // pdfHooks hands package pdf to inventory. The password opens encrypted files.
 func pdfHooks(password string) *inventory.PDF {
 	return &inventory.PDF{
-		Verify: func(_ context.Context, file []byte, o *inventory.PDFVerifyOptions) ([]inventory.PDFSignature, error) {
-			result, err := pdf.Verify(file, &pdf.VerifyOptions{Password: password, VerifyOptions: ades.VerifyOptions{
+		Verify: func(ctx context.Context, file []byte, o *inventory.PDFVerifyOptions) ([]inventory.PDFSignature, error) {
+			result, err := pdf.Verify(ctx, file, &pdf.VerifyOptions{Password: password, VerifyOptions: ades.VerifyOptions{
 				Roots: o.Roots, Time: o.Time, Policy: o.Policy, AllowUnknownRevocation: true}})
 			if result == nil {
 				return nil, err
