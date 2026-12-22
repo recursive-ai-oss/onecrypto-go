@@ -437,6 +437,13 @@ type AuthValue struct {
 	Value string `json:"value"`
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (AuthValue) String() string { return "csc.AuthValue" }
+
+// GoString does the same for %#v.
+func (v AuthValue) GoString() string { return v.String() }
+
 func encodeAll(values [][]byte) []string {
 	out := make([]string, len(values))
 	for i, v := range values {

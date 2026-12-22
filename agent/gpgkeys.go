@@ -13,6 +13,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/ed448"
+	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/sigcheck"
 	"recursiveai.org/go/onecrypto/internal/standin"
 	"recursiveai.org/go/onecrypto/x448"
@@ -149,6 +150,9 @@ func (k *GPGRSAKey) standInSecret() ([]byte, error) {
 // has to go on with a stand-in of its own, as packages cms and openpgp do.
 // Without a SessionKeyLen, PKCS #1 v1.5 tells whoever sees the error whether
 // the padding was right: never answer strangers that way. random is not used.
+//
+// An error matches onecrypto.ErrKeyUnavailable when the agent was not reached,
+// or did not take the key, before it was sent the ciphertext.
 func (k *GPGRSAKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOpts) ([]byte, error) {
 	pub := k.public.(*rsa.PublicKey)
 	size := (pub.N.BitLen() + 7) / 8
@@ -181,7 +185,7 @@ func (k *GPGRSAKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.Decrypte
 	if err != nil {
 		// A card refuses a ciphertext with wrong padding.
 		var e *Error
-		if sessionKey > 0 && len(configured) != 0 && errors.As(err, &e) && e.Reason == Refused {
+		if sessionKey > 0 && len(configured) != 0 && !errors.Is(err, errs.ErrKeyUnavailable) && errors.As(err, &e) && e.Reason == Refused {
 			return standIn(configured)
 		}
 		return nil, err
@@ -212,7 +216,9 @@ func (k *GPGRSAKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.Decrypte
 				return nil, err
 			}
 		case !errors.As(err, &e) || e.Reason != Refused:
-			return nil, err
+			// The ciphertext has been decrypted by now, so this failure is
+			// part of that operation, wherever it happened.
+			return nil, errs.Attempted(err)
 		}
 	}
 	return unpadPKCS1(em, other)

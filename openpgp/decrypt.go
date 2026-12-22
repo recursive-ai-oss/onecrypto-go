@@ -185,7 +185,7 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 		return givenKey(k, dataCipher)
 	}
 	var list []candidate
-	var locked, first error
+	var locked, unreached, first error
 	add := func(c candidate, seed, recipient, encrypted []byte) error {
 		// Derived whether or not it is needed, so that both outcomes take the
 		// same work.
@@ -251,6 +251,9 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 			}
 			c, encrypted, err := openPKESK(p, k, o, dataCipher)
 			if err != nil {
+				if errors.Is(err, errs.ErrKeyUnavailable) {
+					unreached = err
+				}
 				note(err)
 				return nil
 			}
@@ -316,6 +319,9 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 		return nil, limited("private key operation count")
 	case locked != nil:
 		return nil, locked
+	// Reported only when nothing else gave a session key to try.
+	case unreached != nil:
+		return nil, unreached
 	case first != nil:
 		return nil, first
 	}

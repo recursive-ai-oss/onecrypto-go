@@ -28,7 +28,7 @@ const (
 // The key derivation is scrypt, which is not constant time: the memory it reads
 // depends on the passphrase.
 type Passphrase struct {
-	Secret []byte
+	Secret []byte `json:"-"`
 	// WorkFactor is the base-2 logarithm of the cost of files written. Zero
 	// means DefaultWorkFactor.
 	WorkFactor int

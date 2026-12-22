@@ -6,6 +6,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/msgsign"
 	"recursiveai.org/go/onecrypto/pkix"
 )
 
@@ -53,7 +54,7 @@ func (p *Prepared) signWith(signer crypto.Signer) ([]byte, error) {
 	if signer == nil {
 		return nil, errs.New(errs.ErrWrongKey, "ocsp: no signer")
 	}
-	signature, err := signer.Sign(rand.Reader, p.ToSign(), p.SignerOpts())
+	signature, err := msgsign.Sign(signer, rand.Reader, p.Message(), p.ToSign(), p.SignerOpts())
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrWrongKey, "ocsp: the signer failed", err)
 	}

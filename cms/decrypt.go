@@ -9,11 +9,15 @@ import (
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"io"
 	"math"
 	"math/big"
@@ -33,8 +37,10 @@ import (
 // Password.
 type RecipientKey struct {
 	// Certificate of the key. It selects the matching recipient, by issuer and
-	// serial number or by subject key identifier. Without it, Key is used only
-	// when the message has exactly one recipient of its kind.
+	// serial number or by subject key identifier: the certificate's own, or one
+	// computed from its public key as RFC 5280 4.2.1.2 or RFC 7093 2 describe.
+	// Without it, Key is used only when the message has exactly one recipient
+	// of its kind.
 	Certificate *x509.Certificate
 	// PKIXCertificate is Certificate in the form that also holds keys
 	// crypto/x509 cannot. Setting both gives an error matching
@@ -57,8 +63,9 @@ type RecipientKey struct {
 	// bytes that differ each time, so such a type must not return them; return
 	// an error for bad padding instead, or pass the *rsa.PrivateKey itself.
 	//
-	// No error of the Decrypter is passed on: after one, a stand-in key derived
-	// from StandInSecret is used. A decrypter that returns random bytes of its
+	// An error of the Decrypter or KeyAgreer is passed on only when it matches
+	// onecrypto.ErrKeyUnavailable. After any other, a stand-in key derived from
+	// StandInSecret is used. A decrypter that returns random bytes of its
 	// own, or whose timing depends on the padding, is a padding oracle that
 	// this package cannot close; DecryptOptions.RefusePKCS1v15 or
 	// RequireAuthentication does.
@@ -74,14 +81,21 @@ type RecipientKey struct {
 	// a restart, and learns whether each attempt failed, then learns whether
 	// its padding was right, which is Bleichenbacher's padding oracle. It is
 	// ignored for an *rsa.PrivateKey, which has a secret of its own.
-	StandInSecret []byte
+	StandInSecret []byte `json:"-"`
 	// KEK is a key-encryption key, named by KeyID. Without KeyID it is tried
 	// on every KEK recipient.
-	KEK   []byte
+	KEK   []byte `json:"-"`
 	KeyID []byte
 	// Password opens a password recipient.
-	Password []byte
+	Password []byte `json:"-"`
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (RecipientKey) String() string { return "cms.RecipientKey" }
+
+// GoString does the same for %#v.
+func (v RecipientKey) GoString() string { return v.String() }
 
 // DecryptOptions controls decryption. A nil *DecryptOptions is the zero value.
 type DecryptOptions struct {
@@ -303,7 +317,33 @@ type matched struct {
 type certificateID struct {
 	issuer []byte
 	serial *big.Int
-	ski    []byte
+	// ski is the certificate's own subject key identifier, and computed are
+	// those a sender may have derived from the key instead.
+	ski      []byte
+	computed [][]byte
+}
+
+// keyIdentifiers returns the subject key identifiers that can be computed from
+// an encoded SubjectPublicKeyInfo.
+func keyIdentifiers(spki []byte) [][]byte {
+	var info struct {
+		Algorithm asn1.RawValue
+		PublicKey asn1.BitString
+	}
+	if rest, err := asn1.Unmarshal(spki, &info); err != nil || len(rest) != 0 {
+		return nil
+	}
+	bits := info.PublicKey.Bytes
+	// RFC 5280 4.2.1.2: the SHA-1 of the key bits, or the type 0100 and the
+	// last 60 bits of it.
+	one := sha1.Sum(bits)
+	short := slices.Clone(one[len(one)-8:])
+	short[0] = 0x40 | short[0]&0x0f
+	// RFC 7093 2: the first 160 bits of a SHA-2 hash of the key bits, or a
+	// hash of the whole SubjectPublicKeyInfo.
+	a, b, c := sha256.Sum256(bits), sha512.Sum384(bits), sha512.Sum512(bits)
+	d, e, g := sha256.Sum256(spki), sha512.Sum384(spki), sha512.Sum512(spki)
+	return [][]byte{one[:], short, a[:20], b[:20], c[:20], d[:], e[:], g[:]}
 }
 
 // identity returns what names the certificate of k, nil when it has none.
@@ -313,14 +353,14 @@ func (k *RecipientKey) identity() (*certificateID, error) {
 		return nil, errBothForms
 	case k.Certificate != nil:
 		c := k.Certificate
-		return &certificateID{c.RawIssuer, c.SerialNumber, c.SubjectKeyId}, nil
+		return &certificateID{c.RawIssuer, c.SerialNumber, c.SubjectKeyId, keyIdentifiers(c.RawSubjectPublicKeyInfo)}, nil
 	case k.PKIXCertificate != nil:
 		c, err := reparsed(k.PKIXCertificate)
 		if err != nil {
 			return nil, err
 		}
 		ski, _ := c.SubjectKeyID()
-		return &certificateID{c.Issuer.Raw, c.SerialNumber, ski}, nil
+		return &certificateID{c.Issuer.Raw, c.SerialNumber, ski, keyIdentifiers(c.PublicKey.Raw)}, nil
 	}
 	return nil, nil
 }
@@ -390,7 +430,11 @@ func names(id RecipientID, c *certificateID) bool {
 	if id.Issuer != nil {
 		return c.serial != nil && bytes.Equal(id.Issuer.Raw, c.issuer) && id.SerialNumber.Cmp(c.serial) == 0
 	}
-	return len(id.SubjectKeyID) > 0 && bytes.Equal(id.SubjectKeyID, c.ski)
+	if len(id.SubjectKeyID) == 0 {
+		return false
+	}
+	same := func(other []byte) bool { return bytes.Equal(id.SubjectKeyID, other) }
+	return same(c.ski) || slices.ContainsFunc(c.computed, same)
 }
 
 func random(n int) ([]byte, error) {
@@ -496,6 +540,9 @@ func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]by
 			return key, err == nil, nil
 		}
 		out, err := m.decrypter.Decrypt(rand.Reader, encrypted, &rsa.PKCS1v15DecryptOptions{SessionKeyLen: keyLen})
+		if err := unavailable(err); err != nil {
+			return nil, false, err
+		}
 		// A decrypter that reports bad padding instead of hiding it gets the same
 		// stand-in, or CBC content would tell the two apart.
 		if err == nil && len(out) == keyLen {
@@ -513,12 +560,27 @@ func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]by
 			}
 		}
 		out, err := m.decrypter.Decrypt(rand.Reader, encrypted, options)
+		if err := unavailable(err); err != nil {
+			return nil, false, err
+		}
 		if err != nil || !d.fits(len(out), keyLen) {
 			return nil, false, nil
 		}
 		return out, true, nil
 	}
 	return nil, false, unsupported("key transport algorithm " + alg.Algorithm.String())
+}
+
+// unavailable returns what to report when a key held elsewhere was never asked
+// to work, and nil for every other outcome. Passing this one on is safe
+// because whoever marked it says it happened before the ciphertext was sent and
+// cannot depend on it, so a sender learns the same whatever they sent. Every
+// other error, whatever its code, may be the key's answer to the ciphertext.
+func unavailable(err error) error {
+	if errors.Is(err, errs.ErrKeyUnavailable) {
+		return fmt.Errorf("cms: the private key is not available: %w", err)
+	}
+	return nil
 }
 
 const minStandInSecret = 16
@@ -672,6 +734,9 @@ func (d *decryption) agreed(m matched, ri *RecipientInfo, keyLen int) ([]byte, b
 		// A point that does not fit the key, is off the curve or gives an
 		// all-zero result fails like a wrong key.
 		secret, err := m.agreer.SharedSecret(ri.originatorPoint)
+		if err := unavailable(err); err != nil {
+			return nil, false, err
+		}
 		good := err == nil
 		if !good {
 			if secret, err = random(32); err != nil {

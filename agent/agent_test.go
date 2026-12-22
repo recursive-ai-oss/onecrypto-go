@@ -5,13 +5,16 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
@@ -240,4 +243,49 @@ func FuzzSSHReply(f *testing.F) {
 	f.Fuzz(func(t *testing.T, reply []byte) {
 		NewSSH(SSHOptions{Dial: sshReplies(reply)}).Identities(context.Background())
 	})
+}
+
+// Only a failure from before the ciphertext is sent says that the key was not
+// asked: the refusal of the operation does not, whatever its code.
+func TestGPGUnreached(t *testing.T) {
+	unreached := func(context.Context) (net.Conn, error) { return nil, errors.New("nothing listens") }
+	before := func(line string) string {
+		if strings.HasPrefix(line, "SETKEY ") {
+			return "ERR 67108881 No secret key\n"
+		}
+		return "OK\n"
+	}
+	during := func(line string) string {
+		if strings.HasPrefix(line, "PKDECRYPT") {
+			return "ERR 67108881 No secret key\n"
+		}
+		return "OK\n"
+	}
+	peer, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i, c := range []struct {
+		ctx       context.Context
+		dial      Dialer
+		unreached bool
+	}{
+		{context.Background(), unreached, true},
+		{ended, gpgScript(during), true},
+		{context.Background(), gpgScript(before), true},
+		{context.Background(), gpgScript(during), false},
+	} {
+		client := NewGPG(GPGOptions{NoForwardEnvironment: true, Dial: c.dial})
+		key := &GPGXKey{gpgKey{gpg: client, ctx: c.ctx, grip: strings.Repeat("A", 40), public: peer.PublicKey()}}
+		_, err := key.SharedSecret(peer.PublicKey().Bytes())
+		if err == nil || errors.Is(err, errs.ErrKeyUnavailable) != c.unreached {
+			t.Error(i, err)
+		}
+		var e *Error
+		if c.ctx == ended && !errors.Is(err, context.Canceled) || c.ctx != ended && !errors.As(err, &e) {
+			t.Error(i, "the cause is lost:", err)
+		}
+	}
 }

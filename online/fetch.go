@@ -120,9 +120,9 @@ type Request struct {
 	URL    string
 	// Header holds further request headers. They are not sent after a redirect
 	// to another origin.
-	Header http.Header
+	Header http.Header `json:"-"`
 	// Body is the body of a POST.
-	Body []byte
+	Body []byte `json:"-"`
 	// Trusted says that the URL is the program's own configuration and not
 	// taken from a certificate, a message, an address or anything else from
 	// outside: the guard then does not apply to it. It still applies to every
@@ -150,11 +150,18 @@ type Request struct {
 	ServeStale bool
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Request) String() string { return "online.Request" }
+
+// GoString does the same for %#v.
+func (v Request) GoString() string { return v.String() }
+
 // Response is the answer to a fetch.
 type Response struct {
 	Status int
-	Header http.Header
-	Body   []byte
+	Header http.Header `json:"-"`
+	Body   []byte      `json:"-"`
 	// Redirects is the number of redirects followed.
 	Redirects int
 	// FromCache means the body was stored from an earlier fetch; Revalidated
@@ -162,6 +169,13 @@ type Response struct {
 	// its freshness and the server could not be asked.
 	FromCache, Revalidated, Stale bool
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Response) String() string { return "online.Response" }
+
+// GoString does the same for %#v.
+func (v Response) GoString() string { return v.String() }
 
 // Do performs the request. The error is nil only for a status of success
 // (2xx); otherwise it is an *[Error], or the context's error when ctx ends. A

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"recursiveai.org/go/onecrypto/internal/msgsign"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -65,7 +66,9 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 			return err
 		}
 		for i, s := range signers {
-			if o.Signers[i].Digest == 0 {
+			// A key that signs whole messages may take one digest only, as an
+			// ssh-agent's does, so it keeps its own.
+			if o.Signers[i].Digest == 0 && !msgsign.Whole(s.signer) {
 				s.hash, s.id = recipientDigest(s, list, signOpts.Policy, signOpts.Time)
 			}
 		}

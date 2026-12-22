@@ -17,6 +17,7 @@ import (
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/msgsign"
 	"recursiveai.org/go/onecrypto/internal/pqkey"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/x448"
@@ -421,7 +422,7 @@ func (p *Prepared) SignerOpts() crypto.SignerOpts {
 
 // sign runs both halves with a signer.
 func (p *Prepared) sign(signer crypto.Signer, o *SignatureOptions) ([]byte, error) {
-	signature, err := signer.Sign(o.random(), p.ToSign(), p.SignerOpts())
+	signature, err := msgsign.Sign(signer, o.random(), p.tbs, p.ToSign(), p.SignerOpts())
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrWrongKey, "pkix: the signer failed", err)
 	}

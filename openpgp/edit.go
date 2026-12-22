@@ -207,7 +207,7 @@ func (e *editor) signature(by *signing, typ packet.SignatureType, sub *Key, user
 		return nil, err
 	}
 	s.Unhashed = append(s.Unhashed, unhashed...)
-	h, err := newDigest(s)
+	h, err := by.digest(s)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,7 @@ func (e *editor) signature(by *signing, typ packet.SignatureType, sub *Key, user
 		return nil, err
 	}
 	o := SignOptions{Policy: e.o.Policy, Time: e.o.Time, Rand: e.o.Rand}
-	if err := by.sign(&o, s, h.Sum(nil)); err != nil {
+	if err := by.sign(&o, s, h, h.Sum(nil)); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -1026,7 +1026,7 @@ func (c *Certificate) certify(other *Certificate, userID string, typ packet.Sign
 	if err != nil {
 		return err
 	}
-	h, err := newDigest(s)
+	h, err := e.key.digest(s)
 	if err != nil {
 		return err
 	}
@@ -1039,7 +1039,7 @@ func (c *Certificate) certify(other *Certificate, userID string, typ packet.Sign
 		return err
 	}
 	o := SignOptions{Policy: e.o.Policy, Time: e.o.Time, Rand: e.o.Rand}
-	if err := e.key.sign(&o, s, h.Sum(nil)); err != nil {
+	if err := e.key.sign(&o, s, h, h.Sum(nil)); err != nil {
 		return err
 	}
 	list, err := components(other.packets)

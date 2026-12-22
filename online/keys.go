@@ -560,6 +560,20 @@ type VKSStatus struct {
 	Addresses map[string]string `json:"status"`
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (VKSStatus) String() string { return "online.VKSStatus" }
+
+// GoString does the same for %#v.
+func (v VKSStatus) GoString() string { return v.String() }
+
+// MarshalJSON leaves the token out. Read [VKSStatus.Token] to keep it.
+func (v VKSStatus) MarshalJSON() ([]byte, error) {
+	type plain VKSStatus
+	v.Token = ""
+	return json.Marshal(plain(v))
+}
+
 func (v *VKS) call(ctx context.Context, path string, request any) (*VKSStatus, error) {
 	base, err := v.base()
 	if err != nil {

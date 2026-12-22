@@ -14,6 +14,7 @@ import (
 	"hash"
 
 	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/internal/msgsign"
 	"recursiveai.org/go/onecrypto/online/internal/enroll"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
@@ -278,7 +279,7 @@ func sign(signer crypto.Signer, data []byte) (pkix.AlgorithmIdentifier, []byte, 
 	if err != nil {
 		return none, nil, err
 	}
-	sig, err := signer.Sign(rand.Reader, p.ToSign(), p.SignerOpts())
+	sig, err := msgsign.Sign(signer, rand.Reader, data, p.ToSign(), p.SignerOpts())
 	if err != nil {
 		return none, nil, err
 	}

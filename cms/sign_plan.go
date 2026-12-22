@@ -13,6 +13,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/msgsign"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -385,16 +386,18 @@ func (s *signerPlan) check(t ToBeSigned, signature []byte) bool {
 // signWith asks key for one signature and checks it, so that a key that
 // misbehaves cannot make a message that looks signed.
 func (s *signerPlan) signWith(key crypto.Signer, random io.Reader, t ToBeSigned) ([]byte, error) {
-	// The key gets copies, so that what is checked is what was meant.
-	message := bytes.Clone(t.Digest)
+	// msgsign gives the key copies, so that what is checked is what was meant.
+	input := t.Digest
 	var opts crypto.SignerOpts = publicHash(s.scheme.hash)
 	switch s.scheme.kind {
 	case kindEd25519, kindEd448, kindPQ:
-		message, opts = bytes.Clone(t.Data), crypto.Hash(0)
+		input, opts = t.Data, crypto.Hash(0)
 	case kindPSS:
 		opts = &rsa.PSSOptions{SaltLength: s.scheme.salt, Hash: s.scheme.hash}
 	}
-	signature, err := key.Sign(random, message, opts)
+	// Data is the signed attributes, or the content when there are none and it
+	// is held: a key that signs whole messages needs it.
+	signature, err := msgsign.Sign(key, random, t.Data, input, opts)
 	if err != nil {
 		return nil, fmt.Errorf("cms: signing with the key of %q: %w", s.certificate.Subject.String(), err)
 	}

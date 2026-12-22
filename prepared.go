@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/msgsign"
 	"recursiveai.org/go/onecrypto/mldsa"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
@@ -208,7 +209,7 @@ func (p *PreparedSignature) SignWith(signer crypto.Signer) ([]byte, error) {
 	if signer == nil {
 		return nil, errs.New(errs.ErrWrongKey, "onecrypto: no signer")
 	}
-	if _, ok := signer.(messageSigner); ok && p.input == InputDigest {
+	if msgsign.Whole(signer) && p.input == InputDigest {
 		return nil, errs.New(errs.ErrUnsupported, "onecrypto: this key signs messages, and only the digest was prepared")
 	}
 	signature, err := signer.Sign(rand.Reader, p.ToSign(), p.SignerOpts())

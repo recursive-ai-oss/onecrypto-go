@@ -14,6 +14,8 @@ var (
 	ErrUnsupported = errors.New("onecrypto: unsupported algorithm or feature")
 	ErrLimit       = errors.New("onecrypto: resource limit exceeded")
 	ErrPolicy      = errors.New("onecrypto: refused by policy")
+
+	ErrKeyUnavailable = errors.New("onecrypto: the key could not be used; nothing was asked of it")
 )
 
 type combined struct{}
@@ -54,4 +56,22 @@ func New(category error, msg string) error {
 // Wrap returns an error that matches both category and cause.
 func Wrap(category error, msg string, cause error) error {
 	return &categorized{category: category, msg: msg, cause: cause}
+}
+
+type unattempted struct{ err error }
+
+func (u unattempted) Error() string   { return u.err.Error() }
+func (u unattempted) Unwrap() []error { return []error{u.err, ErrKeyUnavailable} }
+
+// Unattempted marks err, which must not be nil, as matching ErrKeyUnavailable:
+// see there for what a caller promises by it.
+func Unattempted(err error) error { return unattempted{err} }
+
+// Attempted takes the mark of [Unattempted] off err again, for a step that
+// failed before it began but followed one that had already run.
+func Attempted(err error) error {
+	if u, ok := err.(unattempted); ok {
+		return u.err
+	}
+	return err
 }

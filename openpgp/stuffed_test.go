@@ -20,6 +20,10 @@ func unsound(s *packet.Signature, typ packet.SignatureType, n int) []*packet.Fra
 	for i := range n {
 		c := *s
 		c.Type, c.HashPrefix = typ, [2]byte{byte(i), byte(i >> 8)}
+		// Not the real signature's, or the copy would be a duplicate of it.
+		if c.HashPrefix == s.HashPrefix {
+			c.HashPrefix = [2]byte{byte(n), byte(n >> 8)}
+		}
 		out = append(out, &packet.Framed{Packet: &c})
 	}
 	return out

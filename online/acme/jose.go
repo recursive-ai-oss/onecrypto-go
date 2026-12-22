@@ -15,6 +15,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 
+	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/msgsign"
+	"recursiveai.org/go/onecrypto/internal/sigcheck"
 	"recursiveai.org/go/onecrypto/online/internal/enroll"
 )
 
@@ -108,7 +111,8 @@ func signJWS(key crypto.Signer, kid, nonce, url string, payload []byte) ([]byte,
 		return nil, err
 	}
 	msg := flattened{Protected: b64.EncodeToString(header), Payload: b64.EncodeToString(payload)}
-	input := []byte(msg.Protected + "." + msg.Payload)
+	message := []byte(msg.Protected + "." + msg.Payload)
+	input := message
 	switch hash {
 	case crypto.SHA256:
 		sum := sha256.Sum256(input)
@@ -120,9 +124,13 @@ func signJWS(key crypto.Signer, kid, nonce, url string, payload []byte) ([]byte,
 		sum := sha512.Sum512(input)
 		input = sum[:]
 	}
-	sig, err := key.Sign(rand.Reader, input, hash)
+	sig, err := msgsign.Sign(key, rand.Reader, message, input, hash)
 	if err != nil {
 		return nil, err
+	}
+	// A faulty or hostile token or agent must not pass off anything else.
+	if !sigcheck.Verify(key.Public(), input, sig, hash) {
+		return nil, errs.New(errs.ErrTampered, "acme: the signature from the key does not verify")
 	}
 	if k, ok := key.Public().(*ecdsa.PublicKey); ok {
 		if sig, err = fixedSignature(sig, (k.Curve.Params().BitSize+7)/8); err != nil {

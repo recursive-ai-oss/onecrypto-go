@@ -143,7 +143,7 @@ func newDataDigest(s *signing, o *SignOptions, typ packet.SignatureType) (*dataD
 		// RFC 9580 5.2.3.36: critical in version 6 signatures.
 		sig.Hashed = append(sig.Hashed, packet.Subpacket{Type: packet.SubIntendedRecipient, Critical: sig.Version == 6, Data: to})
 	}
-	h, err := newDigest(sig)
+	h, err := s.digest(sig)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +239,7 @@ func writeMessage(w io.Writer, src io.Reader, signers []*signing, o *SignOptions
 		if err != nil {
 			return err
 		}
-		if err := signers[i].sign(o, d.sig, digest); err != nil {
+		if err := signers[i].sign(o, d.sig, d.hash, digest); err != nil {
 			return err
 		}
 		if err := writePacket(w, d.sig); err != nil {
@@ -281,7 +281,7 @@ func SignDetached(dst io.Writer, src io.Reader, signers []Signer, opts *SignOpti
 		if err != nil {
 			return err
 		}
-		if err := list[i].sign(&o, d.sig, digest); err != nil {
+		if err := list[i].sign(&o, d.sig, d.hash, digest); err != nil {
 			return err
 		}
 		if out, err = packet.AppendPacket(out, d.sig); err != nil {
@@ -339,7 +339,7 @@ func SignCleartext(dst io.Writer, src io.Reader, signers []Signer, opts *SignOpt
 		if err != nil {
 			return err
 		}
-		if err := list[i].sign(&o, d.sig, digest); err != nil {
+		if err := list[i].sign(&o, d.sig, d.hash, digest); err != nil {
 			return err
 		}
 		if packets, err = packet.AppendPacket(packets, d.sig); err != nil {

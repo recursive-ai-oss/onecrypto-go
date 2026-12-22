@@ -21,8 +21,15 @@ type TSA struct {
 	// does not apply to it.
 	URL string
 	// Header holds further request headers, such as credentials.
-	Header http.Header
+	Header http.Header `json:"-"`
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (TSA) String() string { return "online.TSA" }
+
+// GoString does the same for %#v.
+func (v TSA) GoString() string { return v.String() }
 
 // Exchange posts a DER TimeStampReq and returns the answer, unverified. A
 // conforming authority labels it application/timestamp-reply.
