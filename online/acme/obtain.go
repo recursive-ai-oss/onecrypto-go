@@ -282,6 +282,11 @@ type Request struct {
 	// Key is the key of the certificate. It must not be the account key (RFC
 	// 8555 11.1).
 	Key crypto.Signer
+	// CSR, when set, is the DER certificate request to send, for a key that
+	// crypto/x509 writes no requests for, such as a post-quantum one. It takes
+	// the place of Key, which may then be nil. It must ask for the Identifiers,
+	// and the certificate must hold its public key.
+	CSR []byte
 	// Challenge is the challenge type, "" meaning http-01.
 	Challenge string
 	Solver    Solver
@@ -302,11 +307,11 @@ type Result struct {
 // Obtain orders a certificate over the identifiers for the key of r, answers
 // the challenges, finalizes and downloads. The client must have an account.
 func (c *Client) Obtain(ctx context.Context, r *Request) (*Result, error) {
-	if r == nil || r.Key == nil || r.Solver == nil {
+	if r == nil || r.Key == nil && r.CSR == nil || r.Solver == nil {
 		return nil, enroll.Unsupported("acme: a request needs identifiers, a key and a solver")
 	}
 	if c.Key != nil {
-		if a, ok := c.Key.Public().(interface{ Equal(crypto.PublicKey) bool }); ok && a.Equal(r.Key.Public()) {
+		if a, ok := c.Key.Public().(interface{ Equal(crypto.PublicKey) bool }); ok && r.Key != nil && a.Equal(r.Key.Public()) {
 			return nil, enroll.Unsupported("acme: the certificate key must not be the account key")
 		}
 	}
@@ -325,13 +330,15 @@ func (c *Client) Obtain(ctx context.Context, r *Request) (*Result, error) {
 			return nil, enroll.Unsupported("acme: an identifier type is neither dns nor ip")
 		}
 	}
-	csr, err := x509.CreateCertificateRequest(rand.Reader, template, r.Key)
+	csr, spki, err := r.certificateRequest(template)
 	if err != nil {
-		return nil, enroll.Unsupported("acme: no request can be made with the certificate key")
+		return nil, err
 	}
-	spki, err := x509.MarshalPKIXPublicKey(r.Key.Public())
-	if err != nil {
-		return nil, enroll.Unsupported("acme: the certificate key is of no supported type")
+	// The same for a key that arrives in a request (RFC 8555 11.1).
+	if r.CSR != nil && c.Key != nil {
+		if account, err := x509.MarshalPKIXPublicKey(c.Key.Public()); err == nil && bytes.Equal(account, spki) {
+			return nil, enroll.Unsupported("acme: the certificate key must not be the account key")
+		}
 	}
 	o, err := c.NewOrder(ctx, r.Identifiers, r.Replaces)
 	if err != nil {
@@ -361,4 +368,23 @@ func (c *Client) Obtain(ctx context.Context, r *Request) (*Result, error) {
 		return nil, err
 	}
 	return &Result{Chain: chain, Alternates: others, Order: o.URL}, nil
+}
+
+// certificateRequest returns the request to send and the public key that the
+// certificate must then hold.
+func (r *Request) certificateRequest(template *x509.CertificateRequest) (csr, spki []byte, err error) {
+	if r.CSR != nil {
+		parsed, err := pkix.ParseRequest(r.CSR)
+		if err != nil {
+			return nil, nil, err
+		}
+		return r.CSR, parsed.PublicKey.Raw, nil
+	}
+	if csr, err = x509.CreateCertificateRequest(rand.Reader, template, r.Key); err != nil {
+		return nil, nil, enroll.Unsupported("acme: no request can be made with the certificate key")
+	}
+	if spki, err = x509.MarshalPKIXPublicKey(r.Key.Public()); err != nil {
+		return nil, nil, enroll.Unsupported("acme: the certificate key is of no supported type")
+	}
+	return csr, spki, nil
 }
