@@ -2,6 +2,7 @@ package tsp
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/x509"
 	"errors"
 	"slices"
@@ -81,8 +82,11 @@ func (t Trust) String() string {
 // VerifyOptions says what to trust. A nil *VerifyOptions trusts nothing.
 type VerifyOptions struct {
 	// Validate holds the anchors, intermediates, revocation data and policy.
-	// Its Time, when set, is the instant algorithms are judged at; the
-	// authority's path is always validated at the token's own time.
+	// The authority's path is always validated at the token's own time.
+	// Algorithms are judged at that time and also at Validate.Time, which
+	// means now when zero. Set it to an earlier instant only when it is proven
+	// that the token existed then, for example by a later time-stamp: the
+	// token's own time is only as good as the key that signed it.
 	Validate validate.Options
 	// SignatureOnly checks the token's signature and decides no trust. Anyone
 	// can make a certificate with the time-stamping purpose.
@@ -154,15 +158,39 @@ func Verify(response []byte, request *Request, o *VerifyOptions) (*Report, error
 	if err != nil {
 		return nil, err
 	}
-	return verify(parsed, request, o)
+	return verify(parsed, request, nil, o)
 }
 
-// VerifyToken checks a time-stamp token found on its own, as in a signature.
-// It applies the rules of Verify except those that need the request, so it
-// does not say what the token is over: the caller must compare the digest of
-// its data with Report.Info.Digest under Report.Info.HashAlgorithm, or the
-// token proves nothing about that data.
-func VerifyToken(token []byte, o *VerifyOptions) (*Report, error) {
+// VerifyToken checks a time-stamp token found on its own, as in a signature,
+// over data: the octets that were stamped. It applies the rules of Verify
+// except those that need the request. A token over anything else fails the
+// message-imprint rule, with an error matching onecrypto.ErrTampered. Use
+// VerifyTokenDigest when only a digest of the data is at hand.
+func VerifyToken(token, data []byte, o *VerifyOptions) (*Report, error) {
+	return verifyToken(token, o, func(i *Info) bool {
+		h := i.Hash()
+		if h == 0 {
+			// The algorithm rule says so.
+			return true
+		}
+		if !h.Available() {
+			return false
+		}
+		d := h.New()
+		d.Write(data)
+		return bytes.Equal(d.Sum(nil), i.Digest)
+	})
+}
+
+// VerifyTokenDigest is VerifyToken for data that h hashes to digest. The token
+// must carry its imprint under h.
+func VerifyTokenDigest(token []byte, h crypto.Hash, digest []byte, o *VerifyOptions) (*Report, error) {
+	return verifyToken(token, o, func(i *Info) bool {
+		return h != 0 && h == i.Hash() && bytes.Equal(digest, i.Digest)
+	})
+}
+
+func verifyToken(token []byte, o *VerifyOptions, over func(*Info) bool) (*Report, error) {
 	parsed, err := ParseResponse(token)
 	if err != nil {
 		return nil, err
@@ -170,11 +198,12 @@ func VerifyToken(token []byte, o *VerifyOptions) (*Report, error) {
 	if !parsed.Bare {
 		return nil, malformed("time-stamp token")
 	}
-	return verify(parsed, nil, o)
+	return verify(parsed, nil, over, o)
 }
 
-// verify judges a parsed response; a nil request means a token on its own.
-func verify(parsed *Response, request *Request, o *VerifyOptions) (*Report, error) {
+// verify judges a parsed response; a nil request means a token on its own,
+// and over then says whether the token is over the caller's data.
+func verify(parsed *Response, request *Request, over func(*Info) bool, o *VerifyOptions) (*Report, error) {
 	var opts VerifyOptions
 	if o != nil {
 		opts = *o
@@ -201,9 +230,11 @@ func verify(parsed *Response, request *Request, o *VerifyOptions) (*Report, erro
 	}
 	info := parsed.Info
 
+	// Algorithms are never judged only at the time the token claims: whoever
+	// breaks a key can claim any time.
 	at := opts.Validate.Time
 	if at.IsZero() {
-		at = info.Time
+		at = time.Now()
 	}
 	if request != nil && (!info.HashAlgorithm.Algorithm.Equal(request.HashAlgorithm.Algorithm) || !bytes.Equal(info.Digest, request.Digest)) {
 		r.add(RuleImprint, errs.ErrTampered, "RFC 3161 2.4.2", "the token is for other data")
@@ -220,6 +251,9 @@ func verify(parsed *Response, request *Request, o *VerifyOptions) (*Report, erro
 		case policy.Flagged:
 			r.warn(RuleAlgorithm, d.Reference, d.Reason)
 		}
+	}
+	if over != nil && !over(info) {
+		r.add(RuleImprint, errs.ErrTampered, "RFC 3161 2.4.2", "the token is for other data")
 	}
 	switch {
 	case request == nil:
@@ -309,6 +343,12 @@ func verify(parsed *Response, request *Request, o *VerifyOptions) (*Report, erro
 	if err != nil || !has || !x.Critical || len(purposes) != 1 || !purposes[0].Equal(oidTimeStamping) {
 		r.add(RuleExtKeyUsage, errs.ErrPolicy, "RFC 3161 2.3", "not a certificate for time-stamping alone")
 	}
+	// RFC 5280 4.2.1.12: with this purpose a key usage is digitalSignature,
+	// nonRepudiation or both.
+	const signing = x509.KeyUsageDigitalSignature | x509.KeyUsageContentCommitment
+	if usage, present, err := c.KeyUsage(); err != nil || present && (usage&signing == 0 || usage&^signing != 0) {
+		r.add(RuleCertificate, errs.ErrPolicy, "RFC 5280 4.2.1.12", "the key usage is not that of a time-stamping certificate")
+	}
 	if info.TSA != nil && !names(c, *info.TSA) {
 		r.add(RuleTSAName, errs.ErrPolicy, "RFC 3161 2.4.2", "the tsa name is not the signer's")
 	}
@@ -341,20 +381,25 @@ func (r *Report) trust(c *pkix.Certificate, sd *cms.SignedData, opts *VerifyOpti
 	o.ExtKeyUsage = oidTimeStamping
 	report, _ := validate.Validate(c, &o)
 	// Data gathered after the time-stamp is as good as data from its time, and
-	// better evidence.
-	// Only an unknown status is asked again: a revocation or a hold that was
-	// found stands.
-	if o.DataTime.IsZero() && report.Revocation == validate.Unknown && len(o.CRLs)+len(o.OCSP) > 0 {
+	// better evidence. A revocation or a hold it reports always stands;
+	// otherwise it only settles a status that was unknown.
+	if o.DataTime.IsZero() && report.Revocation != validate.Revoked && len(o.CRLs)+len(o.OCSP) > 0 {
 		later := o
 		later.DataTime = now
-		if again, _ := validate.Validate(c, &later); again.Verdict > report.Verdict ||
-			again.Verdict == report.Verdict && again.RevocationEstablished() {
+		again, _ := validate.Validate(c, &later)
+		better := again.Verdict > report.Verdict || again.Verdict == report.Verdict && again.RevocationEstablished()
+		if again.Revocation == validate.Revoked || report.Revocation == validate.Unknown && better {
 			report = again
 		}
 	}
 	r.Path = report
 	switch report.Verdict {
 	case validate.Valid:
+		if why := refusedAt(report.Chain, o.Anchors, o.Policy, now); why != "" {
+			r.Trust = Untrusted
+			r.add(RuleAlgorithm, errs.ErrPolicy, "RFC 5280 6.1.3 (a)(1)", why)
+			return
+		}
 		r.Trust = Trusted
 		if !report.RevocationEstablished() {
 			r.Trust = TrustedUnrevokedUnknown
@@ -367,8 +412,44 @@ func (r *Report) trust(c *pkix.Certificate, sd *cms.SignedData, opts *VerifyOpti
 		r.Trust = Untrusted
 	}
 	category := errs.ErrPolicy
-	if errors.Is(report.Err(), errs.ErrTampered) {
-		category = errs.ErrTampered
+	for _, c := range []error{errs.ErrTampered, errs.ErrLimit} {
+		if errors.Is(report.Err(), c) {
+			category = c
+		}
 	}
 	r.add(RuleTrust, category, "RFC 5280 6.1", report.Err().Error())
+}
+
+// refusedAt says why the policy refuses, at at, a signature of the path that
+// was accepted at the token's own time. It returns "" when it refuses none.
+func refusedAt(chain []validate.Certificate, anchors []validate.Anchor, p *policy.Policy, at time.Time) string {
+	if p == nil {
+		p = policy.Standard()
+	}
+	for i := 0; i+1 < len(chain); i++ {
+		c := chain[i].Certificate
+		var keys []pkix.PublicKeyInfo
+		if issuer := chain[i+1].Certificate; issuer != nil {
+			keys = append(keys, issuer.PublicKey)
+		} else {
+			for _, a := range anchors {
+				if a.Certificate == nil && a.Name.Match(c.Issuer) {
+					keys = append(keys, a.PublicKey)
+				}
+			}
+		}
+		var refused error
+		for _, k := range keys {
+			_, err := k.Verify(c.SignatureAlgorithm, c.RawTBS, c.Signature, &pkix.VerifyOptions{Policy: p, At: at})
+			if err == nil {
+				refused = nil
+				break
+			}
+			refused = err
+		}
+		if refused != nil {
+			return refused.Error()
+		}
+	}
+	return ""
 }

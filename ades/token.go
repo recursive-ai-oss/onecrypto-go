@@ -5,6 +5,7 @@ package ades
 import (
 	"crypto"
 	"crypto/subtle"
+	"slices"
 	"time"
 
 	"recursiveai.org/go/onecrypto/cms"
@@ -31,8 +32,11 @@ func (v *standardValidator) token(data, covered []byte, at time.Time) (*token, e
 	for _, c := range v.ev.certs {
 		o.Certificates = append(o.Certificates, c.full)
 	}
-	report, err := tsp.VerifyToken(data, o)
-	if err != nil {
+	report, err := tsp.VerifyToken(data, covered, o)
+	// A token over other data is still read, and judged below.
+	if err != nil && (report == nil || slices.ContainsFunc(report.Findings, func(f tsp.Finding) bool {
+		return !f.Warning && f.Rule != tsp.RuleImprint
+	})) {
 		return nil, err
 	}
 	// RFC 3161 section 2.4.2: a critical extension that is not understood.
@@ -52,7 +56,6 @@ func (v *standardValidator) token(data, covered []byte, at time.Time) (*token, e
 	if t.signer == nil {
 		return nil, unsupported("certificate of the time-stamp not readable")
 	}
-	// VerifyToken does not say what the token is over: that is compared here.
 	hash := report.Info.Hash()
 	if hash == 0 || !hash.Available() {
 		return nil, unsupported("time-stamp imprint algorithm")

@@ -388,13 +388,11 @@ func (b *Bundle) verifyTimestamps(r *Report, root *TrustedRoot, p *policy.Policy
 	return out
 }
 
-var imprintHashes = []struct {
-	hash crypto.Hash
-	oid  asn1.ObjectIdentifier
-}{
-	{crypto.SHA256, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}},
-	{crypto.SHA384, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}},
-	{crypto.SHA512, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}},
+// The imprint hashes of a time-stamp of a signature.
+var imprintHashes = []asn1.ObjectIdentifier{
+	{2, 16, 840, 1, 101, 3, 4, 2, 1}, // SHA-256
+	{2, 16, 840, 1, 101, 3, 4, 2, 2}, // SHA-384
+	{2, 16, 840, 1, 101, 3, 4, 2, 3}, // SHA-512
 }
 
 func verifyTimestamp(data []byte, root *TrustedRoot, p *policy.Policy, signature []byte) (time.Time, error) {
@@ -411,7 +409,7 @@ func verifyTimestamp(data []byte, root *TrustedRoot, p *policy.Policy, signature
 		if err != nil || len(chain) == 0 {
 			continue
 		}
-		report, err := tsp.VerifyToken(parsed.Token, &tsp.VerifyOptions{
+		report, err := tsp.VerifyToken(parsed.Token, signature, &tsp.VerifyOptions{
 			Validate: validate.Options{
 				Anchors:       validate.Anchors(chain[len(chain)-1]),
 				Intermediates: chain[:len(chain)-1],
@@ -419,6 +417,9 @@ func verifyTimestamp(data []byte, root *TrustedRoot, p *policy.Policy, signature
 			},
 			Certificates: chain[:1],
 		})
+		if report != nil && report.Failed(tsp.RuleImprint) {
+			return time.Time{}, errs.New(errs.ErrTampered, "sigstore: the time-stamp is over something other than the signature")
+		}
 		if err != nil {
 			last = errs.New(categoryOf(err), "sigstore: "+err.Error())
 			continue
@@ -427,11 +428,8 @@ func verifyTimestamp(data []byte, root *TrustedRoot, p *policy.Policy, signature
 			!within(report.Info.Time, a.ValidFrom, a.ValidUntil) {
 			continue
 		}
-		for _, h := range imprintHashes {
-			if h.oid.Equal(report.Info.HashAlgorithm.Algorithm) {
-				if !bytes.Equal(report.Info.Digest, hashOf(h.hash, signature)) {
-					return time.Time{}, errs.New(errs.ErrTampered, "sigstore: the time-stamp is over something other than the signature")
-				}
+		for _, id := range imprintHashes {
+			if id.Equal(report.Info.HashAlgorithm.Algorithm) {
 				return report.Info.Time, nil
 			}
 		}
