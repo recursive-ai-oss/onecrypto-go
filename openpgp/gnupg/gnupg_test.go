@@ -217,6 +217,17 @@ func TestTrust(t *testing.T) {
 	if err != nil || r.Authenticated || r.Amount != 60 {
 		t.Errorf("%+v %v", r, err)
 	}
+	// The chains add up to the amount, and each ends at the binding.
+	total := 0
+	for _, p := range r.Paths {
+		if p.Certifications[0].Issuer != a || p.Certifications[len(p.Certifications)-1].Target != e {
+			t.Errorf("a path from %X: %+v", a, p)
+		}
+		total += p.Amount
+	}
+	if total != r.Amount || (r.Reason == "") != r.Authenticated {
+		t.Errorf("paths carry %d of %d, reason %q", total, r.Amount, r.Reason)
+	}
 	valid, err := n.Classic(map[string]gnupg.OwnerTrust{a: gnupg.TrustUltimate}, nil)
 	if err != nil || valid[a]["a <a@example.org>"] != gnupg.ValidityUltimate {
 		t.Errorf("%v %v", valid, err)
