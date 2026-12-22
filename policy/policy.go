@@ -6,6 +6,12 @@
 //
 //	p := policy.Standard()
 //	p.MinRSABits = 3072
+//
+// A policy is asked, not enforced: each package documents what it consults.
+// The field [Policy.FIPS] limits every answer to the algorithms of the Go
+// Cryptographic Module. It does not make this module validated: nothing here
+// has been certified, and the implementations in this module's own packages
+// are not part of any validated module.
 package policy
 
 import (
@@ -16,6 +22,7 @@ import (
 	"crypto/elliptic"
 	"crypto/mlkem"
 	"crypto/rsa"
+	"encoding/binary"
 	"maps"
 	"strconv"
 	"time"
@@ -123,6 +130,36 @@ const (
 	RC2CBC           Algorithm = "RC2-CBC"
 )
 
+// Ciphers judged by name alone, without a key size or mode. The legacy ones
+// are read only.
+const (
+	AES       Algorithm = "AES"
+	Camellia  Algorithm = "Camellia"
+	ChaCha20  Algorithm = "ChaCha20"
+	TripleDES Algorithm = "3DES"
+	CAST5     Algorithm = "CAST5"
+	IDEA      Algorithm = "IDEA"
+	Blowfish  Algorithm = "Blowfish"
+	Twofish   Algorithm = "Twofish"
+	DES       Algorithm = "DES"
+	RC4       Algorithm = "RC4"
+)
+
+// P192 is here so that it can be refused by name: this module does not
+// implement it.
+const P192 Algorithm = "P-192"
+
+// Password-based key derivations, judged with their cost by
+// [Policy.CheckKDF].
+const (
+	PBKDF2      Algorithm = "PBKDF2"
+	S2KIterated Algorithm = "iterated and salted S2K"
+	S2KSimple   Algorithm = "simple S2K"
+	Argon2      Algorithm = "Argon2"
+	Scrypt      Algorithm = "scrypt"
+	BcryptPBKDF Algorithm = "bcrypt_pbkdf"
+)
+
 // Use says what an algorithm is about to be used for. New data (Sign,
 // Encrypt) is held to stricter rules than data that already exists (Verify,
 // Decrypt).
@@ -134,6 +171,10 @@ const (
 	Verify
 	Encrypt
 	Decrypt
+	// VerifyPKI is verification of a signature made by a certificate
+	// authority, on a certificate or revocation data. Public PKI retired SHA-1
+	// well before it ended elsewhere.
+	VerifyPKI
 )
 
 func (u Use) isNew() bool { return u == Sign || u == Encrypt }
@@ -170,12 +211,22 @@ type Decision struct {
 	// Reason and Reference explain a verdict other than Accepted.
 	Reason    string
 	Reference string
+	// Advisory is a remark that does not change the verdict: that the
+	// algorithm falls to a large quantum computer. It is empty when there is
+	// none or [Policy.QuantumAdvisory] is off.
+	Advisory string
+
+	fips fipsRefusal
 }
 
-// Err returns nil unless the decision rejects, and otherwise an *Error.
+// Err returns nil unless the decision rejects, and otherwise an *Error, or a
+// *FIPSError, which wraps one, when [Policy.FIPS] caused the rejection.
 func (d Decision) Err() error {
 	if d.Verdict != Rejected {
 		return nil
+	}
+	if d.fips != 0 {
+		return &FIPSError{Algorithm: d.Algorithm, Inactive: d.fips == fipsInactive, cause: &Error{Decision: d}}
 	}
 	return &Error{Decision: d}
 }
@@ -206,10 +257,18 @@ type Rule struct {
 	// Reason and Reference are copied into decisions that are not Accepted.
 	Reason    string
 	Reference string
+	// ExistingFlaggedFrom, when set, lets existing data be Accepted before
+	// that instant where Existing says Flagged.
+	ExistingFlaggedFrom time.Time
+	// PKIFlaggedFrom and PKIRejectedFrom, when set, take the place of
+	// ExistingFlaggedFrom and ExistingRejectedFrom for [VerifyPKI].
+	PKIFlaggedFrom, PKIRejectedFrom time.Time
 }
 
 // Policy is a set of acceptance rules and limits. An algorithm with no rule is
-// rejected, so the zero value accepts nothing. A Policy must not be changed
+// rejected, so the zero value accepts nothing. The instants compared with the
+// dates of a policy are the caller's reference times, never a time that the
+// data being judged claims for itself. A Policy must not be changed
 // while it is in use.
 type Policy struct {
 	Rules map[Algorithm]Rule
@@ -218,6 +277,37 @@ type Policy struct {
 	// MinRSABitsExisting is the smallest RSA modulus read at all. Keys between
 	// it and 2048 bits are flagged.
 	MinRSABitsExisting int
+	// RSAWeakFrom, when set, lets existing data under an RSA key of less than
+	// 2048 bits be Accepted before that instant instead of Flagged.
+	RSAWeakFrom time.Time
+	// MinECBits is the smallest size of an elliptic curve for new data: 224,
+	// 256, 384 or 521. Zero sets no minimum beyond the rules.
+	MinECBits int
+	// MinPBKDF2Iterations is the fewest PBKDF2 iterations for protecting new
+	// data; existing data below it is flagged. Under 10,000 is flagged in any
+	// case. See [Policy.CheckKDF].
+	MinPBKDF2Iterations int
+	// MinTagBytes is the shortest authentication tag [Policy.CheckTag]
+	// allows. Zero means 12.
+	MinTagBytes int
+	// AllowUnauthenticatedEncryption and AllowUnauthenticatedDecryption let
+	// [Policy.CheckCipher] flag instead of reject a cipher used without
+	// integrity protection. The second also stops CBC from being flagged when
+	// read, and the first when written. A package that has its own option for
+	// unprotected data, as openpgp does, still needs that option.
+	AllowUnauthenticatedEncryption, AllowUnauthenticatedDecryption bool
+	// FlagAsRejected turns every flag into a rejection.
+	FlagAsRejected bool
+	// QuantumAdvisory sets [Decision.Advisory] for quantum-vulnerable
+	// algorithms.
+	QuantumAdvisory bool
+	// FIPS rejects every algorithm that the Go Cryptographic Module does not
+	// provide, and everything when the program does not run in FIPS 140-3
+	// mode. See [Policy.CheckFIPS].
+	FIPS bool
+	// NewSignature and NewKEM name the keys [Policy.NewSigningKey] and
+	// [Policy.NewDecryptionKey] generate.
+	NewSignature, NewKEM Algorithm
 	// Limits bounds the work done on untrusted input.
 	Limits Limits
 }
@@ -240,10 +330,28 @@ func (p *Policy) Check(alg Algorithm, use Use, at time.Time) Decision {
 	if p == nil {
 		p = standard
 	}
+	return p.finish(p.rule(alg, use, at))
+}
+
+// finish applies the switches that act on a whole decision.
+func (p *Policy) finish(d Decision) Decision {
+	if p.FlagAsRejected && d.Verdict == Flagged {
+		d.Verdict = Rejected
+	}
+	if p.FIPS {
+		d = fipsJudge(d)
+	}
+	if d.Verdict == Rejected {
+		d.Advisory = ""
+	}
+	return d
+}
+
+func (p *Policy) rule(alg Algorithm, use Use, at time.Time) Decision {
 	d := Decision{Use: use, Algorithm: alg}
 	r, ok := p.Rules[alg]
-	if !ok || use < Sign || use > Decrypt {
-		d.Reason = "no rule allows this algorithm"
+	if !ok || use < Sign || use > VerifyPKI {
+		d.Reason, d.Reference = "no rule allows this algorithm", "policy rules"
 		return d
 	}
 	if use.isNew() {
@@ -253,34 +361,104 @@ func (p *Policy) Check(alg Algorithm, use Use, at time.Time) Decision {
 		if at.IsZero() {
 			at = time.Now()
 		}
-		if !r.ExistingRejectedFrom.IsZero() && !at.Before(r.ExistingRejectedFrom) {
+		flagged, rejected := r.ExistingFlaggedFrom, r.ExistingRejectedFrom
+		if use == VerifyPKI {
+			if !r.PKIFlaggedFrom.IsZero() {
+				flagged = r.PKIFlaggedFrom
+			}
+			if !r.PKIRejectedFrom.IsZero() {
+				rejected = r.PKIRejectedFrom
+			}
+		}
+		if d.Verdict == Flagged && !flagged.IsZero() && at.Before(flagged) {
+			d.Verdict = Accepted
+		}
+		if !rejected.IsZero() && !at.Before(rejected) {
 			d.Verdict = Rejected
 		}
+	}
+	if d.Verdict == Flagged && isCBC(alg) &&
+		(use.isNew() && p.AllowUnauthenticatedEncryption || !use.isNew() && p.AllowUnauthenticatedDecryption) {
+		d.Verdict = Accepted
 	}
 	if d.Verdict != Accepted {
 		d.Reason, d.Reference = r.Reason, r.Reference
 	}
+	if p.QuantumAdvisory && quantumVulnerable(alg) {
+		d.Advisory = "quantum-vulnerable: to be retired after 2030 and disallowed after 2035 (NIST IR 8547)"
+	}
 	return d
 }
 
-// CheckKey judges a public key: its type and, for RSA, its size. It accepts
-// the public key types of the standard library and of this module's ed448,
-// x448, brainpool, mlkem, mldsa, slhdsa, lms and xmss packages; any other type is
-// rejected.
+func isCBC(a Algorithm) bool {
+	switch a {
+	case AES128CBC, AES192CBC, AES256CBC:
+		return true
+	}
+	return false
+}
+
+func quantumVulnerable(a Algorithm) bool {
+	switch a {
+	case RSA, RSAOAEPSHA1, DSA, P192, P224, P256, P384, P521, Ed25519, Ed448, X25519, X448,
+		BrainpoolP256r1, BrainpoolP384r1, BrainpoolP512r1:
+		return true
+	}
+	return false
+}
+
+func curveBits(a Algorithm) int {
+	switch a {
+	case P192:
+		return 192
+	case P224:
+		return 224
+	case P256, BrainpoolP256r1:
+		return 256
+	case P384, BrainpoolP384r1:
+		return 384
+	case BrainpoolP512r1:
+		return 512
+	case P521:
+		return 521
+	}
+	return 0
+}
+
+// CheckKey judges a public key: its type and, for RSA and elliptic curves, its
+// size. It accepts the public key types of the standard library and of this
+// module's ed448, x448, brainpool, mlkem, mldsa, slhdsa, lms, xmss and
+// composite packages; any other type is rejected.
 func (p *Policy) CheckKey(pub crypto.PublicKey, use Use, at time.Time) Decision {
 	if p == nil {
 		p = standard
 	}
 	alg := KeyAlgorithm(pub)
-	d := p.Check(alg, use, at)
+	// A hierarchy of one tree is that tree: it is judged as LMS where the
+	// policy tells the two apart.
+	if h, ok := pub.(lms.HSSPublicKey); ok && len(h) >= 4 && binary.BigEndian.Uint32(h) == 1 &&
+		p.rule(HSS, use, at).Verdict < p.rule(LMS, use, at).Verdict {
+		alg = LMS
+	}
+	d := p.rule(alg, use, at)
+	if d.Verdict == Rejected {
+		return p.finish(d)
+	}
+	if n := curveBits(alg); n != 0 && use.isNew() && n < p.MinECBits {
+		d.Verdict, d.Reference = Rejected, "NIST SP 800-57 Part 1"
+		d.Reason = "curve of " + strconv.Itoa(n) + " bits is below " + strconv.Itoa(p.MinECBits)
+	}
 	k, ok := pub.(*rsa.PublicKey)
-	if !ok || d.Verdict == Rejected {
-		return d
+	if !ok {
+		return p.finish(d)
 	}
 	bits := k.N.BitLen()
 	limit := p.MinRSABitsExisting
 	if use.isNew() {
 		limit = p.MinRSABits
+	}
+	if at.IsZero() {
+		at = time.Now()
 	}
 	const reference = "NIST SP 800-131A"
 	switch maxBits := p.Limits.WithDefaults().MaxRSABits; {
@@ -288,13 +466,13 @@ func (p *Policy) CheckKey(pub crypto.PublicKey, use Use, at time.Time) Decision 
 		d.Verdict, d.Reference = Rejected, reference
 		d.Reason = "RSA modulus of " + strconv.Itoa(bits) + " bits is below " + strconv.Itoa(limit)
 	case bits > maxBits:
-		d.Verdict, d.Reference = Rejected, ""
+		d.Verdict, d.Reference = Rejected, "resource limit"
 		d.Reason = "RSA modulus exceeds " + strconv.Itoa(maxBits) + " bits"
-	case bits < 2048:
+	case bits < 2048 && (use.isNew() || p.RSAWeakFrom.IsZero() || !at.Before(p.RSAWeakFrom)):
 		d.Verdict, d.Reference = Flagged, reference
 		d.Reason = "RSA modulus below 2048 bits"
 	}
-	return d
+	return p.finish(d)
 }
 
 // KeyAlgorithm names the type of a public key of the standard library or of
@@ -441,6 +619,9 @@ func HashAlgorithm(h crypto.Hash) Algorithm {
 // Limits bounds the work done on untrusted input. A zero field means the
 // default given beside it.
 type Limits struct {
+	// MaxCertificateSize is the largest certificate in octets, for
+	// pkix.ParseOptions.MaxSize. Default 1 MiB.
+	MaxCertificateSize int
 	// MaxDepth is the deepest ASN.1 nesting. Default 64.
 	MaxDepth int
 	// MaxElements is the most elements in one ASN.1 constructed element.
@@ -519,6 +700,7 @@ func (l Limits) WithDefaults() Limits {
 		}
 	}
 	def(&l.MaxDepth, 64)
+	def(&l.MaxCertificateSize, 1<<20)
 	def(&l.MaxElements, 1<<20)
 	def(&l.MaxMessageOverhead, 16<<20)
 	def(&l.MaxSigners, 64)
@@ -576,23 +758,36 @@ func (p *Policy) AllowExistingMD5() {
 }
 
 // Standard returns the default policy. SHA-1 and MD5 are never used for new
-// data. SHA-1 is flagged when read, and rejected from 2031; MD5 is rejected
-// unless [Policy.AllowExistingMD5] is called. New RSA keys need 2048 bits and keys under 1024 bits are not read. CBC, which cannot
-// detect alteration, is flagged; 3DES and RC2 are read only and flagged.
+// data. SHA-1 is flagged when read at an instant from 2014 on and rejected
+// from 2031; on certificates and revocation data ([VerifyPKI]) it is flagged
+// from 2011 and rejected from 2017. MD5 is rejected unless
+// [Policy.AllowExistingMD5] is called. New RSA keys need 2048 bits and keys
+// under 1024 bits are not read; a shorter key than 2048 bits is flagged from
+// 2014. CBC, which cannot detect alteration, is flagged; 3DES, RC2, CAST5,
+// IDEA, Blowfish and Twofish are read only and flagged (see
+// [Policy.RefuseLegacyCiphers]); DES and RC4 are refused. New keys are
+// composites of ML-DSA-65 with Ed25519 and of ML-KEM-768 with X25519.
 func Standard() *Policy {
 	ok := Rule{New: Accepted, Existing: Accepted}
 	cbc := Rule{New: Flagged, Existing: Flagged, Reason: "CBC does not detect alteration", Reference: refCBC}
 	legacy := Rule{New: Rejected, Existing: Flagged, Reason: "legacy cipher, read only", Reference: refLegacy}
-	p := &Policy{MinRSABits: 2048, MinRSABitsExisting: 1024, Rules: map[Algorithm]Rule{
-		SHA1: {New: Rejected, Existing: Flagged, ExistingRejectedFrom: time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC),
-			Reason: "SHA-1 collisions are practical", Reference: refSHA1},
-		MD5:       {New: Rejected, Existing: Rejected, Reason: "MD5 collisions are practical", Reference: refMD5},
-		AES128CBC: cbc, AES192CBC: cbc, AES256CBC: cbc,
-		RSAOAEPSHA1:  {New: Flagged, Existing: Flagged, Reason: "SHA-1 is legacy, kept for readers that know no other RSAES-OAEP", Reference: refSHA1},
-		TripleDESCBC: legacy, RC2CBC: legacy,
-		DSA:  {New: Rejected, Existing: Flagged, Reason: "DSA is withdrawn for new signatures", Reference: "FIPS 186-5"},
-		P224: {New: Flagged, Existing: Accepted, Reason: "below 128-bit security", Reference: "NIST SP 800-57 Part 1"},
-	}}
+	broken := Rule{Reason: "broken cipher", Reference: "RFC 7465; RFC 8429"}
+	date := func(year int) time.Time { return time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC) }
+	p := &Policy{MinRSABits: 2048, MinRSABitsExisting: 1024, RSAWeakFrom: date(2014), MinECBits: 224,
+		MinPBKDF2Iterations: 1000, MinTagBytes: 12, QuantumAdvisory: true, Rules: map[Algorithm]Rule{
+			SHA1: {New: Rejected, Existing: Flagged, ExistingFlaggedFrom: date(2014), ExistingRejectedFrom: date(2031),
+				PKIFlaggedFrom: date(2011), PKIRejectedFrom: date(2017),
+				Reason: "SHA-1 collisions are practical", Reference: refSHA1},
+			MD5:       {New: Rejected, Existing: Rejected, Reason: "MD5 collisions are practical", Reference: refMD5},
+			AES128CBC: cbc, AES192CBC: cbc, AES256CBC: cbc,
+			RSAOAEPSHA1:  {New: Flagged, Existing: Flagged, Reason: "SHA-1 is legacy, kept for readers that know no other RSAES-OAEP", Reference: refSHA1},
+			TripleDESCBC: legacy, RC2CBC: legacy, TripleDES: legacy, CAST5: legacy, IDEA: legacy,
+			Blowfish: legacy, Twofish: legacy, DES: broken, RC4: broken,
+			DSA:       {New: Rejected, Existing: Flagged, Reason: "DSA is withdrawn for new signatures", Reference: "FIPS 186-5"},
+			P192:      {Reason: "below 112-bit security and not implemented", Reference: "NIST SP 800-131A"},
+			P224:      {New: Flagged, Existing: Accepted, Reason: "below 128-bit security", Reference: "NIST SP 800-57 Part 1"},
+			S2KSimple: {New: Rejected, Existing: Flagged, Reason: "an unsalted, single-pass key derivation", Reference: "RFC 9580 3.7.1.1"},
+		}}
 	// The composites of package composite, under the names of their drafts.
 	for _, a := range composite.SignatureAlgorithms() {
 		p.Rules[Algorithm(a.String())] = ok
@@ -602,9 +797,10 @@ func Standard() *Policy {
 	}
 	for _, a := range []Algorithm{SHA224, SHA256, SHA384, SHA512, SHA3_256, SHA3_384, SHA3_512, SHAKE256,
 		RSA, P256, P384, P521, Ed25519, Ed448, X25519, X448, MLKEM768, MLKEM1024, MLDSA65, MLDSA87,
+		AES, Camellia, ChaCha20,
 		AES128GCM, AES192GCM, AES256GCM, AES128CCM, AES192CCM, AES256CCM, ChaCha20Poly1305,
 		BrainpoolP256r1, BrainpoolP384r1, BrainpoolP512r1,
-		MLKEM512, MLDSA44} {
+		MLKEM512, MLDSA44, PBKDF2, S2KIterated, Argon2, Scrypt, BcryptPBKDF} {
 		p.Rules[a] = ok
 	}
 	for _, a := range []Algorithm{
@@ -613,14 +809,18 @@ func Standard() *Policy {
 		LMS, HSS, XMSS, XMSSMT} {
 		p.Rules[a] = ok
 	}
+	p.NewSignature, p.NewKEM = compositeSignature, compositeKEM
 	return p
 }
 
 // Strict returns a policy for new systems: no SHA-1, MD5, P-224, CBC or legacy
-// ciphers in any direction, RSA of 3072 bits for new data and 2048 to read.
+// ciphers in any direction, RSA of 3072 bits for new data and 2048 to read,
+// PBKDF2 of 100,000 iterations, 16-octet tags, and no flags: what Standard
+// would flag is rejected.
 func Strict() *Policy {
 	p := Standard()
-	p.MinRSABits, p.MinRSABitsExisting = 3072, 2048
+	p.MinRSABits, p.MinRSABitsExisting, p.MinECBits = 3072, 2048, 256
+	p.MinPBKDF2Iterations, p.MinTagBytes, p.FlagAsRejected = 100_000, 16, true
 	for a, r := range p.Rules {
 		if r.New != Accepted || r.Existing != Accepted {
 			r.New, r.Existing = Rejected, Rejected
@@ -630,17 +830,72 @@ func Strict() *Policy {
 	return p
 }
 
+// Permissive returns a policy for reading old data. It writes what Standard
+// writes. It reads whatever this module can verify or decrypt, without the
+// dated cut-offs, MD5 and RSA keys of 512 bits included, and tags of 4 octets;
+// what is weak is still flagged. Do not use it to decide whether to trust
+// data that someone else could have made recently.
+func Permissive() *Policy {
+	p := Standard()
+	p.AllowExistingMD5()
+	p.MinRSABitsExisting, p.MinTagBytes, p.QuantumAdvisory = 512, 4, false
+	p.RSAWeakFrom = time.Time{}
+	sha1 := p.Rules[SHA1]
+	sha1.ExistingFlaggedFrom, sha1.ExistingRejectedFrom = time.Time{}, time.Time{}
+	sha1.PKIFlaggedFrom, sha1.PKIRejectedFrom = time.Time{}, time.Time{}
+	p.Rules[SHA1] = sha1
+	p.NewSignature, p.NewKEM = Ed25519, X25519
+	return p
+}
+
 // CNSA2 returns a policy following the NSA Commercial National Security
 // Algorithm Suite 2.0: new data uses only ML-DSA-87, ML-KEM-1024, AES-256 and
 // SHA-384 or SHA-512. Existing data signed or encrypted with other sound
 // algorithms is still read and flagged.
+//
+// The suite also approves LMS and XMSS, for signing software and firmware
+// only; call [Policy.AllowFirmwareSigning] for that.
 func CNSA2() *Policy {
 	p := Strict()
-	keep := map[Algorithm]bool{MLDSA87: true, MLKEM1024: true, AES256GCM: true, SHA384: true, SHA512: true}
+	p.FlagAsRejected = false
+	p.NewSignature, p.NewKEM = MLDSA87, MLKEM1024
+	keep := map[Algorithm]bool{MLDSA87: true, MLKEM1024: true, AES: true, AES256GCM: true, SHA384: true, SHA512: true,
+		// Password-based derivations are judged on their cost.
+		PBKDF2: true, S2KIterated: true, Argon2: true, Scrypt: true, BcryptPBKDF: true}
 	for a, r := range p.Rules {
 		if !keep[a] && r.New != Rejected {
 			p.Rules[a] = Rule{New: Rejected, Existing: Flagged, Reason: "not in the CNSA 2.0 suite", Reference: refCNSA2}
 		}
 	}
 	return p
+}
+
+// AllowFirmwareSigning accepts LMS and XMSS, new and existing, as CNSA 2.0
+// does for signing software and firmware (CNSA 2.0 algorithm suite; its FAQ
+// approves LMS and XMSS of NIST SP 800-208 and not the multi-tree HSS and
+// XMSS^MT, which are left as they are; an HSS key of one level is an LMS key
+// for this purpose). The policy cannot tell what is being signed: use a policy
+// changed by this method for software and firmware only.
+//
+//	p := policy.CNSA2()
+//	p.AllowFirmwareSigning()
+func (p *Policy) AllowFirmwareSigning() {
+	if p.Rules == nil {
+		p.Rules = map[Algorithm]Rule{}
+	}
+	for _, a := range []Algorithm{LMS, XMSS} {
+		p.Rules[a] = Rule{New: Accepted, Existing: Accepted}
+	}
+}
+
+// RefuseLegacyCiphers rejects the legacy ciphers that are otherwise read and
+// flagged. No setting writes them. A package consults this for the ciphers it
+// judges through the policy; see its own options too.
+func (p *Policy) RefuseLegacyCiphers() {
+	if p.Rules == nil {
+		p.Rules = map[Algorithm]Rule{}
+	}
+	for _, a := range []Algorithm{TripleDESCBC, RC2CBC, TripleDES, CAST5, IDEA, Blowfish, Twofish} {
+		p.Rules[a] = Rule{Reason: "legacy ciphers are refused", Reference: refLegacy}
+	}
 }

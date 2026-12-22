@@ -1,0 +1,234 @@
+package inventory
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+
+	"recursiveai.org/go/onecrypto/cms"
+	"recursiveai.org/go/onecrypto/openpgp"
+	"recursiveai.org/go/onecrypto/openpgp/packet"
+	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/policy"
+	"recursiveai.org/go/onecrypto/sshkey"
+)
+
+func (f *fixer) reencrypt(data []byte) error {
+	if a, err := packet.DecodeArmor(data, nil); err == nil {
+		if a.Type != "PGP MESSAGE" {
+			return refuse(UnsupportedInput, "not an encrypted message")
+		}
+		return f.reencryptPGP(data, true)
+	}
+	if len(data) > 0 && data[0]&0x80 != 0 {
+		return f.reencryptPGP(data, false)
+	}
+	return f.reencryptCMS(data)
+}
+
+func (f *fixer) reencryptCMS(data []byte) error {
+	var label string
+	msg := data
+	if b, _ := pem.Decode(data); b != nil {
+		if b.Type != "CMS" && b.Type != "PKCS7" {
+			return refuse(UnsupportedInput, "not an encrypted message")
+		}
+		label, msg = b.Type, b.Bytes
+	}
+	ci, err := cms.ParseContentInfo(msg, f.q.Limits)
+	if err != nil {
+		return &FixError{UnsupportedInput, err}
+	}
+	o := &cms.EncryptOptions{Policy: f.policy}
+	// The new message is of the same kind, with AES-256.
+	if ci.ContentType.Equal(oidAuthEnveloped) {
+		ed, err := cms.ParseAuthEnvelopedData(msg, f.q.Limits)
+		if err != nil {
+			return &FixError{UnsupportedInput, err}
+		}
+		o.Cipher, o.ContentType = policy.AES256GCM, ed.ContentType
+	} else {
+		ed, err := cms.ParseEnvelopedData(msg, f.q.Limits)
+		if err != nil {
+			return &FixError{UnsupportedInput, err}
+		}
+		o.Cipher, o.ContentType = policy.AES256CBC, ed.ContentType
+		f.say("the content is in CBC mode, which carries no check: nothing shows whether the old message was altered")
+	}
+	if len(f.q.Recipients) == 0 {
+		return refuse(MissingInput, "no new recipient named")
+	}
+	if f.q.Key == "" || f.q.KeyCertificate == "" {
+		return refuse(MissingInput, "opening the message takes a key and its certificate")
+	}
+	var recipients []cms.Recipient
+	safe, classical := false, false
+	for _, name := range f.q.Recipients {
+		raw, err := f.read(name)
+		if err != nil {
+			return err
+		}
+		raw = derOf(raw, "CERTIFICATE")
+		cert, err := x509.ParseCertificate(raw)
+		if err != nil {
+			return &FixError{UnsupportedInput, err}
+		}
+		lossless, err := pkix.ParseCertificate(raw)
+		if err != nil {
+			return &FixError{UnsupportedInput, err}
+		}
+		switch policy.Classify(keyUse(lossless.PublicKey).AlgorithmInfo) {
+		case policy.PostQuantum, policy.Hybrid:
+			safe = true
+		default:
+			classical = true
+		}
+		recipients = append(recipients, cms.Recipient{Certificate: cert})
+	}
+	if !safe {
+		return refuse(UnsupportedTarget, "no recipient has a post-quantum key, so the new message would be no safer")
+	}
+	raw, err := f.read(f.q.KeyCertificate)
+	if err != nil {
+		return err
+	}
+	cert, err := x509.ParseCertificate(derOf(raw, "CERTIFICATE"))
+	if err != nil {
+		return &FixError{UnsupportedInput, err}
+	}
+	if raw, err = f.read(f.q.Key); err != nil {
+		return err
+	}
+	key, _, err := f.privateKey(raw)
+	if err != nil {
+		return err
+	}
+	// Nothing is returned unless the message's own check passes.
+	plain, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{Certificate: cert, Key: key}},
+		&cms.DecryptOptions{LegacyCiphers: true, Time: f.q.Time, Policy: f.policy})
+	if err != nil {
+		return failed(IntegrityFailure, err)
+	}
+	defer clear(plain)
+	out, err := cms.EncryptBytes(plain, recipients, o)
+	if err != nil {
+		return failed(UnsupportedTarget, err)
+	}
+	if label != "" {
+		out = pem.EncodeToMemory(&pem.Block{Type: label, Bytes: out})
+	}
+	if classical {
+		f.say("a recipient without a post-quantum key can still open the message: it stays exposed through that key")
+	}
+	f.say("encrypted to the new recipients only; attributes outside the content are not carried over")
+	f.add(sameSuffix, out, false)
+	return nil
+}
+
+// capped is a buffer that refuses to grow past a fix's input bound. The
+// buffer is not embedded, so that nothing fills it around Write.
+type capped struct{ b bytes.Buffer }
+
+func (c *capped) Write(p []byte) (int, error) {
+	if c.b.Len()+len(p) > maxInput {
+		return 0, errors.New("the message is too large to fix")
+	}
+	return c.b.Write(p)
+}
+
+func (f *fixer) reencryptPGP(data []byte, armored bool) error {
+	if len(f.q.Recipients) == 0 {
+		return refuse(MissingInput, "no new recipient named")
+	}
+	if f.q.Key == "" {
+		return refuse(MissingInput, "no key to open the message with")
+	}
+	if f.q.Target != "" {
+		return refuse(UnsupportedTarget, "the recipients of an OpenPGP message decide its algorithms, not a target")
+	}
+	keys, err := f.keyring(f.q.Key)
+	if err != nil {
+		return err
+	}
+	var to openpgp.Keyring
+	for _, name := range f.q.Recipients {
+		ring, err := f.keyring(name)
+		if err != nil {
+			return err
+		}
+		to = append(to, ring...)
+	}
+	var plain capped
+	defer func() { clear(plain.b.Bytes()) }()
+	result, err := openpgp.Decrypt(&plain, bytes.NewReader(data), keys,
+		&openpgp.DecryptOptions{Passphrase: f.passphraseFunc(), Policy: f.policy})
+	if err != nil {
+		return failed(IntegrityFailure, err)
+	}
+	// Only the content can be encrypted again, so a signature would be lost.
+	if len(result.Signatures) > 0 {
+		return refuse(UnsupportedInput, "the message is signed, and re-encrypting it would drop the signature")
+	}
+	var out bytes.Buffer
+	err = openpgp.Encrypt(&out, bytes.NewReader(plain.b.Bytes()), to, &openpgp.EncryptOptions{Armor: armored, Time: f.q.Time,
+		Policy: f.policy, Sign: openpgp.SignOptions{FileName: result.FileName, ModTime: result.ModTime, Text: result.Format != 'b'}})
+	if err != nil {
+		return failed(UnsupportedTarget, err)
+	}
+	f.add(sameSuffix, out.Bytes(), false)
+	return nil
+}
+
+// rotate replaces an SSH key. OpenSSH has no post-quantum host or user key
+// type, so Ed25519 is as far as one can go.
+func (f *fixer) rotate(data []byte) error {
+	if a, err := packet.DecodeArmor(data, nil); err == nil && a.Type != "" || len(data) > 0 && data[0]&0x80 != 0 {
+		return refuse(UnsupportedTarget, "rotating an OpenPGP key to a post-quantum one is not implemented")
+	}
+	if f.q.Target != "" && f.q.Target != "ed25519" {
+		return refuse(UnsupportedTarget, "OpenSSH has no post-quantum key type: ed25519 is the only target")
+	}
+	_, protected, err := f.privateKey(data)
+	if err != nil {
+		return err
+	}
+	comment := ""
+	if b, _ := pem.Decode(data); b != nil && b.Type == "OPENSSH PRIVATE KEY" {
+		old, err := sshkey.ParsePrivateKey(data, f.q.Password)
+		if err != nil {
+			return &FixError{UnsupportedInput, err}
+		}
+		comment = old.Comment
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return &FixError{UnsupportedTarget, err}
+	}
+	if err := f.policy.Check(policy.Ed25519, policy.Sign, f.q.Time).Err(); err != nil {
+		return &FixError{UnsupportedTarget, err}
+	}
+	passphrase, err := f.passphrase(protected)
+	if err != nil {
+		return err
+	}
+	private, err := sshkey.MarshalPrivateKey(key, comment, passphrase, nil)
+	if err != nil {
+		return failed(UnsupportedTarget, err)
+	}
+	public, err := sshkey.NewPublicKey(key.Public())
+	if err != nil {
+		return failed(UnsupportedTarget, err)
+	}
+	public.Comment = comment
+	line := public.MarshalAuthorizedKey()
+	if !bytes.HasSuffix(line, []byte("\n")) {
+		line = append(line, '\n')
+	}
+	f.say("new Ed25519 key; OpenSSH has no post-quantum key type")
+	f.add("", private, true)
+	f.add(".pub", line, false)
+	return nil
+}
