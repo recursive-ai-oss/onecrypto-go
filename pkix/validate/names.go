@@ -64,41 +64,168 @@ func subjectNames(n *node, target bool) []pkix.GeneralName {
 	return out
 }
 
+// preparedName is a name, or the base of a subtree, made ready once for any
+// number of comparisons.
+type preparedName struct {
+	name pkix.GeneralName
+	// ok is false for a name that cannot be compared.
+	ok bool
+	// host is the folded domain name or host, and local the local part of a
+	// mailbox. at marks a constraint that names a mailbox.
+	host, local string
+	at          bool
+	// rdns has one key for each relative name of a directoryName.
+	rdns []string
+	// size is what one comparison may read.
+	size int
+}
+
+// preparedConstraints is one set of name constraints made ready.
+type preparedConstraints struct {
+	permitted, excluded []preparedName
+	// size is the sum of the sizes of the bases.
+	size int
+	// broken says why the constraints cannot be evaluated.
+	broken string
+}
+
+func directoryKeys(p *preparedName) {
+	for _, r := range p.name.Directory.RDNs {
+		key := pkix.Name{RDNs: []pkix.RDN{r}}.MatchKey()
+		p.rdns = append(p.rdns, key)
+		p.size += len(key)
+	}
+}
+
+// prepareName readies a name of a certificate.
+func prepareName(g pkix.GeneralName) preparedName {
+	p := preparedName{name: g, size: len(g.Text) + len(g.IP)}
+	switch g.Kind {
+	case pkix.DNSName:
+		p.host = strings.ToLower(strings.TrimSuffix(g.Text, "."))
+		p.ok = constrainable(p.host)
+	case pkix.RFC822Name:
+		at := strings.LastIndexByte(g.Text, '@')
+		if at < 1 || strings.Count(g.Text, "@") != 1 && g.Text[0] != '"' || !constrainable(strings.ToLower(g.Text[at+1:])) {
+			break
+		}
+		p.local, p.host, p.ok = g.Text[:at], strings.ToLower(strings.TrimSuffix(g.Text[at+1:], ".")), true
+	case pkix.URIName:
+		u, err := url.Parse(g.Text)
+		if err != nil || u.Host == "" {
+			break
+		}
+		p.host = strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		_, err = netip.ParseAddr(p.host)
+		p.ok = err != nil && constrainable(p.host)
+	case pkix.IPAddress:
+		p.ok = len(g.IP) == 4 || len(g.IP) == 16
+	case pkix.DirectoryName:
+		directoryKeys(&p)
+		p.ok = true
+	case pkix.RegisteredID:
+		p.ok = true
+	}
+	// otherName, x400Address and ediPartyName have no defined subtrees.
+	return p
+}
+
+// prepareBase readies the base of a subtree.
+func prepareBase(g pkix.GeneralName) preparedName {
+	p := preparedName{name: g, size: len(g.Text) + len(g.IP)}
+	switch g.Kind {
+	case pkix.DNSName:
+		p.host = strings.ToLower(strings.TrimSuffix(g.Text, "."))
+	case pkix.RFC822Name:
+		if i := strings.LastIndexByte(g.Text, '@'); i >= 0 {
+			p.at, p.local, p.host = true, g.Text[:i], strings.ToLower(g.Text[i+1:])
+		} else {
+			p.host = strings.ToLower(g.Text)
+		}
+	case pkix.URIName:
+		p.host = strings.ToLower(g.Text)
+	case pkix.DirectoryName:
+		directoryKeys(&p)
+	}
+	return p
+}
+
+func (e *engine) constraints(nc *pkix.NameConstraints) *preparedConstraints {
+	if c, ok := e.nameConstraints[nc]; ok {
+		return c
+	}
+	c := &preparedConstraints{}
+	add := func(list []preparedName, subtrees []pkix.GeneralSubtree) []preparedName {
+		for _, t := range subtrees {
+			switch {
+			case t.Minimum != 0 || t.Maximum != nil:
+				c.broken = "a subtree with minimum or maximum cannot be evaluated"
+			case t.Base.Kind == pkix.IPAddress && !validSubnet(t.Base.IP):
+				c.broken = "an iPAddress constraint is not an address and a mask"
+			}
+			p := prepareBase(t.Base)
+			c.size += p.size
+			list = append(list, p)
+		}
+		return list
+	}
+	c.permitted = add(nil, nc.Permitted)
+	c.excluded = add(nil, nc.Excluded)
+	e.nameConstraints[nc] = c
+	return c
+}
+
+// names returns the names of the certificate, prepared once.
+func (n *node) names(target bool) []preparedName {
+	i := 0
+	if target {
+		i = 1
+	}
+	if n.prepared[i] == nil {
+		list := []preparedName{}
+		for _, g := range subjectNames(n, target) {
+			list = append(list, prepareName(g))
+		}
+		n.prepared[i] = list
+	}
+	return n.prepared[i]
+}
+
 // checkNames holds the names of one certificate to every set of constraints
-// above it.
-func checkNames(a *attempt, p int, n *node, constraints []*pkix.NameConstraints, budget *int) {
+// above it. The budget is spent by comparisons and by the octets they read.
+func (e *engine) checkNames(a *attempt, p int, n *node, constraints []*pkix.NameConstraints, budget *int) {
 	const ref = "RFC 5280 6.1.3 (b)"
 	info := n.read()
 	fail := func(why string) { a.fail(RuleNameConstraints, p, ref, why) }
 	if slices.ContainsFunc(info.broken, oidSubjectAltName.Equal) {
 		fail("the subject alternative name cannot be read, so it cannot be held to the constraints")
 	}
-	names := subjectNames(n, p == 0)
+	names := n.names(p == 0)
 	for _, nc := range constraints {
-		for _, t := range slices.Concat(nc.Permitted, nc.Excluded) {
-			if t.Minimum != 0 || t.Maximum != nil {
-				fail("a subtree with minimum or maximum cannot be evaluated")
-				return
-			}
-			if t.Base.Kind == pkix.IPAddress && !validSubnet(t.Base.IP) {
-				fail("an iPAddress constraint is not an address and a mask")
-				return
-			}
+		c := e.constraints(nc)
+		if c.broken != "" {
+			fail(c.broken)
+			return
 		}
-		for _, g := range names {
-			*budget -= len(nc.Permitted) + len(nc.Excluded) + 1
-			if *budget < 0 {
+		count := len(c.permitted) + len(c.excluded)
+		for i := range names {
+			g := &names[i]
+			cost := int64(count+1) + (int64(g.size)*int64(count)+int64(c.size))/64
+			if cost > int64(*budget) {
+				*budget = -1
 				fail("too many name comparisons")
 				a.add(RuleLimit, Undecided, p, ref, "too many name comparisons")
 				return
 			}
+			*budget -= int(cost)
 			constrained, permitted := false, false
-			for _, t := range nc.Permitted {
-				if !sameForm(g, t.Base) {
+			for j := range c.permitted {
+				t := &c.permitted[j]
+				if !sameForm(g.name, t.name) {
 					continue
 				}
 				constrained = true
-				ok, evaluated := within(g, t.Base, false)
+				ok, evaluated := within(g, t, false)
 				if !evaluated {
 					fail("a name cannot be evaluated against the constraints")
 				}
@@ -107,11 +234,12 @@ func checkNames(a *attempt, p int, n *node, constraints []*pkix.NameConstraints,
 			if constrained && !permitted {
 				fail("a name is outside the permitted subtrees")
 			}
-			for _, t := range nc.Excluded {
-				if !sameForm(g, t.Base) {
+			for j := range c.excluded {
+				t := &c.excluded[j]
+				if !sameForm(g.name, t.name) {
 					continue
 				}
-				in, evaluated := within(g, t.Base, true)
+				in, evaluated := within(g, t, true)
 				if !evaluated {
 					fail("a name cannot be evaluated against the constraints")
 				} else if in {
@@ -151,71 +279,47 @@ func validSubnet(b []byte) bool {
 // within reports whether g falls in the subtree of base. evaluated is false
 // when that cannot be told. excluded asks whether any name g stands for could
 // fall in it, which matters for wildcards.
-func within(g, base pkix.GeneralName, excluded bool) (in, evaluated bool) {
-	switch g.Kind {
+func within(g, base *preparedName, excluded bool) (in, evaluated bool) {
+	if !g.ok {
+		return false, false
+	}
+	switch g.name.Kind {
 	case pkix.DNSName:
-		name := strings.ToLower(strings.TrimSuffix(g.Text, "."))
-		if !constrainable(name) {
-			return false, false
-		}
-		c := strings.ToLower(strings.TrimSuffix(base.Text, "."))
-		if inDomain(name, c) {
+		if inDomain(g.host, base.host) {
 			return true, true
 		}
 		// "*.example.com" also stands for "host.example.com".
-		if rest, wild := strings.CutPrefix(name, "*."); excluded && wild {
-			label, parent, ok := strings.Cut(c, ".")
+		if rest, wild := strings.CutPrefix(g.host, "*."); excluded && wild {
+			label, parent, ok := strings.Cut(base.host, ".")
 			return ok && label != "" && parent == rest, true
 		}
 		return false, true
 	case pkix.RFC822Name:
-		at := strings.LastIndexByte(g.Text, '@')
-		if at < 1 || strings.Count(g.Text, "@") != 1 && g.Text[0] != '"' || !constrainable(strings.ToLower(g.Text[at+1:])) {
-			return false, false
-		}
-		local, host := g.Text[:at], strings.ToLower(strings.TrimSuffix(g.Text[at+1:], "."))
-		if i := strings.LastIndexByte(base.Text, '@'); i >= 0 {
+		if base.at {
 			// A leading "@" names every mailbox at the host.
-			return (i == 0 || local == base.Text[:i]) && host == strings.ToLower(base.Text[i+1:]), true
+			return (base.local == "" || g.local == base.local) && g.host == base.host, true
 		}
-		return inHost(host, strings.ToLower(base.Text)), true
+		return inHost(g.host, base.host), true
 	case pkix.URIName:
-		u, err := url.Parse(g.Text)
-		if err != nil || u.Host == "" {
-			return false, false
-		}
-		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-		if _, err := netip.ParseAddr(host); err == nil || !constrainable(host) {
-			return false, false
-		}
-		return inHost(host, strings.ToLower(base.Text)), true
+		return inHost(g.host, base.host), true
 	case pkix.IPAddress:
-		if len(g.IP) != 4 && len(g.IP) != 16 {
-			return false, false
-		}
-		if len(base.IP) != 2*len(g.IP) {
+		ip, subnet := g.name.IP, base.name.IP
+		if len(subnet) != 2*len(ip) {
 			return false, true
 		}
-		mask := base.IP[len(g.IP):]
-		for i := range g.IP {
-			if g.IP[i]&mask[i] != base.IP[i]&mask[i] {
+		mask := subnet[len(ip):]
+		for i := range ip {
+			if ip[i]&mask[i] != subnet[i]&mask[i] {
 				return false, true
 			}
 		}
 		return true, true
 	case pkix.DirectoryName:
-		n := len(base.Directory.RDNs)
-		if n > len(g.Directory.RDNs) {
-			return false, true
-		}
-		return pkix.Name{RDNs: g.Directory.RDNs[:n]}.Match(base.Directory), true
+		n := len(base.rdns)
+		return n <= len(g.rdns) && slices.Equal(g.rdns[:n], base.rdns), true
 	case pkix.RegisteredID:
-		if g.OID.Equal(base.OID) {
-			return true, true
-		}
-		return false, true
+		return g.name.OID.Equal(base.name.OID), true
 	}
-	// otherName, x400Address and ediPartyName have no defined subtrees.
 	return false, false
 }
 

@@ -6,7 +6,12 @@ package tsp
 import (
 	"bytes"
 	"crypto"
+	_ "crypto/md5" // Old time-stamps are read with the digest they used.
 	"crypto/rand"
+	_ "crypto/sha1" // Likewise.
+	_ "crypto/sha256"
+	_ "crypto/sha3"
+	_ "crypto/sha512"
 	"encoding/asn1"
 	"math/big"
 	"strings"

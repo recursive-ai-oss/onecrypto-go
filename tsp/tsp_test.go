@@ -98,7 +98,7 @@ func TestClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := tsp.VerifyToken(token, &tsp.VerifyOptions{SignatureOnly: true})
+	r, err := tsp.VerifyTokenDigest(token, crypto.SHA256, digest[:], &tsp.VerifyOptions{SignatureOnly: true})
 	if err != nil || string(r.Info.Digest) != string(digest[:]) {
 		t.Fatal(err)
 	}

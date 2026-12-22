@@ -8,6 +8,16 @@
 // and reference time given: nothing is fetched and no file is read. A program
 // that can fetch missing data passes a [Source] to [ValidateContext].
 //
+// Revocation data that was supplied and could not be read, because a work limit
+// was reached, its signature algorithm cannot be checked or is refused by the
+// policy, or it holds something that is not processed, is never passed over:
+// unless a revocation was found, the status is unknown and the verdict is not
+// Valid, whatever [Options.Revocation] and [Options.AllowUnknownRevocation]
+// say.
+//
+// As RFC 5280 6.3.3 (f) permits, any certificate under the path's anchor that
+// has a CA's name, and cRLSign or no key usage, may sign that CA's lists.
+//
 // The result is a [Report]. Chain, usage and revocation are separate answers:
 // a certificate whose revocation status is not known is reported as unknown,
 // never as good, whether or not the caller required it.
@@ -35,6 +45,13 @@ type Anchor struct {
 	Certificate *pkix.Certificate
 	Name        pkix.Name
 	PublicKey   pkix.PublicKeyInfo
+	// IssueWithoutCA lets a certificate that is not a CA certificate issue
+	// certificates below it: one whose basic constraints say cA false, or a
+	// version 3 one without them. Without it such an anchor is trusted for
+	// itself only, so that a pinned server or time-stamping certificate does
+	// not become an authority. An anchor given as a name and key always
+	// issues (RFC 5937).
+	IssueWithoutCA bool
 }
 
 // Anchors returns one anchor for each certificate. Nil entries are skipped.
@@ -105,7 +122,7 @@ type Limits struct {
 	MaxPaths          int // complete paths validated. Default 32.
 	MaxPolicyNodes    int // nodes of the policy graph. Default 4000.
 	MaxNameChecks     int // comparisons of names with constraints per path. Default 2000000.
-	MaxRevocationData int // CRLs and responses considered per certificate. Default 64.
+	MaxRevocationData int // verified CRLs and responses about one certificate. Default 64.
 	MaxSourceRounds   int // rounds of asking a Source. Default 8.
 }
 
@@ -346,6 +363,15 @@ type Revocation struct {
 	CRLs    []*pkix.CRL
 	OCSP    []*pkix.OCSPBasicResponse
 	Signers []*pkix.Certificate
+
+	// unread says why supplied data about the certificate could not be read,
+	// and limited that a work limit was the reason. Either keeps a status
+	// that is not Revoked at Unknown.
+	unread  string
+	limited bool
+	// unchecked means Good rests on a responder whose own status is not known,
+	// and compromised that a revocation found names a compromise.
+	unchecked, compromised bool
 }
 
 // Certificate is one member of a path.
@@ -417,7 +443,7 @@ func (r *Report) Err() error {
 }
 
 // Error says why a path was not accepted. It matches onecrypto.ErrLimit when a
-// limit stopped the search, onecrypto.ErrTampered when a signature is wrong,
+// limit left the answer open, onecrypto.ErrTampered when a signature is wrong,
 // and otherwise onecrypto.ErrPolicy.
 type Error struct{ Report *Report }
 
@@ -437,7 +463,7 @@ func (e *Error) Error() string {
 // Is reports whether target is the category of the error.
 func (e *Error) Is(target error) bool {
 	switch {
-	case e.Report != nil && e.Report.LimitReached:
+	case e.Report != nil && e.Report.LimitReached && e.Report.Verdict == Indeterminate:
 		return target == errs.ErrLimit
 	case e.Report != nil && e.Report.Failed(RuleSignature):
 		return target == errs.ErrTampered
