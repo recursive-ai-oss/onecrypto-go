@@ -8,6 +8,19 @@
 // Nothing is ever fetched. Trust anchors, further certificates, revocation
 // lists and OCSP responses come from the caller in [VerifyOptions] or from the
 // signature itself, and time-stamps from a [Timestamper] the caller supplies.
+// Anchors are either VerifyOptions.Roots or the services of the EU Trusted
+// Lists of package ades/trustlist. Paths, revocation and time-stamps are
+// checked by packages pkix/validate and tsp.
+//
+// # Proofs of existence
+//
+// A signature is judged at the earliest time it is proven to have existed: that
+// of a time-stamp over it that passed, or of a proof the caller vouches for,
+// and otherwise the time of verification. A certificate revoked after that
+// time does not make the signature fail, whatever the reason of the
+// revocation (EN 319 102-1 section 5.5.4). A time-stamp that does not pass,
+// for example one over other data, is set aside: it proves nothing, and the
+// signature is judged without it.
 //
 // # Verdicts
 //
@@ -21,8 +34,7 @@
 //
 // Time-stamps on data objects, counter-signatures, the contents of a signature
 // policy, attribute certificates and the distributed form of the archive
-// time-stamp are not evaluated. Trusted Lists and qualification are outside
-// this package.
+// time-stamp are not evaluated.
 package ades
 
 import (
@@ -32,6 +44,7 @@ import (
 	"strconv"
 	"time"
 
+	"recursiveai.org/go/onecrypto/ades/trustlist"
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/policy"
@@ -114,6 +127,47 @@ const (
 	RevokedNoProof               SubIndication = "REVOKED_NO_POE"
 	RevokedCANoProof             SubIndication = "REVOKED_CA_NO_POE"
 	RevocationDataNotYetObtained SubIndication = "TRY_LATER"
+	NotYetValid                  SubIndication = "NOT_YET_VALID"
+	SignaturePolicyNotAvailable  SubIndication = "SIGNATURE_POLICY_NOT_AVAILABLE"
+)
+
+// ValidationProcess is which of the validation processes of EN 319 102-1 is
+// run.
+type ValidationProcess uint8
+
+// The processes.
+const (
+	// ProcessAutomatic uses what the signature carries: it is
+	// ProcessLongTerm, which comes to the others for a signature with fewer
+	// time-stamps.
+	ProcessAutomatic ValidationProcess = iota
+	// ProcessBasic judges at the time of verification: time-stamps and proofs
+	// of existence are not used (section 5.3).
+	ProcessBasic
+	// ProcessWithTime also uses signature time-stamps and proofs of existence
+	// (section 5.5).
+	ProcessWithTime
+	// ProcessLongTerm also uses archive time-stamps (section 5.6).
+	ProcessLongTerm
+)
+
+// Qualification is what a signature is under Regulation (EU) 910/2014,
+// decided from EU Trusted Lists (ETSI TS 119 615). The empty value means that
+// none were given.
+type Qualification string
+
+// The qualifications. AdES is an advanced signature, QC one made with a
+// qualified certificate, and QES a qualified signature, made with a qualified
+// certificate on a qualified device; a seal is that of a legal person.
+const (
+	QES                        Qualification = "QES"
+	AdESQC                     Qualification = "AdES-QC"
+	AdES                       Qualification = "AdES"
+	QESeal                     Qualification = "QESeal"
+	AdESealQC                  Qualification = "AdESeal-QC"
+	AdESeal                    Qualification = "AdESeal"
+	QualificationNotValid      Qualification = "not-valid"
+	QualificationIndeterminate Qualification = "indeterminate"
 )
 
 // Check is the outcome of one question about a signature. The zero value is
@@ -178,11 +232,16 @@ func (f TimestamperFunc) Timestamp(ctx context.Context, hash crypto.Hash, digest
 
 // VerifyOptions holds what to trust, the evidence the caller has, and what to
 // require. The zero value trusts nothing: no signature is TotalPassed without
-// Roots.
+// Roots or TrustedLists.
 type VerifyOptions struct {
 	// Roots are the trust anchors, for signers and for time-stamping
 	// authorities.
 	Roots []*x509.Certificate
+	// TrustedLists, when not nil, is the only source of trust, in place of
+	// Roots: certificates chain to the services that were granted at the time
+	// judged, and each signature is given a Qualification. Time-stamping
+	// authorities chain to certification or time-stamping services.
+	TrustedLists *trustlist.Set
 	// Certificates are untrusted certificates that may be the signer's or
 	// complete a path, besides those in the signature.
 	Certificates []*x509.Certificate
@@ -211,6 +270,39 @@ type VerifyOptions struct {
 	RequireManifests bool
 	// Limits bounds the XML reader.
 	Limits xmldsig.Limits
+
+	// Process is the validation process of EN 319 102-1.
+	Process ValidationProcess
+	// Proofs are times at which the caller knows the signatures existed, for
+	// example from an archive of its own. They are believed as they are: give
+	// only what is proven to the caller, never a time the signer claims.
+	Proofs []time.Time
+	// KnownPolicies, when not nil, are the identifiers of the signature
+	// policies the caller holds. A signature naming another is Indeterminate.
+	// The contents of policies are not evaluated.
+	KnownPolicies []string
+	// RequireSigningTime refuses a signature without a signed signing time.
+	RequireSigningTime bool
+	// AllowUnreferencedCertificate accepts a signature that signs no reference
+	// to its certificate, and takes the certificate from KeyInfo. Anyone can
+	// then swap in another certificate for the same key, so the signature does
+	// not say which of them the signer meant.
+	AllowUnreferencedCertificate bool
+	// ClockSkew is how far the clocks of time-stamping authorities and issuers
+	// may be from the caller's. Zero means five minutes, negative none.
+	ClockSkew time.Duration
+	// MaxTimestamps is the most time-stamps of one signature. Zero means 32.
+	MaxTimestamps int
+}
+
+func (o *VerifyOptions) skew() time.Duration {
+	switch {
+	case o.ClockSkew < 0:
+		return 0
+	case o.ClockSkew == 0:
+		return 5 * time.Minute
+	}
+	return o.ClockSkew
 }
 
 func (o *VerifyOptions) clone() VerifyOptions {
