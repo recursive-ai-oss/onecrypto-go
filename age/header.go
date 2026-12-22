@@ -167,9 +167,13 @@ func marshalHeader(stanzas []*Stanza) ([]byte, error) {
 	return append(out, macLineStart...), nil
 }
 
-func appendMAC(signed, fileKey []byte) []byte {
-	mac := b64.EncodeToString(headerMAC(signed, fileKey))
-	return append(append(append(signed, ' '), mac...), '\n')
+func appendMAC(signed, fileKey []byte) ([]byte, error) {
+	sum, err := headerMAC(signed, fileKey)
+	if err != nil {
+		return nil, err
+	}
+	mac := b64.EncodeToString(sum)
+	return append(append(append(signed, ' '), mac...), '\n'), nil
 }
 
 // open returns a reader of the binary file, taking off the armor if there is

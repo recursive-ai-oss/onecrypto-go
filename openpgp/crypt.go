@@ -279,14 +279,18 @@ func Decrypt(dst io.Writer, msg io.Reader, keys Keyring, opts *DecryptOptions) (
 }
 
 // DecryptBytes is Decrypt for data in memory. It returns no content with an
-// error.
+// error. It holds at most the MaxContentSize of the policy, and fails with an
+// error matching onecrypto.ErrLimit on a longer content, however small the
+// compressed message: use Decrypt for more.
 func DecryptBytes(msg []byte, keys Keyring, opts *DecryptOptions) ([]byte, *DecryptResult, error) {
-	var b bytes.Buffer
-	r, err := Decrypt(&b, bytes.NewReader(msg), keys, opts)
+	d := newDecryption(keys, opts)
+	content := held{max: d.v.limits.MaxContentSize}
+	r, err := d.run(&content, bytes.NewReader(msg))
 	if err != nil {
+		clear(content.b.Bytes())
 		return nil, r, err
 	}
-	return b.Bytes(), r, nil
+	return content.b.Bytes(), r, nil
 }
 
 // DecryptSessionKey recovers the session key of a message without decrypting

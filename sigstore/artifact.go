@@ -198,30 +198,31 @@ const inTotoPayload = "application/vnd.in-toto+json"
 // envelopeNames checks that the signed envelope is about the artifact. Without
 // this, a genuine attestation by the right signer would verify with any file.
 // An in-toto statement must list the artifact among its subjects; any other
-// payload must be the artifact.
-func envelopeNames(e *Envelope, c content, limits policy.Limits) error {
+// payload must be the artifact. It returns the predicateType of a statement.
+func envelopeNames(e *Envelope, c content, limits policy.Limits) (string, error) {
 	mismatch := errs.New(errs.ErrTampered, "sigstore: the signed envelope is not about this artifact")
 	if e.PayloadType != inTotoPayload {
 		if d := c.digests[crypto.SHA256]; d != nil && bytes.Equal(d, hashOf(crypto.SHA256, e.Payload)) {
-			return nil
+			return "", nil
 		}
 		for _, h := range artifactHashes[1:] {
 			if d := c.digests[h]; d != nil && bytes.Equal(d, hashOf(h, e.Payload)) {
-				return nil
+				return "", nil
 			}
 		}
-		return mismatch
+		return "", mismatch
 	}
 	doc, err := parseJSON(e.Payload, limits, "in-toto statement")
 	if err != nil {
-		return err
+		return "", err
 	}
 	// The predicate and future members are the statement's own business; only
 	// the type and the subjects are read.
 	statement, _ := doc.(map[string]any)
 	if t, _ := statement["_type"].(string); t != "https://in-toto.io/Statement/v1" && t != "https://in-toto.io/Statement/v0.1" {
-		return unsupported("in-toto statement type")
+		return "", unsupported("in-toto statement type")
 	}
+	predicate, _ := statement["predicateType"].(string)
 	subjects, _ := statement["subject"].([]any)
 	for _, s := range subjects {
 		subject, _ := s.(map[string]any)
@@ -239,8 +240,8 @@ func envelopeNames(e *Envelope, c content, limits policy.Limits) error {
 			}
 		}
 		if matched && !differs {
-			return nil
+			return predicate, nil
 		}
 	}
-	return mismatch
+	return predicate, mismatch
 }

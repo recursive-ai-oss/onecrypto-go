@@ -108,6 +108,10 @@ type Report struct {
 	// Subject and Issuer are the identity in the signing certificate, empty
 	// for a bare key.
 	Subject, Issuer string
+	// PayloadType is the type of the signed envelope, empty for a signature of
+	// the artifact itself. PredicateType is what an in-toto statement says it
+	// states about the artifact. Verification judges neither.
+	PayloadType, PredicateType string
 	// IdentityChecked is true when Subject and Issuer, or the key, matched
 	// what the caller asked for. It is false under AnyIdentity: the signature
 	// is then by whoever the certificate names, which anyone with an account

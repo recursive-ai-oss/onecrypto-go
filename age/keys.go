@@ -1,7 +1,7 @@
 package age
 
 import (
-	"bufio"
+	"bytes"
 	"io"
 	"strings"
 
@@ -99,25 +99,30 @@ func ParseIdentity(s string) (NativeIdentity, error) {
 // ParseIdentities reads an identity file: one identity to a line, with empty
 // lines and lines starting with # ignored.
 func ParseIdentities(src io.Reader) ([]NativeIdentity, error) {
-	lines := bufio.NewScanner(io.LimitReader(src, maxIdentityFile+1))
+	data, err := io.ReadAll(io.LimitReader(src, maxIdentityFile+1))
+	defer clear(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxIdentityFile {
+		return nil, errs.New(errs.ErrLimit, "age: identity file too large")
+	}
 	var out []NativeIdentity
-	size := 0
-	for lines.Scan() {
-		if size += len(lines.Bytes()) + 1; size > maxIdentityFile+1 || len(out) >= maxIdentities {
-			return nil, errs.New(errs.ErrLimit, "age: identity file too large")
-		}
-		line := strings.TrimSpace(lines.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+	for rest := data; len(rest) > 0; {
+		var raw []byte
+		raw, rest, _ = bytes.Cut(rest, []byte("\n"))
+		raw = bytes.TrimSpace(raw)
+		if len(raw) == 0 || raw[0] == '#' {
 			continue
 		}
-		id, err := ParseIdentity(line)
+		if len(out) >= maxIdentities {
+			return nil, errs.New(errs.ErrLimit, "age: too many identities")
+		}
+		id, err := ParseIdentity(string(raw))
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, id)
-	}
-	if err := lines.Err(); err != nil {
-		return nil, err
 	}
 	if len(out) == 0 {
 		return nil, malformed("identity file: no identity")

@@ -3,6 +3,8 @@
 - `rfc9579-*.p12`: the examples of RFC 9579 appendix A (password `1234`), from https://www.rfc-editor.org/rfc/rfc9579.txt (SHA-256 `27bf666d6f33d3a0d7540454142dcef69ae935fc4b782ba8fb4a258a3214f872`); A.4 to A.6 are invalid. IETF Trust Legal Provisions.
 - `openssl-*.p12` were written by the OpenSSL 3.5.9 `pkcs12 -export` command from a key made for these tests (password `secret`, empty, or `pässwörd €`), and `leaf.der` is its certificate.
 
+- `openssl-legacy.p12` was written the same way by OpenSSL 3.5.5 with `-legacy` (RC2-40, triple DES and a SHA-1 MAC, password `secret`).
+
 | File | SHA-256 |
 |---|---|
 | `leaf.der` | `f69a163818fabfe278f9e8664f6a71ffadb91ec765dfb879db642fb9d9a713db` |
@@ -16,3 +18,4 @@
 | `rfc9579-a4.p12` | `cc6c9709db9a96e5e04dfd740d5a739decb4a9b6605694cda1c4958179d58b0f` |
 | `rfc9579-a5.p12` | `b03af0abd2075652ed4f17fb014a1b2f7d4f61f3071931dba45e43b13c9a7ffd` |
 | `rfc9579-a6.p12` | `d2925861db528cbb14d99d8b0073b203ae1577912430058516b70033c0edc9d0` |
+| `openssl-legacy.p12` | `3b244e438f74cf4557b7b427725a2eaa0b1e06875f79abaed7a9612b45ab785d` |

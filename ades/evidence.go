@@ -25,11 +25,11 @@ type validator interface {
 	// path judges a certificate and the path to a trust anchor.
 	path(leaf *certificate, q pathQuery) pathResult
 	// token checks a time-stamp token, the signature on it and that it is over
-	// what covered returns, under the algorithms accepted at at. It does not
+	// what covered gives the digest of, under the algorithms accepted at at. It does not
 	// judge the path of the authority. The token is returned with the error
 	// when only its imprint is wrong. covered is called only for a token that
 	// is otherwise in order.
-	token(der []byte, covered func() ([]byte, error), at time.Time) (*token, error)
+	token(der []byte, covered stamped, at time.Time) (*token, error)
 }
 
 // Bounds on what one signature may bring along.
@@ -287,6 +287,9 @@ type pathResult struct {
 	err        error
 	revocation RevocationStatus
 	revokedAt  time.Time
+	// curtailed is set when a work limit left the status open: revocation
+	// data was not read, which no option allows.
+	curtailed bool
 	// crls, ocsps and signers are what settled the status of the path.
 	crls    []*crlItem
 	ocsps   []*ocspItem
@@ -332,7 +335,7 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 	}
 	// RFC 5280 section 4.2.1.3: a key usage extension must allow signing.
 	usage, present, err := leaf.full.KeyUsage()
-	if err != nil || present && usage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
+	if err != nil || present && !(v.opts.AllowAnyKeyUsage && q.purpose == forSigning) && usage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
 		r.status, r.sub, r.err = ChainUntrusted, ChainConstraintsFailure, refused("the key usage of the certificate does not allow signing")
 		return r
 	}
@@ -432,6 +435,12 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 			if c := v.held(x); c != nil && !slices.Contains(r.signers, c) {
 				r.signers = append(r.signers, c)
 			}
+		}
+	}
+	if report.LimitReached && r.revocation != RevocationRevoked {
+		r.curtailed, r.revocation = true, RevocationUnknown
+		if r.status == ChainTrusted {
+			r.sub, r.err = RevocationDataNotYetObtained, limited("work on revocation data")
 		}
 	}
 	if v.ev.unread != nil && r.revocation != RevocationRevoked {
