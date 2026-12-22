@@ -1,6 +1,7 @@
 package ades_test
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -396,4 +397,45 @@ func FuzzVerifyXAdES(f *testing.F) {
 			}
 		}
 	})
+}
+
+// An implied policy is written in the place the schema gives it, by one-call
+// and two-phase signing, and read back.
+func TestSignaturePolicyImplied(t *testing.T) {
+	p := newPKI(t)
+	options := p.options(ades.LevelB)
+	options.SignaturePolicyImplied, options.ClaimedRoles = true, []string{"Clerk"}
+	prepared, err := ades.PrepareXAdES([]byte(invoice), p.signer, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	twoPhase, err := prepared.Sign(p.signer.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, signed := range map[string][]byte{"one call": p.sign(t, invoice, options), "two phases": twoPhase.Bytes()} {
+		s, err := one(t, signed, p.trust())
+		if err != nil || !s.SignaturePolicyImplied || s.SignaturePolicyID != "" {
+			t.Fatal(name, err, s.SignaturePolicyImplied, s.SignaturePolicyID)
+		}
+		// EN 319 132-1 annex A: the order in SignedSignatureProperties.
+		last := -1
+		for _, element := range []string{"<xades:SigningCertificateV2>",
+			"<xades:SignaturePolicyIdentifier><xades:SignaturePolicyImplied></xades:SignaturePolicyImplied></xades:SignaturePolicyIdentifier>",
+			"<xades:SignerRoleV2>"} {
+			i := bytes.Index(signed, []byte(element))
+			if i <= last {
+				t.Fatal(name, "missing or out of order:", element)
+			}
+			last = i
+		}
+	}
+
+	options.SignaturePolicy = &ades.SignaturePolicy{ID: "urn:oid:1.2.3", Hash: crypto.SHA256, Digest: make([]byte, 32)}
+	if _, err := ades.SignXAdES(context.Background(), []byte(invoice), p.signer, options); !errors.Is(err, onecrypto.ErrFormat) {
+		t.Error("both, one call:", err)
+	}
+	if _, err := ades.PrepareXAdES([]byte(invoice), p.signer, options); !errors.Is(err, onecrypto.ErrFormat) {
+		t.Error("both, two phases:", err)
+	}
 }
