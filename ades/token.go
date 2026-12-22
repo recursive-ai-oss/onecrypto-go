@@ -27,6 +27,16 @@ func (v *standardValidator) token(data []byte, covered func() ([]byte, error), a
 	if len(data) > maxToken {
 		return nil, limited("time-stamp token size")
 	}
+	// Only what reads as a signed message is worth the work of putting
+	// together what it should be over.
+	sd, err := cms.ParseSignedData(data, v.opts.Policy.Limits)
+	if err != nil {
+		return nil, err
+	}
+	input, err := covered()
+	if err != nil {
+		return nil, err
+	}
 	o := &tsp.VerifyOptions{SignatureOnly: true, Validate: validate.Options{Policy: v.opts.Policy, Time: v.opts.Time}}
 	for _, c := range v.ev.certs {
 		o.Certificates = append(o.Certificates, c.full)
@@ -40,10 +50,6 @@ func (v *standardValidator) token(data []byte, covered func() ([]byte, error), a
 		if e.Critical {
 			return nil, unsupported("critical time-stamp extension")
 		}
-	}
-	sd, err := cms.ParseSignedData(data, v.opts.Policy.Limits)
-	if err != nil {
-		return nil, err
 	}
 	for _, c := range sd.Certificates {
 		if _, err := v.ev.addCertificate(c.Raw, true); err != nil {
@@ -65,12 +71,6 @@ func (v *standardValidator) token(data []byte, covered func() ([]byte, error), a
 		return nil, unsupported("time-stamp imprint algorithm")
 	}
 	if err := v.opts.Policy.Check(policy.HashAlgorithm(hash), policy.Verify, at).Err(); err != nil {
-		return t, err
-	}
-	// Only a token that reads and verifies is worth the work of putting
-	// together what it should be over.
-	input, err := covered()
-	if err != nil {
 		return t, err
 	}
 	if subtle.ConstantTimeCompare(digest(hash, input), report.Info.Digest) != 1 {
