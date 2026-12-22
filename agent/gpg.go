@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,7 +52,8 @@ type GPGOptions struct {
 	Timeout time.Duration
 	// StandInSecret, of at least 16 octets, is used by [GPGRSAKey.Decrypt] in
 	// place of the secret it otherwise derives from the key itself. Leave it
-	// nil.
+	// nil, except for keys on a smart card or token, from which no secret can
+	// be derived: see [GPGRSAKey.Decrypt].
 	StandInSecret []byte
 }
 
@@ -469,31 +471,34 @@ func (k *gpgKey) pksign(hash crypto.Hash, input []byte, algorithm string) (*sexp
 	return value, nil
 }
 
-// decrypt asks for PKDECRYPT of an (enc-val) and returns the value.
-func (k *gpgKey) decrypt(encrypted []byte) ([]byte, error) {
+// decrypt asks for PKDECRYPT of an (enc-val) and returns the value. unpadded
+// says that whoever holds the key, such as a smart card, has already removed
+// the padding: the agent reports it with the status "PADDING 0" (GnuPG manual,
+// "Decrypting a session key").
+func (k *gpgKey) decrypt(encrypted []byte) (value []byte, unpadded bool, err error) {
 	a, err := k.gpg.session(k.ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer a.close()
 	if _, err := a.command("SETKEY "+k.grip, nil); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	r, err := a.command("PKDECRYPT", map[string][]byte{"CIPHERTEXT": encrypted})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer clear(r.data)
 	// The agent ends this expression, unlike the others, with a NUL.
 	s, err := parseSexp(bytes.TrimSuffix(r.data, []byte{0}))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// The reply is the one pair (value <octets>), some versions with a NUL after.
 	if s.name() != "value" || len(s.list) != 2 || s.list[1].list != nil {
-		return nil, fail(Protocol)
+		return nil, false, fail(Protocol)
 	}
-	return append([]byte(nil), s.list[1].atom...), nil
+	return append([]byte(nil), s.list[1].atom...), slices.Contains(r.status, "PADDING 0"), nil
 }
 
 // encValue builds (enc-val (algorithm (name value))).

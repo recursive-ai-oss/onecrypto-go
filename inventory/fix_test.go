@@ -166,7 +166,7 @@ func withCA(t *testing.T) (dir string, ca, leaf *pair, q Request) {
 	dir = t.TempDir()
 	ca = issue(t, "CA", nil, true)
 	leaf = issue(t, "leaf", ca, false)
-	q = Request{Verb: Reissue, Path: put(t, dir, "web.pem", leaf.cert.PEM()), Target: "ml-dsa-44",
+	q = Request{Verb: Reissue, Path: put(t, dir, "web.pem", leaf.cert.PEM()), Target: "ml-dsa-44", AllowUnencryptedKey: true,
 		CACertificate: put(t, dir, "ca.pem", ca.cert.PEM()), CAKey: put(t, dir, "ca.key", keyPEM(t, ca.key, ""))}
 	return dir, ca, leaf, q
 }
@@ -203,17 +203,19 @@ func TestReissue(t *testing.T) {
 	if r = fix(t, k); len(r.Files) != 1 {
 		t.Fatal(r.Files)
 	}
-	n := Request{Verb: Reissue, Path: put(t, dir, "other.pem", leaf.cert.PEM()), Target: "ml-dsa-44"}
+	n := Request{Verb: Reissue, Path: put(t, dir, "other.pem", leaf.cert.PEM()), Target: "ml-dsa-44", AllowUnencryptedKey: true}
 	r = fix(t, n)
 	csr := readFile(t, r.Files[0])
 	if !bytes.Contains(csr, []byte("CERTIFICATE REQUEST")) {
 		t.Fatal("no request")
 	}
 	// And the request again.
-	fix(t, Request{Verb: Reissue, Path: r.Files[0], Out: filepath.Join(dir, "again.csr"), Target: "ml-dsa-44"})
+	fix(t, Request{Verb: Reissue, Path: r.Files[0], Out: filepath.Join(dir, "again.csr"), Target: "ml-dsa-44",
+		AllowUnencryptedKey: true})
 	// A self-signed certificate is made again as one.
 	self := issue(t, "self", nil, false)
-	r = fix(t, Request{Verb: Reissue, Path: put(t, dir, "self.pem", self.cert.PEM()), Target: "ml-dsa-44"})
+	r = fix(t, Request{Verb: Reissue, Path: put(t, dir, "self.pem", self.cert.PEM()), Target: "ml-dsa-44",
+		AllowUnencryptedKey: true})
 	if !readCertificate(t, r.Files[0]).SelfSigned() {
 		t.Fatal("not self-signed")
 	}
@@ -382,7 +384,7 @@ func TestReSign(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := issue(t, "next", ca, false)
-	s := Request{Verb: ReSign, Path: put(t, dir, "s.p7m", signed),
+	s := Request{Verb: ReSign, Path: put(t, dir, "s.p7m", signed), VerifyCertificates: []string{q.CACertificate},
 		SignerCertificate: put(t, dir, "next.pem", next.cert.PEM()), SignerKey: put(t, dir, "next.key", keyPEM(t, next.key, ""))}
 	for _, replace := range []bool{false, true} {
 		s.Replace = replace
@@ -414,7 +416,7 @@ func TestReSign(t *testing.T) {
 		t.Fatal(err)
 	}
 	made := Request{Verb: ReSign, Path: put(t, dir, "stranger.p7m", stranger), Target: "ed25519",
-		CACertificate: q.CACertificate, CAKey: q.CAKey}
+		CACertificate: q.CACertificate, CAKey: q.CAKey, AllowUnencryptedKey: true}
 	refused(t, dir, made, InvalidOriginal)
 	made.Path, made.Out = s.Path, filepath.Join(dir, "made.p7m")
 	if r := fix(t, made); len(r.Files) != 3 {
@@ -453,10 +455,23 @@ func newPGPKey(t *testing.T, name string) (secret []byte, c *openpgp.Certificate
 	return secret, c
 }
 
+func newPQPGPKey(t *testing.T, name string) (secret []byte, c *openpgp.Certificate) {
+	t.Helper()
+	c, err := openpgp.Generate(&openpgp.GenerateOptions{UserIDs: []string{name}, Type: openpgp.MLDSA65Ed25519,
+		Time: fixTime.AddDate(0, -1, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secret, err = c.Armored(); err != nil {
+		t.Fatal(err)
+	}
+	return secret, c
+}
+
 func TestOpenPGP(t *testing.T) {
 	dir := t.TempDir()
 	oldSecret, old := newPGPKey(t, "old")
-	newSecret, next := newPGPKey(t, "new")
+	newSecret, next := newPQPGPKey(t, "new")
 	oldKey, newKey := put(t, dir, "old.asc", oldSecret), put(t, dir, "new.asc", newSecret)
 	content := []byte("signed note\n")
 	var sig bytes.Buffer
@@ -522,4 +537,17 @@ func TestRotate(t *testing.T) {
 	}
 	q.Target = "ml-dsa-44"
 	refused(t, dir, q, UnsupportedTarget)
+}
+
+func readKey(t *testing.T, name string) crypto.PrivateKey {
+	t.Helper()
+	info, err := (pkcs8.Options{}).ParsePEM(readFile(t, name), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := info.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }

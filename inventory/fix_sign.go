@@ -3,8 +3,10 @@ package inventory
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"slices"
 	"strconv"
 	"time"
@@ -27,15 +29,65 @@ func (f *fixer) resign(data []byte) error {
 	return f.resignCMS(data)
 }
 
-func (f *fixer) cmsVerify(msg []byte, content []byte, detached bool) error {
+func (f *fixer) cmsVerify(msg []byte, content []byte, detached bool) (*cms.Result, error) {
 	o := &cms.VerifyOptions{SignatureOnly: true, Time: f.q.Time, Policy: f.policy}
-	var err error
 	if detached {
-		_, err = cms.VerifyDetached(bytes.NewReader(msg), bytes.NewReader(content), o)
-	} else {
-		_, _, err = cms.VerifyBytes(msg, o)
+		return cms.VerifyDetached(bytes.NewReader(msg), bytes.NewReader(content), o)
 	}
-	return err
+	_, result, err := cms.VerifyBytes(msg, o)
+	return result, err
+}
+
+// originalSigners names every signer of the old message in the report and
+// refuses, unless forced, to sign for one the caller does not vouch for: a
+// good signature shows only that somebody holds some key, and signing the
+// content again would put the caller's name on whatever a stranger wrote.
+func (f *fixer) originalSigners(sd *cms.SignedData, result *cms.Result) error {
+	var ca *pkix.Certificate
+	if f.q.CACertificate != "" {
+		data, err := f.read(f.q.CACertificate)
+		if err != nil {
+			return err
+		}
+		if ca, err = pkix.ParseCertificate(derOf(data, "CERTIFICATE")); err != nil {
+			return &FixError{UnsupportedInput, err}
+		}
+	}
+	vouchers, err := f.vouchers(ca)
+	if err != nil {
+		return err
+	}
+	for i, s := range sd.Signers {
+		// The certificate the signature was checked with, not one that only
+		// carries the same identifier.
+		var c *pkix.Certificate
+		valid := false
+		if result != nil && i < len(result.Signers) {
+			c, valid = result.Signers[i].PKIXCertificate, result.Signers[i].SignatureValid
+		}
+		var name string
+		switch {
+		case c != nil:
+			name = fmt.Sprintf("%q, certificate SHA-256 %x", c.Subject.String(), sha256.Sum256(c.Raw))
+		case s.Issuer != nil && s.SerialNumber != nil:
+			name = fmt.Sprintf("unknown, issuer %q serial %x", s.Issuer.String(), s.SerialNumber)
+		default:
+			name = fmt.Sprintf("unknown, key identifier %x", s.SubjectKeyID)
+		}
+		if !valid {
+			name += " (not verified)"
+		}
+		f.say("original signer: " + name)
+		if valid && c != nil && f.vouchedFor(c, vouchers) {
+			continue
+		}
+		if f.q.Force == "" {
+			return refuse(InvalidOriginal, "nobody vouches for the original signer "+name+
+				": name it or its CA in VerifyCertificates, or force")
+		}
+		f.say("nobody vouches for this signer; forced: " + f.q.Force)
+	}
+	return nil
 }
 
 // original decides what a failed check of the old signature means.
@@ -75,11 +127,16 @@ func (f *fixer) resignCMS(data []byte) error {
 			return err
 		}
 	}
-	if err := f.original(f.cmsVerify(msg, content, sd.Detached)); err != nil {
+	result, verifyErr := f.cmsVerify(msg, content, sd.Detached)
+	if err := f.original(verifyErr); err != nil {
 		return err
 	}
-	signer, made, err := f.cmsSigner(sd)
+	signer, made, err := f.cmsSigner(sd, result)
 	if err != nil {
+		return err
+	}
+	// Before anything is signed.
+	if err := f.originalSigners(sd, result); err != nil {
 		return err
 	}
 	signed, err := cms.SignBytes(content, []cms.Signer{signer}, &cms.SignOptions{Detached: sd.Detached,
@@ -101,7 +158,7 @@ func (f *fixer) resignCMS(data []byte) error {
 	f.add(sameSuffix, signed, false)
 	if made != nil {
 		f.add(".cer", made.certificate, false)
-		return f.addKey(keySuffix, made.key, false)
+		return f.addReplacement(keySuffix, made.key)
 	}
 	return nil
 }
@@ -113,7 +170,7 @@ type identity struct {
 
 // cmsSigner is the signer the request names, or a new one for the subject of
 // the old message's first signer.
-func (f *fixer) cmsSigner(sd *cms.SignedData) (cms.Signer, *identity, error) {
+func (f *fixer) cmsSigner(sd *cms.SignedData, result *cms.Result) (cms.Signer, *identity, error) {
 	var none cms.Signer
 	if f.q.SignerCertificate != "" || f.q.SignerKey != "" {
 		if f.q.SignerCertificate == "" || f.q.SignerKey == "" {
@@ -136,15 +193,10 @@ func (f *fixer) cmsSigner(sd *cms.SignedData) (cms.Signer, *identity, error) {
 		}
 		return cms.Signer{Certificate: cert, Key: key}, nil, nil
 	}
-	s := sd.Signers[0]
+	// The names of the certificate the signature checked against.
 	var old *pkix.Certificate
-	for _, c := range sd.Certificates {
-		id, ok := c.SubjectKeyID()
-		if s.SerialNumber != nil && s.Issuer != nil && c.SerialNumber.Cmp(s.SerialNumber) == 0 &&
-			bytes.Equal(c.Issuer.Raw, s.Issuer.Raw) || ok && s.SubjectKeyID != nil && bytes.Equal(id, s.SubjectKeyID) {
-			old = c
-			break
-		}
+	if result != nil && len(result.Signers) > 0 {
+		old = result.Signers[0].PKIXCertificate
 	}
 	if old == nil {
 		return none, nil, refuse(MissingInput, "the message lacks the old signer's certificate: name a signer")
@@ -154,10 +206,6 @@ func (f *fixer) cmsSigner(sd *cms.SignedData) (cms.Signer, *identity, error) {
 	var err error
 	if f.q.CACertificate != "" || f.q.CAKey != "" {
 		if ca, caKey, err = f.loadCA(); err != nil {
-			return none, nil, err
-		}
-		// The message's certificate is only as good as whoever sent it.
-		if err := f.vouched(ca, old, true); err != nil {
 			return none, nil, err
 		}
 	}
@@ -302,6 +350,34 @@ func addSigners(msg, added []byte) ([]byte, error) {
 		element(der.ClassContext, 0, element(der.ClassUniversal, der.TagSequence, fields...))), nil
 }
 
+// pgpSigners names the signers of the old signatures in the report.
+func (f *fixer) pgpSigners(result *openpgp.Result) {
+	if result == nil {
+		f.say("original signer: unknown")
+		return
+	}
+	for _, s := range result.Signatures {
+		if s.Status == openpgp.StatusValid && s.Signer != nil {
+			id := ""
+			if len(s.Signer.UserIDs) > 0 {
+				id = s.Signer.UserIDs[0].ID
+			}
+			f.say(fmt.Sprintf("original signer: %q, key %X", id, s.Signer.Fingerprint()))
+			continue
+		}
+		var claimed [][]byte
+		if s.Packet != nil {
+			fingerprints, ids := s.Packet.Issuers()
+			claimed = append(fingerprints, ids...)
+		}
+		if len(claimed) == 0 {
+			f.say("original signer: unknown (not verified)")
+			continue
+		}
+		f.say(fmt.Sprintf("original signer: claimed to be key %X (not verified)", claimed[0]))
+	}
+}
+
 // resignPDF checks the old signatures of a PDF file. Adding one is an
 // incremental update of the document, which this package does not write.
 func (f *fixer) resignPDF(data []byte) error {
@@ -313,7 +389,8 @@ func (f *fixer) resignPDF(data []byte) error {
 		if s.covered == nil {
 			return refuse(InvalidOriginal, "a signature has no usable byte range")
 		}
-		if err := f.original(f.cmsVerify(s.message, s.covered, true)); err != nil {
+		_, verifyErr := f.cmsVerify(s.message, s.covered, true)
+		if err := f.original(verifyErr); err != nil {
 			return err
 		}
 	}
@@ -385,11 +462,14 @@ func (f *fixer) resignPGP(data []byte) error {
 	if len(trusted) == 0 && f.q.Force == "" {
 		return refuse(MissingInput, "no certificate to check the old signature against")
 	}
-	_, err = openpgp.VerifyDetached(bytes.NewReader(data), bytes.NewReader(content),
-		&openpgp.VerifyOptions{Certificates: trusted, Time: f.q.Time, Policy: f.policy})
+	// Every signature, not just one of them: a stranger's beside a trusted one
+	// would be carried along.
+	result, err := openpgp.VerifyDetached(bytes.NewReader(data), bytes.NewReader(content),
+		&openpgp.VerifyOptions{Certificates: trusted, AllSigners: true, Time: f.q.Time, Policy: f.policy})
 	if err := f.original(err); err != nil {
 		return err
 	}
+	f.pgpSigners(result)
 	ring, err := f.keyring(f.q.SignerKey)
 	if err != nil {
 		return err
