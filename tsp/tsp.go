@@ -42,6 +42,7 @@ var hashes = []struct {
 	oid  asn1.ObjectIdentifier
 }{
 	{crypto.SHA256, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}},
+	{crypto.SHA224, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 4}},
 	{crypto.SHA384, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}},
 	{crypto.SHA512, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}},
 	{crypto.SHA3_256, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 8}},
@@ -464,6 +465,9 @@ type Info struct {
 	TSA        *pkix.GeneralName
 	Extensions pkix.Extensions
 }
+
+// Hash returns the hash of the imprint, or zero when it is not a known one.
+func (i *Info) Hash() crypto.Hash { return hashOf(i.HashAlgorithm) }
 
 // ParseInfo reads a TSTInfo.
 func ParseInfo(data []byte) (*Info, error) {

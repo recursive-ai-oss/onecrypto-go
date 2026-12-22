@@ -53,6 +53,8 @@ func AugmentXAdES(ctx context.Context, data []byte, level Level, opts *AugmentOp
 	}
 	a.verify = a.opts.Validation.clone()
 	a.verify.AllowUnknownRevocation = false
+	// What is added must hold from what the signature carries.
+	a.verify.Process, a.verify.Proofs = ProcessAutomatic, nil
 	if a.opts.CanonicalizationMethod == "" {
 		a.opts.CanonicalizationMethod = xmldsig.ExclusiveC14N
 	}
@@ -62,7 +64,7 @@ func AugmentXAdES(ctx context.Context, data []byte, level Level, opts *AugmentOp
 	if level < LevelT || level > LevelLTA {
 		return nil, unsupported("signatures are raised to B-T, B-LT or B-LTA")
 	}
-	if level > LevelT && len(a.verify.Roots) == 0 {
+	if level > LevelT && len(a.verify.Roots) == 0 && a.verify.TrustedLists == nil {
 		return nil, ErrValidationData
 	}
 	d, err := xmldsig.Parse(data, a.verify.Limits)
@@ -112,6 +114,7 @@ func (a *augmenter) examine() *examination {
 	if a.opts.Validation.Time.IsZero() {
 		o = a.opts.Validation.clone()
 		o.AllowUnknownRevocation = false
+		o.Process, o.Proofs = ProcessAutomatic, nil
 	}
 	return examine(a.doc, a.doc.Signatures()[a.index], &o)
 }
@@ -213,14 +216,11 @@ func (a *augmenter) stamp(kind TimestampKind, level Level) error {
 	}
 	// The authority's clock is read now, after it answered.
 	c = a.examine()
-	t, err := c.val.token(der)
+	t, err := c.val.token(der, input, c.opts.Time)
 	if err != nil {
 		return err
 	}
-	if err := t.covers(input, c.opts.Policy, c.opts.Time); err != nil {
-		return err
-	}
-	if len(c.opts.Roots) > 0 {
+	if len(c.opts.Roots) > 0 || c.opts.TrustedLists != nil {
 		p := c.val.path(t.signer, pathQuery{at: c.opts.Time, purpose: forTimestamping})
 		switch {
 		case p.status != ChainTrusted || p.revocation == RevocationRevoked:
@@ -276,7 +276,7 @@ func (a *augmenter) addValidationData() error {
 	if err != nil {
 		return err
 	}
-	certs, crls, ocsps = p.chain, p.crls, p.ocsps
+	certs, crls, ocsps = slices.Concat(p.chain, p.signers), p.crls, p.ocsps
 	for _, s := range c.stamps {
 		if s.result.Status != Passed {
 			continue
@@ -285,7 +285,7 @@ func (a *augmenter) addValidationData() error {
 		if err != nil {
 			return err
 		}
-		stampCerts = append(stampCerts, p.chain...)
+		stampCerts = append(append(stampCerts, p.chain...), p.signers...)
 		stampCRLs = append(stampCRLs, p.crls...)
 		stampOCSPs = append(stampOCSPs, p.ocsps...)
 	}

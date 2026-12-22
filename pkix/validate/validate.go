@@ -1,7 +1,8 @@
 // Package validate builds certification paths and validates them by RFC 5280
 // section 6, with revocation from CRLs (RFC 5280 6.3) and OCSP responses
-// (RFC 6960). It has its own path builder and does not use the verifier of
-// crypto/x509 or any trust store of the operating system.
+// (RFC 6960). It has its own path builder, and trusts only the anchors it is
+// given: a caller who wants the operating system's roots among them asks
+// [SystemAnchors] for them.
 //
 // The answer is a pure function of the certificates, revocation data, options
 // and reference time given: nothing is fetched and no file is read. A program
@@ -60,6 +61,24 @@ const (
 	RequireEndEntity
 	// RequireAll requires it for every certificate below the anchor.
 	RequireAll
+)
+
+// Freshness says which revocation data may show a certificate unrevoked. A
+// revocation counts whatever the age of the data that reports it, except that
+// a hold reported by data that is not accepted does not.
+type Freshness int
+
+// The freshness rules.
+const (
+	// FreshnessCurrent accepts data that is current at DataTime, and with
+	// PastTime only when it was also issued at or after Time.
+	FreshnessCurrent Freshness = iota
+	// FreshnessSinceTime accepts data that is current at DataTime, or was
+	// issued at or after Time and so speaks for that instant.
+	FreshnessSinceTime
+	// FreshnessAny accepts data of any age. It asks what the data says, not
+	// what is true now, as when checking what a long-term signature holds.
+	FreshnessAny
 )
 
 // WebPKI adds the rules for TLS server certificates.
@@ -136,6 +155,17 @@ type Options struct {
 	// attribute authority compromise or unspecified. Without it a revoked
 	// certificate is revoked whatever the date.
 	PastTime bool
+	// PastTimeAllReasons makes PastTime set aside every revocation dated after
+	// Time, whatever its reason, as EN 319 102-1 5.5.4 does for a signature
+	// proven to be older than the revocation. Set it only when Time is proven,
+	// for example by a time-stamp, and not merely claimed.
+	PastTimeAllReasons bool
+	// Freshness says which revocation data may show a certificate unrevoked.
+	// The zero value wants data that is current at DataTime.
+	Freshness Freshness
+	// ClockSkew is how far the clock of an issuer of revocation data may be
+	// from the caller's when the data is judged current. Default none.
+	ClockSkew time.Duration
 	// OCSPMaxAge is how old an OCSP response without nextUpdate may be.
 	// Default seven days.
 	OCSPMaxAge time.Duration
@@ -311,6 +341,11 @@ type Revocation struct {
 	HasReason bool
 	// Notes says why data was not used or what stale data said.
 	Notes []string
+	// CRLs and OCSP are the data that settled the status, and Signers the
+	// certificates, other than the issuer's, that signed those lists.
+	CRLs    []*pkix.CRL
+	OCSP    []*pkix.OCSPBasicResponse
+	Signers []*pkix.Certificate
 }
 
 // Certificate is one member of a path.
