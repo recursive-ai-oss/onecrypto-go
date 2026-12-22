@@ -124,6 +124,10 @@ func (f *Fetcher) transports(o *Options) (trusted, guarded http.RoundTripper) {
 
 	open := base.Clone()
 	open.DialContext = f.dialer(next, false)
+	// Cloning sets up HTTP/2 on base, which leaves "h2" among the protocols the
+	// TLS configuration offers. A transport with a dialer of its own speaks it
+	// only when told to.
+	open.ForceAttemptHTTP2 = true
 
 	strict := base.Clone()
 	strict.DialContext = f.dialer(next, true)
