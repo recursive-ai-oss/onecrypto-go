@@ -250,6 +250,8 @@ func TestParseEnvelopes(t *testing.T) {
 
 func FuzzParseEnveloped(f *testing.F) {
 	seeds, _ := filepath.Glob("testdata/encrypted/*.der")
+	pq, _ := filepath.Glob("testdata/pq/*-cms.der")
+	seeds = append(seeds, pq...)
 	for _, s := range seeds {
 		data, err := os.ReadFile(s)
 		if err != nil {
@@ -272,6 +274,8 @@ func FuzzParseEnveloped(f *testing.F) {
 // is kept cheap.
 func FuzzDecrypt(f *testing.F) {
 	seeds, _ := filepath.Glob("testdata/encrypted/*.der")
+	pq, _ := filepath.Glob("testdata/pq/*-cms.der")
+	seeds = append(seeds, pq...)
 	for _, s := range seeds {
 		data, err := os.ReadFile(s)
 		if err != nil {

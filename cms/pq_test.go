@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -163,4 +165,35 @@ func TestPQEncrypt(t *testing.T) {
 			t.Error(name, "another key:", err)
 		}
 	}
+}
+
+func Example_postQuantum() {
+	// An RFC 9936 message for an ML-KEM-512 key.
+	file := func(name string) []byte {
+		data, err := os.ReadFile("testdata/pq/" + name)
+		if err != nil {
+			panic(err)
+		}
+		return data
+	}
+	key, err := pkcs8.ParsePrivateKey(file("rfc9936-2-private.der"))
+	if err != nil {
+		panic(err)
+	}
+	_, res, err := cms.DecryptBytes(file("rfc9936-1-cms.der"), []cms.RecipientKey{{Key: key}}, nil)
+	fmt.Println(err, res.Cipher, res.Authenticated)
+
+	// An RFC 9882 message signed with ML-DSA-44, whose certificate travels
+	// apart.
+	certificate, err := pkix.ParseCertificate(file("rfc9881-0-certificate.der"))
+	if err != nil {
+		panic(err)
+	}
+	_, verified, err := cms.VerifyBytes(file("rfc9882-0-cms.der"), &cms.VerifyOptions{
+		SignatureOnly: true, PKIXCertificates: []*pkix.Certificate{certificate},
+	})
+	fmt.Println(err, verified.Signers[0].KeyAlgorithm)
+	// Output:
+	// <nil> AES-128-GCM true
+	// <nil> ML-DSA-44
 }

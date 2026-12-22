@@ -28,7 +28,7 @@ type Signer struct {
 	// required, and setting both gives an error matching onecrypto.ErrFormat.
 	Certificate *x509.Certificate
 	// PKIXCertificate is the certificate in the form that also holds keys
-	// crypto/x509 cannot, such as Brainpool and Ed448.
+	// crypto/x509 cannot, such as Brainpool, Ed448 and the post-quantum keys.
 	PKIXCertificate *pkix.Certificate
 	// Key signs. It may be a key held in memory, a hardware token or a remote
 	// service. It may be nil only for [Prepare]. Every signature it returns is
@@ -85,6 +85,12 @@ const (
 // Signer.Digest is zero: SHA-256 for RSA, P-224 and P-256, SHA-384 for P-384,
 // SHA-512 for P-521 and Ed25519 (RFC 8419), and SHA-256, SHA-384 or SHA-512
 // for brainpoolP256r1, P384r1 and P512r1.
+//
+// Post-quantum keys: SHA-512 for ML-DSA (RFC 9882), the hash of the tree for
+// SLH-DSA with SHA-2 (SHA-256, or SHA-512 for the larger sets; RFC 9814), the
+// pre-hash of a composite, and SHA-256 or SHAKE256 for HSS and XMSS. Where the
+// digest is SHAKE (SLH-DSA with SHAKE, some composites and HSS keys) it
+// returns zero and no error.
 //
 // For Ed448 it returns zero and no error: its digest is SHAKE256 with 64
 // octets of output (RFC 8419 2.3), which crypto.Hash has no value for.
