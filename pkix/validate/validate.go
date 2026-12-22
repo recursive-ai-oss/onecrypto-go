@@ -122,7 +122,7 @@ type WebPKI struct {
 type Limits struct {
 	MaxPathLength     int // certificates in a path, anchor included. Default 16.
 	MaxCandidates     int // issuers tried for one certificate. Default 64.
-	MaxSearchSteps    int // steps of path building. Default 20000.
+	MaxSearchSteps    int // steps of path building; each also allows 64 comparisons of revocation data with certificates. Default 20000.
 	MaxSignatures     int // signature checks; signed data counts once more for every 256 KiB. Default 1024.
 	MaxSigners        int // validations of revocation signers. Default 256.
 	MaxPaths          int // complete paths validated. Default 32.
@@ -162,6 +162,7 @@ type Budget struct {
 	spent             [2]work
 	signatureCache    map[sharedSigKey]sigResult
 	nodes             map[*pkix.Certificate]*node
+	memo              *memo
 }
 
 // NewBudget returns a budget of this many signature checks and search steps.
@@ -173,7 +174,7 @@ func NewBudget(signatures, steps int) *Budget {
 	if steps <= 0 {
 		steps = 20000
 	}
-	return &Budget{signatures: signatures, steps: steps, signatureCache: map[sharedSigKey]sigResult{}, nodes: map[*pkix.Certificate]*node{}}
+	return &Budget{signatures: signatures, steps: steps, signatureCache: map[sharedSigKey]sigResult{}, nodes: map[*pkix.Certificate]*node{}, memo: newMemo()}
 }
 
 // Options says what to trust and what to ask. The zero value trusts nothing,

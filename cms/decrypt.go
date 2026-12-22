@@ -92,7 +92,7 @@ type DecryptOptions struct {
 	// not altered.
 	RequireAuthentication bool
 	// RefusePKCS1v15 refuses RSA PKCS #1 v1.5 key transport, the padding of
-	// Bleichenbacher's attack.
+	// Bleichenbacher's attack, whatever Policy says of it.
 	RefusePKCS1v15 bool
 	// ReleaseUnverified makes [Decrypt] write GCM content as it is decrypted,
 	// in constant memory and without a size limit, BEFORE the tag has been
@@ -104,7 +104,9 @@ type DecryptOptions struct {
 	// Time is the instant at which algorithms are judged. Zero means now.
 	Time time.Time
 	// Policy judges algorithms and keys and sets the limits. Nil means
-	// policy.Standard.
+	// policy.Standard, which reads RSA PKCS #1 v1.5 key transport and reports
+	// it in the result's Warnings. policy.Strict, policy.CNSA2 and a FIPS
+	// policy refuse it (policy.RSAPKCS1v15).
 	Policy *policy.Policy
 }
 
@@ -469,6 +471,12 @@ func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]by
 	case alg.Algorithm.Equal(oidRSAEncryption):
 		if d.opts.RefusePKCS1v15 {
 			return nil, false, errs.New(errs.ErrPolicy, "cms: PKCS #1 v1.5 key transport refused")
+		}
+		// The policy decides on the message's algorithm identifier alone,
+		// before the private key is used, so a refusal tells nothing about
+		// the padding.
+		if err := d.allow(policy.RSAPKCS1v15); err != nil {
+			return nil, false, err
 		}
 		pub, ok := m.decrypter.Public().(*rsa.PublicKey)
 		if !ok || pub.N == nil {
