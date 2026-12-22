@@ -109,11 +109,11 @@ func amend(msg []byte, a amendment, limits policy.Limits) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := inner.Children()
+	f, err := members(inner, 6, "SignedData")
 	if err != nil {
 		return nil, err
 	}
-	signers, err := f[len(f)-1].Children()
+	signers, err := counted(f[len(f)-1], limits.MaxSigners, "signer")
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +131,7 @@ func amend(msg []byte, a amendment, limits policy.Limits) ([]byte, error) {
 		var out [][]byte
 		for _, e := range rest {
 			if e.IsContext(tag) {
-				items, err := e.Children()
+				items, err := counted(e, limits.MaxCertificates, "certificate or revocation data")
 				if err != nil {
 					return nil, err
 				}
@@ -200,13 +200,13 @@ func amend(msg []byte, a amendment, limits policy.Limits) ([]byte, error) {
 
 // amendSigner returns a SignerInfo with more unsigned attributes.
 func amendSigner(signer der.Element, more []Attribute, limits policy.Limits) ([]byte, error) {
-	fields, err := signer.Children()
+	fields, err := members(signer, 7, "SignerInfo")
 	if err != nil {
 		return nil, err
 	}
 	var unsigned []der.Element
 	if last := fields[len(fields)-1]; last.IsContext(1) {
-		if unsigned, err = last.Children(); err != nil {
+		if unsigned, err = counted(last, limits.MaxAttributes, "attribute"); err != nil {
 			return nil, err
 		}
 		fields = fields[:len(fields)-1]

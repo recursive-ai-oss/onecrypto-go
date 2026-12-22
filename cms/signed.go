@@ -47,6 +47,8 @@ type SignerInfo struct {
 	SignatureAlgorithm pkix.AlgorithmIdentifier
 	Signature          []byte
 	UnsignedAttributes []Attribute
+	// Raw is the whole SignerInfo.
+	Raw []byte
 
 	// signedAttrs is the received [0] element, nil when there is none.
 	signedAttrs []byte
@@ -91,6 +93,18 @@ func (s *SignerInfo) SignedAttributesDER() []byte {
 	return b
 }
 
+// ParseSignerInfo reads one SignerInfo by itself, as it is kept apart from its
+// message or carried in a countersignature attribute. It checks structure only.
+// The zero Limits means the defaults. The result aliases data.
+func ParseSignerInfo(data []byte, limits policy.Limits) (*SignerInfo, error) {
+	l := limits.WithDefaults()
+	e, err := derOptions(l).Decode(data)
+	if err != nil {
+		return nil, err
+	}
+	return parseSignerInfo(e, l)
+}
+
 // ParseSignedData reads a whole ContentInfo holding SignedData. It checks
 // structure only and verifies nothing. The zero Limits means the defaults. The
 // result aliases data.
@@ -104,7 +118,7 @@ func ParseSignedData(data []byte, limits policy.Limits) (*SignedData, error) {
 		return nil, malformed("message: not SignedData")
 	}
 	bad := malformed("SignedData")
-	f, err := inner.Children()
+	f, err := members(inner, 6, "SignedData")
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +132,7 @@ func ParseSignedData(data []byte, limits policy.Limits) (*SignedData, error) {
 	if err := sd.setDigestAlgorithms(f[1], l); err != nil {
 		return nil, err
 	}
-	enc, err := f[2].Children()
+	enc, err := members(f[2], 2, "encapsulated content")
 	if err != nil {
 		return nil, err
 	}
@@ -172,12 +186,9 @@ func (sd *SignedData) setDigestAlgorithms(e der.Element, l policy.Limits) error 
 	if !e.IsUniversal(der.TagSet) {
 		return malformed("digest algorithms")
 	}
-	items, err := e.Children()
+	items, err := counted(e, l.MaxSigners, "digest algorithm")
 	if err != nil {
 		return err
-	}
-	if len(items) > l.MaxSigners {
-		return limited("digest algorithm count")
 	}
 	for _, it := range items {
 		a, err := pkix.ParseAlgorithmIdentifier(it)
@@ -210,12 +221,9 @@ func (sd *SignedData) setTrailer(f []der.Element, l policy.Limits) error {
 }
 
 func (sd *SignedData) setCertificates(e der.Element, l policy.Limits) error {
-	items, err := e.Children()
+	items, err := counted(e, l.MaxCertificates, "certificate")
 	if err != nil {
 		return err
-	}
-	if len(items) > l.MaxCertificates {
-		return limited("certificate count")
 	}
 	for _, it := range items {
 		if it.IsUniversal(der.TagSequence) {
@@ -230,12 +238,9 @@ func (sd *SignedData) setCertificates(e der.Element, l policy.Limits) error {
 }
 
 func (sd *SignedData) setCRLs(e der.Element, l policy.Limits) error {
-	items, err := e.Children()
+	items, err := counted(e, l.MaxCertificates, "revocation list")
 	if err != nil {
 		return err
-	}
-	if len(items) > l.MaxCertificates {
-		return limited("revocation list count")
 	}
 	for _, it := range items {
 		sd.CRLs = append(sd.CRLs, it.Raw)
@@ -247,12 +252,9 @@ func (sd *SignedData) setSigners(e der.Element, l policy.Limits) error {
 	if !e.IsUniversal(der.TagSet) {
 		return malformed("signer infos")
 	}
-	items, err := e.Children()
+	items, err := counted(e, l.MaxSigners, "signer")
 	if err != nil {
 		return err
-	}
-	if len(items) > l.MaxSigners {
-		return limited("signer count")
 	}
 	for _, it := range items {
 		s, err := parseSignerInfo(it, l)
@@ -269,14 +271,14 @@ func parseSignerInfo(e der.Element, l policy.Limits) (*SignerInfo, error) {
 	if !e.IsUniversal(der.TagSequence) {
 		return nil, bad
 	}
-	f, err := e.Children()
+	f, err := members(e, 7, "SignerInfo")
 	if err != nil {
 		return nil, err
 	}
 	if len(f) < 5 || len(f) > 7 || !f[0].IsUniversal(der.TagInteger) {
 		return nil, bad
 	}
-	s := &SignerInfo{}
+	s := &SignerInfo{Raw: e.Raw}
 	v, err := f[0].Int64()
 	if err != nil || v < 0 || v > 5 {
 		return nil, bad
@@ -285,7 +287,7 @@ func parseSignerInfo(e der.Element, l policy.Limits) (*SignerInfo, error) {
 
 	switch sid := f[1]; {
 	case sid.IsUniversal(der.TagSequence):
-		is, err := sid.Children()
+		is, err := members(sid, 2, "SignerInfo")
 		if err != nil {
 			return nil, err
 		}
@@ -311,10 +313,10 @@ func parseSignerInfo(e der.Element, l policy.Limits) (*SignerInfo, error) {
 	}
 	i := 3
 	if f[i].IsContext(0) {
-		if err := checkDERLengths(f[i], l); err != nil {
+		if s.SignedAttributes, err = parseAttributes(f[i], l.MaxAttributes); err != nil {
 			return nil, err
 		}
-		if s.SignedAttributes, err = parseAttributes(f[i], l.MaxAttributes); err != nil {
+		if err := checkDERLengths(f[i], l); err != nil {
 			return nil, err
 		}
 		// RFC 5652 5.3: SignedAttributes is SET SIZE (1..MAX).
@@ -362,13 +364,11 @@ func checkDERLengths(e der.Element, l policy.Limits) error {
 			return malformed("signed attributes: not DER")
 		}
 		if e.Constructed {
-			kids, err := e.Children()
+			kids, err := counted(e, l.MaxElements-n, "element")
 			if err != nil {
 				return err
 			}
-			if n += len(kids); n > l.MaxElements {
-				return limited("element count")
-			}
+			n += len(kids)
 			stack = append(stack, kids...)
 		}
 	}

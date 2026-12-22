@@ -67,7 +67,7 @@ func planSigner(s Signer, pol *policy.Policy, needKey bool) (*signerPlan, error)
 	if err := pol.CheckKey(key.pub, policy.Sign, now).Err(); err != nil {
 		return nil, err
 	}
-	c, err := pkix.FromX509(s.Certificate)
+	c, err := s.certificate()
 	if err != nil {
 		return nil, err
 	}
@@ -135,19 +135,31 @@ func (p *plan) setOptions(o SignOptions) {
 
 // carried returns the certificates and revocation lists to put in a message.
 func carried(signers []Signer, o SignOptions) (certificates, crls [][]byte, err error) {
-	if !o.NoCertificates {
-		seen := map[string]bool{}
-		all := o.Certificates
-		for _, s := range signers {
-			all = append(append(slices.Clip(all), s.Certificate), s.Chain...)
+	for _, s := range signers {
+		if len(s.Chain) > 0 && len(s.PKIXChain) > 0 {
+			return nil, nil, errBothForms
 		}
-		for _, c := range all {
+	}
+	if !o.NoCertificates {
+		var all [][]byte
+		for _, c := range o.Certificates {
 			if c == nil || len(c.Raw) == 0 {
 				return nil, nil, malformed("certificate")
 			}
-			if !seen[string(c.Raw)] {
-				seen[string(c.Raw)] = true
-				certificates = append(certificates, c.Raw)
+			all = append(all, c.Raw)
+		}
+		for _, s := range signers {
+			chain, err := s.chain()
+			if err != nil {
+				return nil, nil, err
+			}
+			all = append(all, chain...)
+		}
+		seen := map[string]bool{}
+		for _, raw := range all {
+			if !seen[string(raw)] {
+				seen[string(raw)] = true
+				certificates = append(certificates, raw)
 			}
 		}
 	}
