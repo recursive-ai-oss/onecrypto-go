@@ -9,6 +9,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -334,6 +335,44 @@ func FuzzAugment(f *testing.F) {
 		}
 		if _, err := cms.ParseSignedData(out, policy.Limits{}); err != nil {
 			t.Fatal("the result does not parse:", err)
+		}
+	})
+}
+
+// The checks of a signer tell more than the first failure: here the content is
+// changed and the signature over the attributes is still good.
+func TestChecks(t *testing.T) {
+	id := identities()["p256"]
+	msg, err := cms.SignBytes([]byte("content"), []cms.Signer{id.signer()}, &cms.SignOptions{Detached: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := cms.VerifyDetached(bytes.NewReader(msg), strings.NewReader("changed"), &cms.VerifyOptions{SignatureOnly: true})
+	if !errors.Is(err, onecrypto.ErrTampered) || res.Signers[0].SignatureValid {
+		t.Fatal(err)
+	}
+	got := map[string]cms.CheckStatus{}
+	for _, c := range res.Signers[0].Checks {
+		got[c.Rule] = c.Status
+	}
+	if got["message-digest"] != cms.CheckFailed || got["signature"] != cms.CheckPassed || got["content-type"] != cms.CheckPassed {
+		t.Error(got)
+	}
+}
+
+func FuzzParseSignerInfo(f *testing.F) {
+	sd, err := cms.ParseSignedData(read(f, "openssl/p256.der"), policy.Limits{})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(sd.Signers[0].Raw)
+	f.Fuzz(func(t *testing.T, data []byte) {
+		s, err := cms.ParseSignerInfo(data, policy.Limits{})
+		if err != nil {
+			return
+		}
+		if again, err := cms.ParseSignerInfo(s.Raw, policy.Limits{}); err != nil || !bytes.Equal(again.Signature, s.Signature) {
+			t.Fatal("what was accepted does not parse again:", err)
 		}
 	})
 }

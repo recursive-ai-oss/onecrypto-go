@@ -16,7 +16,9 @@
 // from the data it computes, and so does Argon2id after the first half of the
 // first pass: that is the definition of those variants (RFC 9106 3.4), and it
 // lets an observer of the cache or of memory timing learn something about the
-// password. No branch or early exit depends on the password in any variant.
+// password. No branch or early exit depends on the password in Argon2i. In the
+// other two, choosing a block also branches and divides on values computed
+// from it.
 //
 // The working memory is cleared before a derivation returns. A garbage
 // collected runtime cannot promise that no other copy of a secret survives.

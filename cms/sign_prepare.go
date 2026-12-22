@@ -3,8 +3,8 @@ package cms
 import (
 	"bytes"
 	"crypto"
-	"crypto/x509"
 	"encoding/asn1"
+	"fmt"
 	"io"
 	"slices"
 
@@ -115,13 +115,13 @@ func planDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOption
 	for _, s := range p.signers {
 		switch {
 		case s.scheme.hash != want:
-			return nil, malformed("call: a signer uses another digest algorithm than that of the digest")
+			return nil, malformed("call: a signer uses " + digestName(s.scheme.hash) + " and the digest is " + digestName(want))
 		case s.bare:
 			return nil, malformed("call: signing a digest needs signed attributes")
 		}
 	}
 	if len(digest) != hashSize(want) {
-		return nil, malformed("call: the digest does not have the length of its algorithm")
+		return nil, malformed("call: " + digestLength(want, len(digest)))
 	}
 	p.digests = map[crypto.Hash][]byte{want: bytes.Clone(digest)}
 	for _, s := range p.signers {
@@ -130,6 +130,25 @@ func planDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOption
 		}
 	}
 	return p, nil
+}
+
+// digestName names a digest algorithm for an error.
+func digestName(h crypto.Hash) string {
+	if h == hashSHAKE256 {
+		return "SHAKE256"
+	}
+	return h.String()
+}
+
+// digestLength says what was wrong with a digest of n octets for h.
+func digestLength(h crypto.Hash, n int) string {
+	what := fmt.Sprintf("the digest has %d octets and %s gives %d", n, digestName(h), hashSize(h))
+	for _, other := range []crypto.Hash{crypto.SHA1, crypto.SHA224, crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+		if other != h && hashSize(other) == n {
+			return what + "; " + digestName(other) + " gives that many"
+		}
+	}
+	return what
 }
 
 // ToBeSigned returns what each signer has to sign, in the order of the
@@ -317,17 +336,14 @@ func sequence(e der.Element, n, max int) ([]der.Element, error) {
 	if !e.IsUniversal(der.TagSequence) {
 		return nil, bad
 	}
-	f, err := e.Children()
-	if err != nil {
-		return nil, err
+	if n < 0 {
+		return counted(e, max, "prepared state")
 	}
-	if n >= 0 && len(f) != n {
-		return nil, bad
+	f, err := members(e, n, "prepared state")
+	if err == nil && len(f) != n {
+		err = bad
 	}
-	if n < 0 && len(f) > max {
-		return nil, limited("prepared state")
-	}
-	return f, nil
+	return f, err
 }
 
 func parsePrepared(data []byte) (*plan, error) {
@@ -415,11 +431,11 @@ func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) 
 	if err != nil {
 		return nil, err
 	}
-	cert, err := x509.ParseCertificate(bytes.Clone(f[0].Raw))
+	cert, err := pkix.ParseCertificate(f[0].Raw)
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrFormat, "cms: prepared state: certificate", err)
 	}
-	s := Signer{Certificate: cert}
+	s := Signer{PKIXCertificate: cert}
 	var ok bool
 	hash, ok := digestElement(f[1])
 	if !ok {
@@ -453,9 +469,7 @@ func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) 
 		return nil, bad
 	}
 	sp := &signerPlan{key: key, scheme: scheme, bySubjectID: s.SubjectKeyID, bare: len(f[4].Content) == 0}
-	if sp.certificate, err = pkix.FromX509(cert); err != nil {
-		return nil, err
-	}
+	sp.certificate = cert
 	if _, ok := sp.certificate.SubjectKeyID(); s.SubjectKeyID && !ok {
 		return nil, bad
 	}

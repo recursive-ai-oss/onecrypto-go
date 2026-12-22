@@ -4,6 +4,7 @@ import (
 	"crypto"
 
 	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -49,6 +50,15 @@ func Countersign(msg []byte, index int, signer Signer, opts *SignOptions) ([]byt
 	}
 
 	target := sd.Signers[index].Signature
+	// Whoever wrote msg chose these octets: signed as they are, a set of
+	// attributes would give them a signature over content of their choice.
+	if s.bare {
+		attrs := &attrSetDetector{}
+		attrs.Write(target)
+		if attrs.found() {
+			return nil, errs.New(errs.ErrFormat, "cms: the signature to countersign is a set of signed attributes: it needs signed attributes")
+		}
+	}
 	h := newHash(s.scheme.hash)
 	h.Write(target)
 	digests := map[crypto.Hash][]byte{s.scheme.hash: h.Sum(nil)}

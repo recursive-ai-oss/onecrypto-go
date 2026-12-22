@@ -96,11 +96,11 @@ func elements(e der.Element, class der.Class, tag uint32, min, max int, what str
 	if !e.Is(class, tag) || !e.Constructed {
 		return nil, malformed(what)
 	}
-	f, err := e.Children()
+	f, err := members(e, max, what)
 	if err != nil {
 		return nil, err
 	}
-	if len(f) < min || len(f) > max {
+	if len(f) < min {
 		return nil, malformed(what)
 	}
 	return f, nil
@@ -153,15 +153,15 @@ type recipientParser struct {
 
 func (p *recipientParser) set(e der.Element) ([]*RecipientInfo, error) {
 	// RFC 5652 6.1: RecipientInfos ::= SET SIZE (1..MAX).
-	items, err := elements(e, der.ClassUniversal, der.TagSet, 0, p.limits.MaxElements, "recipient infos")
+	if !e.IsUniversal(der.TagSet) || !e.Constructed {
+		return nil, malformed("recipient infos")
+	}
+	items, err := counted(e, p.limits.MaxRecipients, "recipient")
 	if err != nil {
 		return nil, err
 	}
 	if len(items) == 0 {
 		return nil, malformed("recipient infos: empty")
-	}
-	if len(items) > p.limits.MaxRecipients {
-		return nil, limited("recipient count")
 	}
 	out := make([]*RecipientInfo, 0, len(items))
 	for _, it := range items {
@@ -324,12 +324,15 @@ func (ri *RecipientInfo) keyAgreement(e der.Element, l policy.Limits) error {
 	if ri.KeyEncryptionAlgorithm, err = pkix.ParseAlgorithmIdentifier(f[i]); err != nil {
 		return err
 	}
-	entries, err := universalSequence(f[i+1], 1, l.MaxElements, "recipient encrypted keys")
+	if !f[i+1].IsUniversal(der.TagSequence) || !f[i+1].Constructed {
+		return malformed("recipient encrypted keys")
+	}
+	entries, err := counted(f[i+1], l.MaxRecipients, "recipient")
 	if err != nil {
 		return err
 	}
-	if len(entries) > l.MaxRecipients {
-		return limited("recipient count")
+	if len(entries) == 0 {
+		return malformed("recipient encrypted keys")
 	}
 	for _, entry := range entries {
 		g, err := universalSequence(entry, 2, 2, "recipient encrypted key")
