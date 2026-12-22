@@ -1,0 +1,282 @@
+package openpgp
+
+import (
+	"crypto"
+	"io"
+	"time"
+
+	"recursiveai.org/go/onecrypto"
+	"recursiveai.org/go/onecrypto/openpgp/packet"
+	"recursiveai.org/go/onecrypto/policy"
+)
+
+// PassphraseFunc returns the passphrase of a locked key. It may be called once
+// for each key tried. The library does not keep or change the slice.
+type PassphraseFunc func(key *Key) ([]byte, error)
+
+// Signer is one signer of new data.
+type Signer struct {
+	// Certificate is the signer's certificate, required.
+	Certificate *Certificate
+	// Key selects the key of the certificate to sign with. Nil means the
+	// newest valid signing key.
+	Key *Key
+	// PrivateKey signs in place of the certificate's secret data: a key held
+	// in a token, an agent or a service. It must belong to Key.
+	PrivateKey crypto.Signer
+	// Digest is the digest algorithm. Zero means the default for the key.
+	// SHA-1 and MD5 are never written.
+	Digest crypto.Hash
+}
+
+// SignOptions configures signing. The zero value is usable.
+type SignOptions struct {
+	// Armor writes ASCII armor. Cleartext signatures are always armored.
+	Armor bool
+	// Text makes a signature of canonical text, in which every line ends in
+	// CR LF, instead of one of the octets.
+	Text bool
+	// FileName and ModTime go into the literal data packet of an inline
+	// signature, where nothing protects them.
+	FileName string
+	ModTime  time.Time
+	// Passphrase unlocks secret keys.
+	Passphrase PassphraseFunc
+	// Time is the creation time of the signatures. Zero means now.
+	Time   time.Time
+	Policy *policy.Policy
+	// Rand replaces crypto/rand, for tests only. A predictable source
+	// destroys the security of the signature.
+	Rand io.Reader
+}
+
+// VerifyOptions says whom to trust and at what time.
+type VerifyOptions struct {
+	// Certificates are the signers the caller accepts.
+	Certificates Keyring
+	// AllSigners requires every signature to be valid. By default one valid
+	// signature is enough, provided none is Invalid, so that a signature of
+	// an unknown key or algorithm next to a good one does no harm.
+	AllSigners bool
+	// Time is the present: signatures made after it are rejected, and weak
+	// algorithms are judged at it. Zero means now. A signing key is judged at
+	// the creation time of its signature.
+	Time time.Time
+	// Policy judges algorithms and keys and sets the limits. Nil means
+	// policy.Standard.
+	Policy *policy.Policy
+}
+
+// Status is the judgement of one signature. The zero value is not valid.
+type Status uint8
+
+// The statuses.
+const (
+	// StatusInvalid means the signature does not check.
+	StatusInvalid Status = iota
+	// StatusValid means a sound signature of a usable key of one of the
+	// given certificates.
+	StatusValid
+	// StatusNoKey means no given certificate has the signing key.
+	StatusNoKey
+	// StatusKeyNotValid means the key was expired, revoked, unbound or not
+	// allowed to sign.
+	StatusKeyNotValid
+	// StatusRejected means the signature is refused: a weak digest, a key the
+	// policy refuses, its own expiry, or a creation time in the future.
+	StatusRejected
+	// StatusUnsupported means the version or an algorithm is not implemented.
+	StatusUnsupported
+)
+
+// String returns a short lower-case name.
+func (s Status) String() string {
+	switch s {
+	case StatusValid:
+		return "valid"
+	case StatusNoKey:
+		return "no-key"
+	case StatusKeyNotValid:
+		return "key-not-valid"
+	case StatusRejected:
+		return "rejected"
+	case StatusUnsupported:
+		return "unsupported"
+	}
+	return "invalid"
+}
+
+// Signature is the outcome for one signature of a message.
+type Signature struct {
+	Status Status
+	// Packet is the signature as read. What it claims is proven only when the
+	// signature is valid.
+	Packet *packet.Signature
+	// Signer and Key are the certificate and the key that the signature
+	// checks against. Both are nil when no given key made it.
+	Signer *Certificate
+	Key    *Key
+	// Created is the creation time the signature states.
+	Created time.Time
+	// Warnings lists weak algorithms that were accepted.
+	Warnings []policy.Decision
+	// Err is a *SignatureError saying why Status is not StatusValid.
+	Err error
+}
+
+// SignatureError says why a signature was not accepted.
+type SignatureError struct {
+	Status Status
+	Reason string
+	// Err matches one of the onecrypto error categories.
+	Err error
+}
+
+func (e *SignatureError) Error() string {
+	return "openpgp: signature " + e.Status.String() + ": " + e.Reason
+}
+
+// Unwrap returns the category.
+func (e *SignatureError) Unwrap() error { return e.Err }
+
+// Result is the outcome of verification.
+type Result struct {
+	// Signatures has one entry for each signature, in packet order.
+	Signatures []*Signature
+	// FileName and ModTime come from the literal data of an inline signed
+	// message. No signature covers them.
+	FileName string
+	ModTime  time.Time
+}
+
+// SessionKey is the symmetric key of one encrypted message. It is as secret
+// as the message.
+type SessionKey struct {
+	// Cipher is 0 when the message does not say, as with version 6 key
+	// packets, whose data packet names the cipher.
+	Cipher packet.CipherAlgorithm
+	Key    []byte
+}
+
+// String does not show the key.
+func (SessionKey) String() string { return "openpgp.SessionKey" }
+
+// GoString does not show the key.
+func (SessionKey) GoString() string { return "openpgp.SessionKey" }
+
+// DecryptionKey is a private key held outside a certificate's secret data.
+type DecryptionKey struct {
+	// Key is the public encryption key it belongs to.
+	Key *Key
+	// Decrypter serves RSA keys, Agreer ECDH and X25519 keys.
+	Decrypter crypto.Decrypter
+	Agreer    onecrypto.KeyAgreer
+}
+
+// DecryptOptions configures decryption. Keys are given to Decrypt itself.
+type DecryptOptions struct {
+	// Passphrase unlocks secret keys.
+	Passphrase PassphraseFunc
+	// Passwords are tried on password-encrypted messages.
+	Passwords [][]byte
+	// External are keys held in tokens, agents or services.
+	External []DecryptionKey
+	// SessionKey decrypts with a key already known, without any private key.
+	SessionKey *SessionKey
+	// ExportSessionKey asks for the session key in the result.
+	ExportSessionKey bool
+	// Verify, when set, checks signatures inside the message, and its absence
+	// of a valid one is an error. Nil reports no signatures and checks none.
+	Verify *VerifyOptions
+	Policy *policy.Policy
+}
+
+// DecryptResult says how a message was decrypted.
+type DecryptResult struct {
+	Result
+	// RecipientKey is the key that opened the message, nil for a password or
+	// a supplied session key.
+	RecipientKey *Key
+	// SessionKey is set when DecryptOptions.ExportSessionKey was.
+	SessionKey *SessionKey
+}
+
+// EncryptOptions configures encryption. The zero value is usable.
+type EncryptOptions struct {
+	// Passwords add password recipients.
+	Passwords [][]byte
+	// Hidden are recipients whose key IDs are left out of the message;
+	// HideRecipients leaves out those of all.
+	Hidden         Keyring
+	HideRecipients bool
+	// Signers sign inside the encryption.
+	Signers []Signer
+	// Sign configures those signatures.
+	Sign SignOptions
+	// Armor writes ASCII armor.
+	Armor bool
+	// Cipher and AEAD override what the recipients' preferences select.
+	Cipher      packet.CipherAlgorithm
+	AEAD        packet.AEADAlgorithm
+	Compression packet.CompressionAlgorithm
+	// Time selects the recipients' keys. Zero means now.
+	Time   time.Time
+	Policy *policy.Policy
+	// Rand replaces crypto/rand, for tests only. A predictable source
+	// destroys the security of the encryption.
+	Rand io.Reader
+}
+
+// KeyType selects the algorithms of a generated certificate.
+type KeyType uint8
+
+// The key types.
+const (
+	// Curve25519 is Ed25519 for signing and X25519 for encryption.
+	Curve25519 KeyType = iota
+	// Curve448 is Ed448 and X448.
+	Curve448
+	RSA3072
+	RSA4096
+	NISTP256
+	NISTP384
+)
+
+// GenerateOptions configures key generation.
+type GenerateOptions struct {
+	// UserIDs are certified by the new key; the first is the primary one.
+	UserIDs []string
+	// Version is 4 or 6. Zero means 4, which more software reads.
+	Version int
+	Type    KeyType
+	// Lifetime sets when the keys expire. Zero means never.
+	Lifetime time.Duration
+	// Passphrase encrypts the secret keys. Nil leaves them unprotected.
+	Passphrase []byte
+	// Time is the creation time. Zero means now.
+	Time   time.Time
+	Policy *policy.Policy
+	// Rand replaces crypto/rand, for tests only.
+	Rand io.Reader
+}
+
+// EditOptions configures a change to a certificate that the primary key has
+// to sign.
+type EditOptions struct {
+	Passphrase PassphraseFunc
+	// PrivateKey signs in place of the primary key's secret data.
+	PrivateKey crypto.Signer
+	Time       time.Time
+	Policy     *policy.Policy
+	// Rand replaces crypto/rand, for tests only.
+	Rand io.Reader
+}
+
+// RevocationReason is why something is revoked (RFC 9580 5.2.3.31).
+type RevocationReason struct {
+	// Code is 0 (no reason), 1 (superseded), 2 (compromised), 3 (retired) or
+	// 32 (user ID no longer valid). Only 1, 3 and 32 leave what was signed
+	// before the revocation valid.
+	Code uint8
+	Text string
+}
