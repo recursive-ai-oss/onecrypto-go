@@ -24,6 +24,11 @@ type node struct {
 	// path holds only once.
 	nameKey, identity string
 	info              *certInfo // read on first use
+	// prepared holds the names to constrain, as an issuer's and as the
+	// target's, each read on first use.
+	prepared [2][]preparedName
+	// issuesWithoutCA is Anchor.IssueWithoutCA.
+	issuesWithoutCA bool
 }
 
 func certNode(c *pkix.Certificate) *node {
@@ -72,9 +77,12 @@ type engine struct {
 	// caller can tell whether one stopped it.
 	limitCount int
 
+	nameConstraints map[*pkix.NameConstraints]*preparedConstraints
+
 	// For revocation.
 	crls      map[*pkix.CRL]*crlIndex
 	listIDs   map[*pkix.CRL][sha256.Size]byte
+	wanted    map[string]bool // serial numbers lists are indexed by
 	signerOK  map[string]signerResult
 	inUse     map[string]bool // identities of signers being validated
 	cycles    int
@@ -98,7 +106,9 @@ func newEngine(o Options) *engine {
 		o: o, limits: o.Limits.withDefaults(),
 		byName: map[string][]*node{}, anchorBy: map[string][]*node{},
 		sigs: map[sigKey]sigResult{}, issuers: map[*node][]*node{},
-		crls: map[*pkix.CRL]*crlIndex{}, listIDs: map[*pkix.CRL][sha256.Size]byte{}, signerOK: map[string]signerResult{}, inUse: map[string]bool{},
+		nameConstraints: map[*pkix.NameConstraints]*preparedConstraints{},
+		wanted:          map[string]bool{},
+		crls:            map[*pkix.CRL]*crlIndex{}, listIDs: map[*pkix.CRL][sha256.Size]byte{}, signerOK: map[string]signerResult{}, inUse: map[string]bool{},
 	}
 	if e.o.DataTime.IsZero() {
 		e.o.DataTime = e.o.Time
@@ -111,6 +121,8 @@ func newEngine(o Options) *engine {
 		switch {
 		case a.Certificate != nil:
 			n = certNode(a.Certificate)
+			n.issuesWithoutCA = a.IssueWithoutCA
+			e.want(a.Certificate)
 		case len(a.PublicKey.Raw) > 0:
 			n = finishNode(&node{name: a.Name, key: a.PublicKey, id: "anchor" + string(a.Name.Raw) + string(a.PublicKey.Raw)})
 		default:
@@ -124,10 +136,18 @@ func newEngine(o Options) *engine {
 		if c == nil {
 			continue
 		}
+		e.want(c)
 		n := certNode(c)
 		if !seen[n.id] {
 			seen[n.id] = true
 			e.byName[n.nameKey] = append(e.byName[n.nameKey], n)
+		}
+	}
+	for _, r := range o.OCSP {
+		if r != nil {
+			for _, c := range r.Certificates {
+				e.want(c)
+			}
 		}
 	}
 	return e
@@ -357,6 +377,7 @@ func (e *engine) build(target *node, req request) *search {
 }
 
 func (e *engine) run(c *pkix.Certificate) *Report {
+	e.want(c)
 	s := e.build(certNode(c), request{anchors: e.anchors})
 	r := &Report{Time: e.o.Time, Rejected: s.refused, LimitReached: e.limitHit}
 	for _, n := range s.unchain {
@@ -381,8 +402,19 @@ func (e *engine) run(c *pkix.Certificate) *Report {
 	if e.limitHit && r.Verdict != Valid {
 		// "Not found" is not proof that none exists (RFC 4158 3).
 		r.Findings = append(r.Findings, Finding{RuleLimit, Undecided, -1, "a work limit stopped the search", "RFC 4158 3"})
-		r.Verdict = Indeterminate
-		if r.ChainVerdict != Valid {
+		// What is wrong with the target itself stays wrong, whatever else
+		// might have been found.
+		failed, chainFailed := false, false
+		for _, f := range r.Findings {
+			if f.onTarget() {
+				failed = true
+				chainFailed = chainFailed || f.Rule != RuleRevocation && !usageRule(f.Rule, f.Position)
+			}
+		}
+		if !failed {
+			r.Verdict = Indeterminate
+		}
+		if r.ChainVerdict != Valid && !chainFailed {
 			r.ChainVerdict = Indeterminate
 		}
 	}
@@ -395,6 +427,9 @@ type attempt struct {
 	findings   []Finding
 	revocation []Revocation
 	policies   *policyResult
+	// signerRevokedAt is when the signer a nested validation is about was
+	// revoked, without a compromise.
+	signerRevokedAt time.Time
 }
 
 func (a *attempt) add(rule Rule, outcome Outcome, position int, reference, reason string) {
@@ -440,8 +475,35 @@ func (a *attempt) verdictOf(keep func(Finding) bool) Verdict {
 
 func (a *attempt) verdict() Verdict { return a.verdictOf(func(Finding) bool { return true }) }
 
+// onTarget reports whether the finding is a failure of the target itself,
+// which no other path can cure.
+func (f Finding) onTarget() bool {
+	if f.Position != 0 || f.Outcome != Failed {
+		return false
+	}
+	switch f.Rule {
+	case RuleValidity, RuleRevocation, RuleStructure, RuleCriticalExtension, RuleHostName, RuleExtKeyUsage, RuleKeyUsage, RuleProfile:
+		return true
+	}
+	return false
+}
+
+// rank orders attempts by how much their verdict tells: a failure of the
+// target says more than a path that could not be decided.
+func (a *attempt) rank() int {
+	switch v := a.verdict(); {
+	case v == Valid:
+		return 3
+	case v == Indeterminate:
+		return 1
+	case slices.ContainsFunc(a.findings, Finding.onTarget):
+		return 2
+	}
+	return 0
+}
+
 func (a *attempt) better(b *attempt) bool {
-	if x, y := a.verdict(), b.verdict(); x != y {
+	if x, y := a.rank(), b.rank(); x != y {
 		return x > y
 	}
 	count := func(t *attempt) (n int) {

@@ -151,6 +151,9 @@ func (e *engine) check(path []*node, req request) *attempt {
 
 	if anchor.cert != nil {
 		info := anchor.read()
+		if n > 0 && !anchor.issuesWithoutCA && !info.isCA() && (info.bc != nil || anchor.cert.Version == 3) {
+			a.fail(RuleBasicConstraints, n, "RFC 5280 6.1.4 (k)", "the trust anchor is not a certification authority")
+		}
 		if !o.IgnoreAnchorValidity && (at.Before(anchor.cert.NotBefore) || at.After(anchor.cert.NotAfter)) {
 			a.fail(RuleValidity, n, "RFC 5937 3", "the trust anchor is not valid at the reference time")
 		}
@@ -204,7 +207,7 @@ func (e *engine) check(path []*node, req request) *attempt {
 		e.structure(a, cur, p)
 
 		if len(constraints) > 0 && (last || !selfIssued) {
-			checkNames(a, p, cur, constraints, &budget)
+			e.checkNames(a, p, cur, constraints, &budget)
 		}
 		policies.certificate(a, p, info, last, selfIssued)
 
