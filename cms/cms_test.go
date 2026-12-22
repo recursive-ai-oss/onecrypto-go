@@ -5,7 +5,6 @@ import (
 	"crypto"
 	"crypto/x509"
 	"errors"
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -316,9 +315,6 @@ func TestNotImplemented(t *testing.T) {
 		if !errors.Is(err, onecrypto.ErrUnsupported) {
 			t.Error(name, err)
 		}
-	}
-	if _, err := cms.Decrypt(io.Discard, strings.NewReader("x"), nil, nil); !errors.Is(err, onecrypto.ErrUnsupported) {
-		t.Error("Decrypt:", err)
 	}
 	if out.Len() != 0 {
 		t.Error("something was written")

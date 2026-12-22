@@ -41,14 +41,22 @@ func (s *hashSet) sumInto(m map[crypto.Hash][]byte) {
 // content.
 type signedReader struct {
 	r      *der.Reader
-	budget int // memory left for buffered elements
+	budget int    // memory left for buffered elements
+	what   string // the structure being read, "SignedData" when empty
+}
+
+func (s *signedReader) name() string {
+	if s.what == "" {
+		return "SignedData"
+	}
+	return s.what
 }
 
 // next reads the next header, treating the end of the level as malformed.
 func (s *signedReader) next() (der.Header, error) {
 	h, err := s.r.Next()
 	if errors.Is(err, io.EOF) {
-		err = malformed("SignedData: missing element")
+		err = malformed(s.name() + ": missing element")
 	}
 	return h, err
 }
@@ -61,7 +69,7 @@ func (s *signedReader) enter(class der.Class, tag uint32) error {
 		return err
 	}
 	if !h.Is(class, tag) || !h.Constructed {
-		return malformed("SignedData")
+		return malformed(s.name())
 	}
 	return s.r.Enter()
 }
@@ -87,7 +95,7 @@ func (s *signedReader) leave() error {
 	_, err := s.r.Next()
 	switch {
 	case err == nil:
-		return malformed("SignedData: unexpected element")
+		return malformed(s.name() + ": unexpected element")
 	case !errors.Is(err, io.EOF):
 		return err
 	}
