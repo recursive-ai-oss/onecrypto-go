@@ -37,6 +37,12 @@ type server struct {
 	issue func(key pkix.PublicKeyInfo) []byte
 	sent  []int
 	cert  []byte
+	// signer and signerKey, when set, protect the replies with a signature in
+	// place of the shared secret.
+	signer    *pkix.Certificate
+	signerKey crypto.Signer
+	// sender names the server in the header. The zero value is the empty name.
+	sender pkix.Name
 }
 
 func build(t *testing.T, f func(*der.Builder)) []byte {
@@ -92,6 +98,12 @@ func (s *server) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	case BodyCertConf:
 		bodyType, body = BodyPKIConf, []byte{5, 0}
+	case BodyRR:
+		bodyType, body = BodyRP, build(s.t, func(b *der.Builder) {
+			b.Sequence(func(b *der.Builder) {
+				b.Sequence(func(b *der.Builder) { b.Sequence(func(b *der.Builder) { b.Int64(0) }) })
+			})
+		})
 	}
 	alg, err := macParameters(&Protection{})
 	if err != nil {
@@ -104,10 +116,19 @@ func (s *server) RoundTrip(r *http.Request) (*http.Response, error) {
 	if f.nonce {
 		nonce = []byte("another")
 	}
+	if s.signer != nil {
+		if alg, _, err = sign(s.signerKey, []byte{0x30, 0}); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	sender := s.sender.Raw
+	if sender == nil {
+		sender = []byte{0x30, 0}
+	}
 	header := build(s.t, func(b *der.Builder) {
 		b.Sequence(func(b *der.Builder) {
 			b.Int64(2)
-			b.Explicit(4, func(b *der.Builder) { b.Raw([]byte{0x30, 0}) })
+			b.Explicit(4, func(b *der.Builder) { b.Raw(sender) })
 			b.Explicit(4, func(b *der.Builder) { b.Raw([]byte{0x30, 0}) })
 			b.Explicit(1, func(b *der.Builder) { writeAlgorithm(b, alg) })
 			b.Explicit(4, func(b *der.Builder) { b.OctetString(transaction) })
@@ -122,7 +143,12 @@ func (s *server) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	protection, err := mac(alg, secret, part, false)
+	var protection []byte
+	if s.signer != nil {
+		_, protection, err = sign(s.signerKey, part)
+	} else {
+		protection, err = mac(alg, secret, part, false)
+	}
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -135,6 +161,9 @@ func (s *server) RoundTrip(r *http.Request) (*http.Response, error) {
 			b.Raw(wrapped)
 			if !f.strip {
 				b.Explicit(0, func(b *der.Builder) { b.BitString(protection) })
+			}
+			if s.signer != nil {
+				b.Explicit(1, func(b *der.Builder) { b.Sequence(func(b *der.Builder) { b.Raw(s.signer.Raw) }) })
 			}
 		})
 	})
@@ -293,11 +322,11 @@ func TestSignedReplies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, err := pkix.ParseNameString("CN=server")
+	name_, err := pkix.ParseNameString("CN=server")
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, err := pkix.CreateCertificate(&pkix.CertificateTemplate{Subject: name, PublicKey: info,
+	leaf, err := pkix.CreateCertificate(&pkix.CertificateTemplate{Subject: name_, PublicKey: info,
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}, ca.Certificate, ca.PrivateKey, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -310,22 +339,33 @@ func TestSignedReplies(t *testing.T) {
 	}
 	m.ExtraCertificates = []*pkix.Certificate{leaf}
 	c.Trusted = []*pkix.Certificate{ca.Certificate}
-	if err := c.verify(m); err != nil {
-		t.Fatal(err)
-	}
-	usage, err := pkix.ExtendedKeyUsageExtension([]asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 1}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server, err := pkix.CreateCertificate(&pkix.CertificateTemplate{Subject: name, PublicKey: info,
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		Extensions: pkix.Extensions{usage}}, ca.Certificate, ca.PrivateKey, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.ExtraCertificates = []*pkix.Certificate{server}
 	if err := c.verify(m); !errors.Is(err, onecrypto.ErrTampered) {
-		t.Fatal("a TLS certificate signed a reply:", err)
+		t.Fatal("a certificate without a role signed a reply:", err)
+	}
+	for name, c2 := range map[string]struct {
+		usage    asn1.ObjectIdentifier
+		accepted bool
+	}{
+		"cmcCA": {oidCMCCA, true},
+		"cmcRA": {oidCMCRA, true},
+		"any":   {oidAnyUsage, false},
+		"TLS":   {asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 1}, false},
+	} {
+		usage, err := pkix.ExtendedKeyUsageExtension([]asn1.ObjectIdentifier{c2.usage})
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := pkix.CreateCertificate(&pkix.CertificateTemplate{Subject: name_, PublicKey: info,
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+			Extensions: pkix.Extensions{usage}}, ca.Certificate, ca.PrivateKey, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.ExtraCertificates = []*pkix.Certificate{other}
+		err = c.verify(m)
+		if c2.accepted && err != nil || !c2.accepted && !errors.Is(err, onecrypto.ErrTampered) {
+			t.Fatal(name, err)
+		}
 	}
 }
 

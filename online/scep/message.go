@@ -9,6 +9,8 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/asn1"
+	"slices"
+	"time"
 
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/der"
@@ -153,7 +155,7 @@ func parseReply(data []byte) (*parsed, error) {
 }
 
 // reply checks who signed, that it answers this request, and then reads it.
-func (c *Client) reply(data []byte, ca []*pkix.Certificate, t *Transaction, nonce []byte) (*Response, error) {
+func (c *Client) reply(data []byte, ca *trustSet, t *Transaction, nonce []byte) (*Response, error) {
 	p, err := parseReply(data)
 	if err != nil {
 		return nil, err
@@ -165,9 +167,14 @@ func (c *Client) reply(data []byte, ca []*pkix.Certificate, t *Transaction, nonc
 	if err := enroll.CheckAlgorithm(s.SignatureAlgorithm, c.AllowSHA1); err != nil {
 		return nil, err
 	}
-	// The signer must be one of the authority's certificates: what the reply
-	// carries is not believed.
-	opts := &cms.VerifyOptions{SignatureOnly: true, PKIXCertificates: ca}
+	// The signer must be one of the accepted certificates: what the reply
+	// carries is not believed. Those turned down are offered too, so that the
+	// error can name the signer.
+	candidates := slices.Clone(ca.use)
+	for _, r := range ca.refused {
+		candidates = append(candidates, r.cert)
+	}
+	opts := &cms.VerifyOptions{SignatureOnly: true, PKIXCertificates: candidates}
 	var result *cms.Result
 	if p.sd.Detached {
 		// Failure and pending replies have no content (RFC 8894 3.2.2).
@@ -180,8 +187,12 @@ func (c *Client) reply(data []byte, ca []*pkix.Certificate, t *Transaction, nonc
 	}
 	signer := result.Signers[0].PKIXCertificate
 	known := false
-	for _, x := range ca {
+	for _, x := range ca.use {
 		known = known || signer != nil && bytes.Equal(x.Raw, signer.Raw)
+	}
+	if !known && signer != nil {
+		return nil, enroll.Unverified("scep: the reply is signed by " + describe(signer) +
+			", which is not an accepted certificate of the authority" + ca.turnedDown())
 	}
 	if !known || !result.Signers[0].SignatureValid {
 		return nil, enroll.Unverified("scep: the reply is not signed by the authority")
@@ -211,10 +222,14 @@ func (c *Client) reply(data []byte, ca []*pkix.Certificate, t *Transaction, nonc
 	if len(p.sd.Content) == 0 {
 		return nil, enroll.Malformed("scep: success without content")
 	}
-	plain, _, err := cms.DecryptBytes(p.sd.Content, []cms.RecipientKey{{PKIXCertificate: t.signer, Key: t.key}},
+	plain, opened, err := cms.DecryptBytes(p.sd.Content, []cms.RecipientKey{{PKIXCertificate: t.signer, Key: t.key}},
 		&cms.DecryptOptions{LegacyCiphers: c.AllowTripleDES})
 	if err != nil {
 		return nil, err
+	}
+	// DecryptOptions.LegacyCiphers reads RC2 as well, which was not asked for.
+	if opened.Cipher == policy.RC2CBC {
+		return nil, enroll.Refused("scep: the reply is encrypted with RC2")
 	}
 	list, err := degenerate(plain)
 	if err != nil {
@@ -232,6 +247,9 @@ func (c *Client) reply(data []byte, ca []*pkix.Certificate, t *Transaction, nonc
 		if refused = t.want.Check(x); refused == nil {
 			if err := enroll.CheckAlgorithm(x.SignatureAlgorithm, c.AllowSHA1); err != nil {
 				return nil, err
+			}
+			if c.Fingerprint != nil && !ca.issued(x, list.Certificates, time.Now()) {
+				return nil, enroll.Unverified("scep: the certificate was not issued under the pinned CA")
 			}
 			out.Certificate = x
 			return out, nil
