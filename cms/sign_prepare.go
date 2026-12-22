@@ -3,7 +3,6 @@ package cms
 import (
 	"bytes"
 	"crypto"
-	"crypto/x509"
 	"encoding/asn1"
 	"io"
 	"slices"
@@ -412,11 +411,11 @@ func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) 
 	if err != nil {
 		return nil, err
 	}
-	cert, err := x509.ParseCertificate(bytes.Clone(f[0].Raw))
+	cert, err := pkix.ParseCertificate(f[0].Raw)
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrFormat, "cms: prepared state: certificate", err)
 	}
-	s := Signer{Certificate: cert}
+	s := Signer{PKIXCertificate: cert}
 	var ok bool
 	hash, ok := digestElement(f[1])
 	if !ok {
@@ -450,9 +449,7 @@ func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) 
 		return nil, bad
 	}
 	sp := &signerPlan{key: key, scheme: scheme, bySubjectID: s.SubjectKeyID, bare: len(f[4].Content) == 0}
-	if sp.certificate, err = pkix.FromX509(cert); err != nil {
-		return nil, err
-	}
+	sp.certificate = cert
 	if _, ok := sp.certificate.SubjectKeyID(); s.SubjectKeyID && !ok {
 		return nil, bad
 	}

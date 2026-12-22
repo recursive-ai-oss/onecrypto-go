@@ -622,9 +622,9 @@ func verifyAuthenticated(w io.Writer, msg, detached io.Reader, keys []RecipientK
 			return nil, err
 		}
 	}
-	m, ok := match(r.recipients, keys)
-	if !ok {
-		return nil, errs.New(errs.ErrWrongKey, "cms: no recipient for the keys given")
+	m, err := match(r.recipients, keys)
+	if err != nil {
+		return nil, err
 	}
 	key, good, err := d.contentKey(m, h.Size())
 	if err != nil {

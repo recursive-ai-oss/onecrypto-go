@@ -23,14 +23,21 @@ import (
 
 // Signer is one signer of a new SignedData.
 type Signer struct {
-	// Certificate is the signer's certificate, required.
+	// Certificate is the signer's certificate. It or PKIXCertificate is
+	// required, and setting both gives an error matching onecrypto.ErrFormat.
 	Certificate *x509.Certificate
+	// PKIXCertificate is the certificate in the form that also holds keys
+	// crypto/x509 cannot, such as Brainpool and Ed448.
+	PKIXCertificate *pkix.Certificate
 	// Key signs. It may be a key held in memory, a hardware token or a remote
 	// service. It may be nil only for [Prepare]. Every signature it returns is
-	// checked against Certificate before a message is completed.
+	// checked against the certificate before a message is completed.
 	Key crypto.Signer
 	// Chain holds further certificates to carry in the message.
 	Chain []*x509.Certificate
+	// PKIXChain is Chain in the form of PKIXCertificate. Setting both gives an
+	// error matching onecrypto.ErrFormat.
+	PKIXChain []*pkix.Certificate
 	// Digest is the digest algorithm. Zero means [DefaultDigest] of the key.
 	// SHA-1 and MD5 are never written.
 	Digest crypto.Hash
@@ -130,14 +137,49 @@ func writableDigest(h crypto.Hash) bool {
 	return false
 }
 
+// certificate returns the signer's certificate.
+func (s Signer) certificate() (*pkix.Certificate, error) {
+	if s.Certificate != nil && len(s.Certificate.Raw) == 0 {
+		return nil, errs.New(errs.ErrWrongKey, "cms: signer without a certificate")
+	}
+	c, err := certificateOf(s.Certificate, s.PKIXCertificate)
+	if c == nil && err == nil {
+		err = errs.New(errs.ErrWrongKey, "cms: signer without a certificate")
+	}
+	return c, err
+}
+
+// chain returns the encodings of the signer's certificate and chain.
+func (s Signer) chain() ([][]byte, error) {
+	if len(s.Chain) > 0 && len(s.PKIXChain) > 0 {
+		return nil, errBothForms
+	}
+	c, err := s.certificate()
+	if err != nil {
+		return nil, err
+	}
+	out := [][]byte{c.Raw}
+	for _, c := range s.Chain {
+		if c == nil || len(c.Raw) == 0 {
+			return nil, malformed("certificate")
+		}
+		out = append(out, c.Raw)
+	}
+	for _, c := range s.PKIXChain {
+		p, err := reparsed(c)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p.Raw)
+	}
+	return out, nil
+}
+
 // scheme decides how this signer signs. Everything that writes or announces an
 // algorithm takes it from here.
 func (s Signer) scheme() (signerKey, scheme, error) {
 	var none scheme
-	if s.Certificate == nil || len(s.Certificate.Raw) == 0 {
-		return signerKey{}, none, errs.New(errs.ErrWrongKey, "cms: signer without a certificate")
-	}
-	c, err := pkix.FromX509(s.Certificate)
+	c, err := s.certificate()
 	if err != nil {
 		return signerKey{}, none, err
 	}

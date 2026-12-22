@@ -15,6 +15,7 @@ import (
 	"encoding/asn1"
 	"encoding/binary"
 	"io"
+	"math/big"
 	"slices"
 	"sync"
 	"time"
@@ -34,6 +35,10 @@ type RecipientKey struct {
 	// serial number or by subject key identifier. Without it, Key is used only
 	// when the message has exactly one recipient of its kind.
 	Certificate *x509.Certificate
+	// PKIXCertificate is Certificate in the form that also holds keys
+	// crypto/x509 cannot. Setting both gives an error matching
+	// onecrypto.ErrFormat.
+	PKIXCertificate *pkix.Certificate
 	// Key is an RSA crypto.Decrypter (an *rsa.PrivateKey or a key held
 	// elsewhere), an *ecdh.PrivateKey or *ecdsa.PrivateKey, a private key of
 	// the x448 or brainpool package, or a
@@ -235,9 +240,9 @@ func (d *decryption) enveloped(w io.Writer, msg io.Reader, keys []RecipientKey) 
 	if r.content == nil {
 		return nil, malformed("message: no encrypted content")
 	}
-	m, ok := match(r.recipients, keys)
-	if !ok {
-		return nil, errs.New(errs.ErrWrongKey, "cms: no recipient for the keys given")
+	m, err := match(r.recipients, keys)
+	if err != nil {
+		return nil, err
 	}
 	cek, good, err := d.contentKey(m, c.keyLen)
 	if err != nil {
@@ -275,11 +280,41 @@ type matched struct {
 	agreer    keyapi.KeyAgreer
 }
 
+// certificateID is what a recipient identifier can name.
+type certificateID struct {
+	issuer []byte
+	serial *big.Int
+	ski    []byte
+}
+
+// identity returns what names the certificate of k, nil when it has none.
+func (k *RecipientKey) identity() (*certificateID, error) {
+	switch {
+	case k.Certificate != nil && k.PKIXCertificate != nil:
+		return nil, errBothForms
+	case k.Certificate != nil:
+		c := k.Certificate
+		return &certificateID{c.RawIssuer, c.SerialNumber, c.SubjectKeyId}, nil
+	case k.PKIXCertificate != nil:
+		c, err := reparsed(k.PKIXCertificate)
+		if err != nil {
+			return nil, err
+		}
+		ski, _ := c.SubjectKeyID()
+		return &certificateID{c.Issuer.Raw, c.SerialNumber, ski}, nil
+	}
+	return nil, nil
+}
+
 // match finds the first key that has a recipient. It looks only at public
 // data.
-func match(recipients []*RecipientInfo, keys []RecipientKey) (matched, bool) {
+func match(recipients []*RecipientInfo, keys []RecipientKey) (matched, error) {
 	for i := range keys {
 		k := &keys[i]
+		certificate, err := k.identity()
+		if err != nil {
+			return matched{}, err
+		}
 		var decrypter crypto.Decrypter
 		var agreer keyapi.KeyAgreer
 		if k.Key != nil {
@@ -302,7 +337,7 @@ func match(recipients []*RecipientInfo, keys []RecipientKey) (matched, bool) {
 					continue
 				}
 				for j, id := range ri.IDs {
-					if k.Certificate == nil || names(id, k.Certificate) {
+					if certificate == nil || names(id, certificate) {
 						m.entry = j
 						found = append(found, m)
 					}
@@ -318,24 +353,24 @@ func match(recipients []*RecipientInfo, keys []RecipientKey) (matched, bool) {
 			}
 		}
 		if len(keks) > 0 {
-			return matched{index: i, key: k, kind: RecipientKEK, entries: keks}, true
+			return matched{index: i, key: k, kind: RecipientKEK, entries: keks}, nil
 		}
 		if len(passwords) > 0 {
-			return matched{index: i, key: k, kind: RecipientPassword, entries: passwords}, true
+			return matched{index: i, key: k, kind: RecipientPassword, entries: passwords}, nil
 		}
 		// A certificate picks one; without, there must be only one to pick.
-		if len(found) > 0 && (k.Certificate != nil || len(found) == 1) {
-			return found[0], true
+		if len(found) > 0 && (certificate != nil || len(found) == 1) {
+			return found[0], nil
 		}
 	}
-	return matched{}, false
+	return matched{}, errs.New(errs.ErrWrongKey, "cms: no recipient for the keys given")
 }
 
-func names(id RecipientID, c *x509.Certificate) bool {
+func names(id RecipientID, c *certificateID) bool {
 	if id.Issuer != nil {
-		return c.SerialNumber != nil && bytes.Equal(id.Issuer.Raw, c.RawIssuer) && id.SerialNumber.Cmp(c.SerialNumber) == 0
+		return c.serial != nil && bytes.Equal(id.Issuer.Raw, c.issuer) && id.SerialNumber.Cmp(c.serial) == 0
 	}
-	return len(id.SubjectKeyID) > 0 && bytes.Equal(id.SubjectKeyID, c.SubjectKeyId)
+	return len(id.SubjectKeyID) > 0 && bytes.Equal(id.SubjectKeyID, c.ski)
 }
 
 func random(n int) ([]byte, error) {

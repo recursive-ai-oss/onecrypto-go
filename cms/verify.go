@@ -34,6 +34,10 @@ type VerifyOptions struct {
 	// Certificates are candidates for signer certificates the message does
 	// not carry.
 	Certificates []*x509.Certificate
+	// PKIXCertificates is Certificates in the form that also holds keys
+	// crypto/x509 cannot. Setting both gives an error matching
+	// onecrypto.ErrFormat.
+	PKIXCertificates []*pkix.Certificate
 	// Time is the instant at which certificates and algorithms are judged.
 	// Zero means now. The signing-time attribute is never used for this.
 	Time time.Time
@@ -272,10 +276,20 @@ func (v *verifier) run(sd *SignedData, d *digests) (*Result, error) {
 		return res, ErrNoSigners
 	}
 	v.certs = slices.Clone(sd.Certificates)
+	if len(v.opts.Certificates) > 0 && len(v.opts.PKIXCertificates) > 0 {
+		return nil, errBothForms
+	}
 	for _, c := range v.opts.Certificates {
 		if p, err := pkix.FromX509(c); err == nil {
 			v.certs = append(v.certs, p)
 		}
+	}
+	for _, c := range v.opts.PKIXCertificates {
+		p, err := reparsed(c)
+		if err != nil {
+			return nil, err
+		}
+		v.certs = append(v.certs, p)
 	}
 	trust := !v.opts.SignatureOnly && len(v.opts.Roots) > 0
 	if trust {
