@@ -47,15 +47,32 @@ type RecipientKey struct {
 	// For PKCS #1 v1.5 key transport, a Decrypter that is not an
 	// *rsa.PrivateKey is called with rsa.PKCS1v15DecryptOptions giving the
 	// length of the content key. It must honour that length as *rsa.PrivateKey
-	// does, returning random bytes and no error when the padding is wrong: a
-	// With CBC content the bytes it returns for bad padding must also be the
-	// same each time for the same input, derived from a secret, as they are for
-	// an *rsa.PrivateKey: fresh random ones show the padding to whoever sends a
-	// message twice. A decrypter that does not do this, or whose timing depends
-	// on the padding, is a padding oracle that this package cannot close;
-	// DecryptOptions.RefusePKCS1v15 or RequireAuthentication does. No error of
-	// the Decrypter is passed on: after one, a stand-in key is used.
+	// does, returning random bytes and no error when the padding is wrong. With
+	// CBC content those bytes must also be the same each time for the same
+	// input, derived from a secret: fresh random ones show the padding to
+	// whoever sends a message twice. This applies to a type that wraps or
+	// embeds an *rsa.PrivateKey too: passing the call on to it returns random
+	// bytes that differ each time, so such a type must not return them; return
+	// an error for bad padding instead, or pass the *rsa.PrivateKey itself.
+	//
+	// No error of the Decrypter is passed on: after one, a stand-in key derived
+	// from StandInSecret is used. A decrypter that returns random bytes of its
+	// own, or whose timing depends on the padding, is a padding oracle that
+	// this package cannot close; DecryptOptions.RefusePKCS1v15 or
+	// RequireAuthentication does.
 	Key crypto.PrivateKey
+	// StandInSecret is for an RSA key held elsewhere (a Decrypter that is not an
+	// *rsa.PrivateKey) whose Decrypt returns an error on bad padding. It keys
+	// the content key used in place of one that could not be decrypted. Give at
+	// least 16 random octets, kept secret and the same in every process and
+	// after every restart that uses the key.
+	//
+	// Without it the stand-in lasts only as long as the process. A sender who
+	// can have one CBC message decrypted by two processes, or before and after
+	// a restart, and learns whether each attempt failed, then learns whether
+	// its padding was right, which is Bleichenbacher's padding oracle. It is
+	// ignored for an *rsa.PrivateKey, which has a secret of its own.
+	StandInSecret []byte
 	// KEK is a key-encryption key, named by KeyID. Without KeyID it is tried
 	// on every KEK recipient.
 	KEK   []byte
@@ -448,9 +465,23 @@ func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]by
 		if d.opts.RefusePKCS1v15 {
 			return nil, false, errs.New(errs.ErrPolicy, "cms: PKCS #1 v1.5 key transport refused")
 		}
+		pub, ok := m.decrypter.Public().(*rsa.PublicKey)
+		if !ok || pub.N == nil {
+			return nil, false, unsupported("key transport key")
+		}
+		// RFC 8017 7.2.2: the ciphertext is as long as the modulus. A shorter one
+		// with the same value would get another stand-in than the full one but the
+		// same key when the padding is right, so it is refused on its public form
+		// before either is derived.
+		if len(encrypted) != pub.Size() || bytes.Compare(encrypted, pub.N.FillBytes(make([]byte, pub.Size()))) >= 0 {
+			return nil, false, nil
+		}
+		if n := len(m.key.StandInSecret); n != 0 && n < minStandInSecret {
+			return nil, false, malformed("call: StandInSecret is shorter than 16 octets")
+		}
 		// RFC 3218 2.3.2: a key stands in when the padding is wrong, so that the
 		// failure shows only where any wrong key would.
-		key, err := fallbackKey(m.decrypter, encrypted, keyLen)
+		key, err := fallbackKey(m.decrypter, m.key.StandInSecret, encrypted, keyLen)
 		if err != nil {
 			return nil, false, err
 		}
@@ -484,6 +515,8 @@ func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]by
 	return nil, false, unsupported("key transport algorithm " + alg.Algorithm.String())
 }
 
+const minStandInSecret = 16
+
 // processSecret keys the stand-in for private keys this package does not hold.
 var processSecret = sync.OnceValues(func() ([]byte, error) { return random(sha256.Size) })
 
@@ -492,9 +525,9 @@ var processSecret = sync.OnceValues(func() ([]byte, error) { return random(sha25
 // key: a random one would make a repeated message with CBC content behave
 // differently exactly when the padding is wrong, which is the oracle of
 // Bleichenbacher's attack. Nobody without the secret can tell it from a key that
-// was encrypted. For a key held elsewhere the secret lasts as long as the
-// process.
-func fallbackKey(d crypto.Decrypter, encrypted []byte, keyLen int) ([]byte, error) {
+// was encrypted. For a key held elsewhere the secret is the caller's, or else
+// lasts as long as the process.
+func fallbackKey(d crypto.Decrypter, supplied, encrypted []byte, keyLen int) ([]byte, error) {
 	pub, ok := d.Public().(*rsa.PublicKey)
 	if !ok || pub.N == nil {
 		return nil, unsupported("key transport key")
@@ -506,6 +539,8 @@ func fallbackKey(d crypto.Decrypter, encrypted []byte, keyLen int) ([]byte, erro
 		sum := sha256.Sum256(exponent)
 		clear(exponent)
 		secret = sum[:]
+	} else if len(supplied) != 0 {
+		secret = supplied
 	} else {
 		var err error
 		if secret, err = processSecret(); err != nil {

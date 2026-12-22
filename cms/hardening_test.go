@@ -2,6 +2,9 @@ package cms_test
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -10,10 +13,12 @@ import (
 	"io"
 	"runtime"
 	"testing"
+	"time"
 
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -38,6 +43,153 @@ func body(t testing.TB, msg []byte) [][]byte {
 	return raws(children(t, inner.Raw))
 }
 
+// transportedCBC is an EnvelopedData with one PKCS #1 v1.5 recipient, the
+// certificate of key, and AES-256-CBC content.
+func transportedCBC(t testing.TB, key cms.RecipientKey, encrypted, iv, ct []byte) []byte {
+	return contentInfo(t, cms.OIDEnvelopedData, func(b *der.Builder) {
+		b.Int64(0)
+		b.Set(func(b *der.Builder) {
+			b.Sequence(func(b *der.Builder) {
+				b.Int64(0)
+				b.Sequence(func(b *der.Builder) {
+					b.Raw(key.Certificate.RawIssuer)
+					b.BigInt(key.Certificate.SerialNumber)
+				})
+				b.Sequence(func(b *der.Builder) {
+					b.OID(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1})
+					b.Null()
+				})
+				b.OctetString(encrypted)
+			})
+		})
+		b.Sequence(func(b *der.Builder) {
+			b.OID(cms.OIDData)
+			b.Sequence(func(b *der.Builder) {
+				b.OID(asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 42})
+				b.OctetString(iv)
+			})
+			b.Primitive(der.ClassContext, 0, ct)
+		})
+	})
+}
+
+// A ciphertext shorter than the modulus is the same integer to RSA. It must
+// not open even when its padding is right: the stand-in for wrong padding
+// would differ from that of the full form, which shows which is which.
+func TestPKCS1v15ShortenedCiphertext(t *testing.T) {
+	key := recipientKey(t, "rsa")
+	priv := key.Key.(*rsa.PrivateKey)
+	cek := make([]byte, 32)
+	rand.Read(cek)
+	var encrypted []byte
+	for encrypted == nil || encrypted[0] != 0 {
+		var err error
+		if encrypted, err = rsa.EncryptPKCS1v15(rand.Reader, &priv.PublicKey, cek); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A block of content and its padding.
+	plain := []byte("sixteen octets!!")
+	block, err := aes.NewCipher(cek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	iv := make([]byte, 16)
+	ct := append(bytes.Clone(plain), bytes.Repeat([]byte{16}, 16)...)
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, ct)
+	remote := key
+	remote.Key = failingDecrypter{priv}
+	for _, k := range []cms.RecipientKey{key, remote} {
+		if _, isLocal := k.Key.(*rsa.PrivateKey); isLocal {
+			got, _, err := cms.DecryptBytes(transportedCBC(t, k, encrypted, iv, ct), []cms.RecipientKey{k}, nil)
+			if err != nil || !bytes.Equal(got, plain) {
+				t.Fatal("full length:", err)
+			}
+		}
+		got, _, err := cms.DecryptBytes(transportedCBC(t, k, encrypted[1:], iv, ct), []cms.RecipientKey{k}, nil)
+		if bytes.Equal(got, plain) || err != nil && !errors.Is(err, onecrypto.ErrDecryption) {
+			t.Error("shortened ciphertext:", err)
+		}
+	}
+}
+
+// The stand-in for a key held elsewhere comes from the caller's secret, so
+// that it can be the same in every process.
+func TestPKCS1v15StandInSecret(t *testing.T) {
+	key := recipientKey(t, "rsa")
+	priv := key.Key.(*rsa.PrivateKey)
+	key.Key = failingDecrypter{priv}
+	key.StandInSecret = bytes.Repeat([]byte{1}, 32)
+	bad := make([]byte, priv.Size())
+	rand.Read(bad[1:])
+	iv, ct := make([]byte, 16), make([]byte, 16)
+	var msg, plain []byte
+	for i := 0; i < 8000 && msg == nil; i++ {
+		rand.Read(ct)
+		m := transportedCBC(t, key, bad, iv, ct)
+		if got, _, err := cms.DecryptBytes(m, []cms.RecipientKey{key}, nil); err == nil {
+			msg, plain = m, got
+		}
+	}
+	if msg == nil {
+		t.Fatal("no message ever decrypted")
+	}
+	again := key
+	again.StandInSecret = bytes.Clone(key.StandInSecret)
+	if got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{again}, nil); err != nil || !bytes.Equal(got, plain) {
+		t.Error("the same secret:", err)
+	}
+	again.StandInSecret = bytes.Repeat([]byte{2}, 32)
+	if got, _, _ := cms.DecryptBytes(msg, []cms.RecipientKey{again}, nil); bytes.Equal(got, plain) {
+		t.Error("the stand-in does not depend on the secret")
+	}
+	again.StandInSecret = []byte("short")
+	if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{again}, nil); !errors.Is(err, onecrypto.ErrFormat) {
+		t.Error("short secret:", err)
+	}
+}
+
+// An extended key usage that was not read is not reported as passed.
+func TestUnreadExtendedKeyUsage(t *testing.T) {
+	bp, err := pkix.ParseCertificate(read(t, "curves/bp256.cer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := curveKey(t, "bp256").(crypto.Signer)
+	eku, err := pkix.ExtendedKeyUsageExtension([]asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := pkix.CreateCertificate(&pkix.CertificateTemplate{
+		Subject: bp.Subject, PublicKey: bp.PublicKey, Extensions: pkix.Extensions{eku},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+	}, nil, signer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := cms.SignBytes([]byte("x"), []cms.Signer{{PKIXCertificate: c, Key: signer}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, res, err := cms.VerifyBytes(msg, &cms.VerifyOptions{SignatureOnly: true, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageEmailProtection}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := checkStatus(res.Signers[0], "key-usage"); got != cms.CheckUnsupported {
+		t.Error("key-usage:", got)
+	}
+}
+
+// checkStatus is how a rule came out for r, or 255 when it has no entry.
+func checkStatus(r *cms.SignerResult, rule string) cms.CheckStatus {
+	for _, c := range r.Checks {
+		if c.Rule == rule {
+			return c.Status
+		}
+	}
+	return 255
+}
+
 // A PKCS #1 v1.5 message with CBC content must behave the same each time it is
 // decrypted, whether or not its padding is right: otherwise sending one that
 // happened to decrypt a second time tells the two apart.
@@ -59,31 +211,7 @@ func TestPKCS1v15StandInIsStable(t *testing.T) {
 		iv, ct := make([]byte, 16), make([]byte, 16)
 		rand.Read(iv)
 		rand.Read(ct)
-		return contentInfo(t, cms.OIDEnvelopedData, func(b *der.Builder) {
-			b.Int64(0)
-			b.Set(func(b *der.Builder) {
-				b.Sequence(func(b *der.Builder) {
-					b.Int64(0)
-					b.Sequence(func(b *der.Builder) {
-						b.Raw(key.Certificate.RawIssuer)
-						b.BigInt(key.Certificate.SerialNumber)
-					})
-					b.Sequence(func(b *der.Builder) {
-						b.OID(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1})
-						b.Null()
-					})
-					b.OctetString(encrypted)
-				})
-			})
-			b.Sequence(func(b *der.Builder) {
-				b.OID(cms.OIDData)
-				b.Sequence(func(b *der.Builder) {
-					b.OID(asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 42})
-					b.OctetString(iv)
-				})
-				b.Primitive(der.ClassContext, 0, ct)
-			})
-		})
+		return transportedCBC(t, key, encrypted, iv, ct)
 	}
 	for _, c := range []struct {
 		name      string
@@ -224,6 +352,22 @@ func TestCountersignatureTransplant(t *testing.T) {
 	}
 
 	opts := &cms.VerifyOptions{Roots: []*x509.Certificate{victim.cert, other.cert}}
+	// Neither under trust nor without it is any of them good.
+	for _, o := range []*cms.VerifyOptions{opts, sigOnly} {
+		res, _ := cms.Verify(io.Discard, bytes.NewReader(forge(info(direct), letter)), o)
+		if res == nil {
+			t.Fatal("no result")
+		}
+		parent := res.Signers[0]
+		for _, r := range []*cms.SignerResult{parent, parent.Countersignatures[0]} {
+			if got := checkStatus(r, "countersignatures"); got != cms.CheckFailed {
+				t.Error("countersignatures check:", got)
+			}
+		}
+		if parent.Countersignatures[0].SignatureValid {
+			t.Error("a countersignature over a failed signer is valid")
+		}
+	}
 	counter := func(msg []byte) *cms.SignerResult {
 		res, err := cms.Verify(io.Discard, bytes.NewReader(msg), opts)
 		if res == nil || err == nil {
@@ -239,7 +383,7 @@ func TestCountersignatureTransplant(t *testing.T) {
 	// Any other octets: they were signed, but over a signer that does not
 	// verify this counts for nothing.
 	c = counter(forge(info(direct), letter))
-	if !c.SignatureValid || c.Trusted() || c.Chain == cms.ChainTrusted {
+	if c.SignatureValid || rule(c.SignatureError) != "countersignatures" || c.Trusted() || c.Chain == cms.ChainTrusted {
 		t.Error("direct signature:", c.SignatureValid, c.Trusted(), c.Chain)
 	}
 

@@ -125,20 +125,19 @@ type SignerResult struct {
 	// holds a message can add or remove one. Check each one's SignatureValid,
 	// or Trusted, before relying on it. Signer is nil in an entry whose
 	// countersignature could not be read. A countersignature over a signature
-	// that did not verify, whatever the reason, is never Trusted: its
-	// SignatureValid then says only that the key signed those octets. Signers
+	// that did not verify, whatever the reason, is never valid or trusted: its
+	// "countersignatures" check fails, and so does the one of the signature it
+	// is over. A countersignature over a signature that is valid but whose
+	// signer is not trusted may itself be Trusted. Signers
 	// can be removed from a message without any error: a caller that needs
 	// particular signers must look for them.
 	Countersignatures []*SignerResult
-
-	// unbacked marks a countersignature over a signature that is not verified.
-	unbacked bool
 }
 
 // Trusted reports whether the signature is valid and the certificate chains to
 // one of the given roots.
 func (r *SignerResult) Trusted() bool {
-	return r != nil && r.SignatureValid && !r.unbacked && r.Chain == ChainTrusted
+	return r != nil && r.SignatureValid && r.Chain == ChainTrusted
 }
 
 // Result is the outcome of verifying a SignedData.
@@ -565,7 +564,9 @@ func (v *verifier) noteVerified(r *SignerResult, si *SignerInfo) {
 	}
 	if err := v.keyUsage(r.PKIXCertificate); err != nil {
 		r.note("key-usage", "RFC 5280 4.2.1.3", CheckFailed, err)
-	} else if err := v.extendedKeyUsage(r.Certificate); err != nil {
+	} else if err := v.extendedKeyUsage(r.Certificate, r.PKIXCertificate); errors.Is(err, errs.ErrUnsupported) {
+		r.note("key-usage", "RFC 5280 4.2.1.12", CheckUnsupported, err)
+	} else if err != nil {
 		r.note("key-usage", "RFC 5280 4.2.1.12", CheckFailed, err)
 	} else {
 		r.note("key-usage", "RFC 5280 4.2.1.3", CheckPassed, nil)
@@ -587,13 +588,23 @@ func (v *verifier) keyUsage(c *pkix.Certificate) error {
 }
 
 // extendedKeyUsage looks at the signer certificate alone. Path building applies
-// VerifyOptions.KeyUsages to the whole chain.
-func (v *verifier) extendedKeyUsage(c *x509.Certificate) error {
-	if len(v.opts.KeyUsages) == 0 || c == nil || len(c.ExtKeyUsage)+len(c.UnknownExtKeyUsage) == 0 {
+// VerifyOptions.KeyUsages to the whole chain. c is nil for a certificate
+// crypto/x509 cannot represent, whose extension is then not judged.
+func (v *verifier) extendedKeyUsage(c *x509.Certificate, p *pkix.Certificate) error {
+	if len(v.opts.KeyUsages) == 0 || slices.Contains(v.opts.KeyUsages, x509.ExtKeyUsageAny) {
+		return nil
+	}
+	if c == nil {
+		if usages, err := p.Extensions.ExtendedKeyUsage(); err != nil || usages != nil {
+			return errs.New(errs.ErrUnsupported, "cms: the extended key usage of this certificate cannot be judged")
+		}
+		return nil
+	}
+	if len(c.ExtKeyUsage)+len(c.UnknownExtKeyUsage) == 0 {
 		return nil
 	}
 	for _, want := range v.opts.KeyUsages {
-		if want == x509.ExtKeyUsageAny || slices.Contains(c.ExtKeyUsage, want) || slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageAny) {
+		if slices.Contains(c.ExtKeyUsage, want) || slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageAny) {
 			return nil
 		}
 	}
@@ -877,8 +888,8 @@ func (v *verifier) checkCountersignatures(index int, signer *SignerResult, trust
 					// Signing the value of a signature that does not verify says
 					// nothing about that signer: an old signature over any octets
 					// would "countersign" a made-up signer holding them.
-					if !t.r.SignatureValid || t.r.unbacked {
-						r.disown()
+					if !t.r.SignatureValid {
+						r.disown(index)
 					}
 					todo = append(todo, target{r, t.depth + 1})
 				}
@@ -889,13 +900,19 @@ func (v *verifier) checkCountersignatures(index int, signer *SignerResult, trust
 	return nil
 }
 
-// disown withdraws trust from a countersignature over a signature that did not
-// verify.
-func (r *SignerResult) disown() {
-	r.unbacked = true
+// disown rejects a countersignature over a signature that did not verify or
+// could not be checked: the key signed those octets, which says nothing about
+// the signer they are attributed to.
+func (r *SignerResult) disown(index int) {
+	const rule, ref = "countersignatures", "RFC 5652 11.4"
+	err := errs.New(errs.ErrTampered, "cms: the countersigned signature is not verified")
+	r.note(rule, ref, CheckFailed, err)
+	if r.SignatureValid {
+		r.SignatureValid = false
+		r.SignatureError = &SignerError{index, true, rule, ref, err}
+	}
 	if r.Chain != ChainNotChecked {
-		r.Chain, r.Chains = ChainUnknown, nil
-		r.ChainError = errs.New(errs.ErrTampered, "cms: the countersigned signature is not verified")
+		r.Chain, r.Chains, r.ChainError = ChainUnknown, nil, err
 	}
 }
 
