@@ -18,6 +18,9 @@ type Certificate struct {
 	UserIDs []*UserID
 
 	packets []*packet.Framed // as read, for writing back
+	// junk are signatures on user IDs that are known not to check: see
+	// markJunk. It is not changed after the certificate is read.
+	junk map[*packet.Signature]bool
 }
 
 // Key is one component key of a certificate.

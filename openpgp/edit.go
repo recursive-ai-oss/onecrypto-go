@@ -79,7 +79,7 @@ func (c *Certificate) replace(list []*packet.Framed) error {
 	for _, k := range n.Subkeys {
 		subkeys = append(subkeys, keep(k))
 	}
-	c.Primary, c.Subkeys, c.UserIDs, c.packets = primary, subkeys, n.UserIDs, n.packets
+	c.Primary, c.Subkeys, c.UserIDs, c.packets, c.junk = primary, subkeys, n.UserIDs, n.packets, n.junk
 	return nil
 }
 
@@ -1100,9 +1100,13 @@ func (c *Certificate) ChangePassphrase(passphrase []byte, opts *EditOptions) err
 // Self-signatures and revocations in the certificate's own name, of either
 // copy, are kept only if their signature value checks under the primary key:
 // anyone can append others to a copy, and enough of them would leave the
-// certificate unusable for good. No policy is applied to this check. At most
-// 8192 are checked in one call, c's first; the rest are dropped. Signatures of
-// others, designated revokers included, are kept as they are.
+// certificate unusable for good. No policy is applied to this check. Signatures
+// of others, designated revokers included, are kept as they are.
+//
+// Each copy has its own bound of 8192 such checks. Past it, those of c are
+// kept unchecked, so that nothing it held is lost; a further Merge gets on to
+// them. When other needs more, Merge returns an error matching
+// onecrypto.ErrLimit and changes nothing.
 func (c *Certificate) Merge(other *Certificate) error {
 	if other == nil || !bytes.Equal(c.Primary.fingerprint, other.Primary.fingerprint) {
 		return errs.New(errs.ErrWrongKey, "openpgp: not a copy of the same certificate")
@@ -1115,7 +1119,7 @@ func (c *Certificate) Merge(other *Certificate) error {
 	if err != nil {
 		return err
 	}
-	own := newSelfFilter(c)
+	own, incoming := newSelfFilter(c), newSelfFilter(c)
 	byID := map[string]*component{}
 	for _, x := range mine {
 		byID[x.id] = x
@@ -1124,7 +1128,7 @@ func (c *Certificate) Merge(other *Certificate) error {
 	for _, y := range theirs {
 		x := byID[y.id]
 		if x == nil {
-			y.sigs = slices.DeleteFunc(y.sigs, func(f *packet.Framed) bool { return !own.keeps(y, f) })
+			y.sigs = slices.DeleteFunc(y.sigs, func(f *packet.Framed) bool { return !incoming.keeps(y, f) })
 			byID[y.id] = y
 			mine = addComponent(mine, y)
 			continue
@@ -1149,17 +1153,21 @@ func (c *Certificate) Merge(other *Certificate) error {
 			}
 			if !have[string(b)] {
 				have[string(b)] = true
-				if !own.keeps(x, f) {
+				if !incoming.keeps(x, f) {
 					continue
 				}
 				x.sigs = append(x.sigs, f)
 			}
 		}
 	}
+	if incoming.over {
+		return limited("merged self-signature count")
+	}
 	return c.replace(flatten(mine))
 }
 
-// maxMergeChecks bounds the signatures one Merge verifies.
+// maxMergeChecks bounds the signatures verified of one copy in a Merge, and
+// of one certificate by markJunk.
 const maxMergeChecks = 8192
 
 // selfFilter tells the self-signatures that check from those anyone could
@@ -1168,6 +1176,7 @@ type selfFilter struct {
 	judge  judge
 	pub    crypto.PublicKey // nil when the primary key cannot verify here
 	checks int
+	over   bool // a signature was left unchecked for the bound
 }
 
 func newSelfFilter(c *Certificate) *selfFilter {
@@ -1178,7 +1187,8 @@ func newSelfFilter(c *Certificate) *selfFilter {
 	return &selfFilter{judge: judge{cert: c}, pub: pub}
 }
 
-// keeps reports whether the signature packet f of the component x stays.
+// keeps reports whether the signature packet f of the component x stays. One
+// past the bound stays, and sets over.
 func (o *selfFilter) keeps(x *component, f *packet.Framed) bool {
 	s, ok := f.Packet.(*packet.Signature)
 	if !ok || o.pub == nil || !o.judge.selfSignature(s) {
@@ -1216,7 +1226,8 @@ func (o *selfFilter) keeps(x *component, f *packet.Framed) bool {
 		return true
 	}
 	if o.checks >= maxMergeChecks {
-		return false
+		o.over = true
+		return true
 	}
 	o.checks++
 	return o.checksOut(s, sub, user)

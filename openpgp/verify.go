@@ -63,8 +63,14 @@ func (d *digest) copyOf(a packet.HashAlgorithm) (hash.Hash, error) {
 	return h, u.UnmarshalBinary(state)
 }
 
-// maxDigests is the most times the content of one message is hashed.
-const maxDigests = 8
+// The most hashes one content goes through: maxSaltedDigests for version 6
+// signatures, whose salts give each a hash of its own, and maxDigests for the
+// others, which share by algorithm and text form. They are counted apart, so
+// that neither kind crowds out the other.
+const (
+	maxDigests       = 8
+	maxSaltedDigests = 16
+)
 
 type digestKey struct {
 	hash packet.HashAlgorithm
@@ -74,25 +80,27 @@ type digestKey struct {
 
 // digests are the hashes one content has to go through.
 type digests struct {
-	shared  map[digestKey]*digest
-	writers []io.Writer
+	shared        map[digestKey]*digest
+	writers       []io.Writer
+	plain, salted int // how many of the writers are of each kind
 }
 
-// start gives p the digest of what is known of it ahead of the data.
-func (v *verifier) start(ds *digests, p *pending) error {
+// start gives p the digest of what is known of it ahead of the data. A
+// signature that gets none is not checked, and p says why.
+func (v *verifier) start(ds *digests, p *pending) {
 	var s packet.Signature
 	if p.sig != nil {
 		s = *p.sig
 		// A version 6 salt makes a hash of its own: none is spent on a key
 		// that was not given.
 		if s.Version == 6 && len(v.candidates(p.sig)) == 0 {
-			return nil
+			return
 		}
 	} else {
 		o := p.onePass
 		s.Version, s.Type, s.Hash, s.Salt = o.Version, o.Type, o.Hash, o.Salt
 		if o.Version == 6 && !v.hasKey(o.Fingerprint) {
-			return nil
+			return
 		}
 	}
 	key := digestKey{hash: s.Hash, text: s.Type == packet.SigText}
@@ -102,14 +110,20 @@ func (v *verifier) start(ds *digests, p *pending) error {
 	h, err := newDigest(&s)
 	if err != nil {
 		p.hashErr = err
-		return nil
+		return
 	}
 	if p.digest = ds.shared[key]; p.digest != nil {
-		return nil
+		return
 	}
-	if len(ds.writers) >= maxDigests {
-		return limited("signature digest count")
+	count, most := &ds.plain, maxDigests
+	if s.Version == 6 {
+		count, most = &ds.salted, maxSaltedDigests
 	}
+	if *count >= most {
+		p.hashErr = limited("signature digest count")
+		return
+	}
+	*count++
 	p.digest = &digest{h: h}
 	if key.text {
 		p.digest.text = &textWriter{w: h}
@@ -121,7 +135,6 @@ func (v *verifier) start(ds *digests, p *pending) error {
 		}
 		ds.shared[key] = p.digest
 	}
-	return nil
 }
 
 // hasKey reports whether a given certificate has the key with the
@@ -273,6 +286,16 @@ func knownVersion(v uint8) bool { return v >= 3 && v <= 6 }
 // The error is nil when at least one signature is valid and none is invalid
 // (every one valid with VerifyOptions.AllSigners). The result is returned with
 // the error whenever the message itself could be read.
+//
+// Each version 6 signature needs a pass of its own hash over the content, and
+// at most 16 of them are checked, the first in the message whose key is given
+// (a one-pass signature is taken in the order of the one-pass packets). Each
+// further one of a given key is StatusRejected with an error matching
+// onecrypto.ErrLimit. It was not checked: nothing is known of it, and a nil
+// error does not say that it is sound. With AllSigners it fails the call. A
+// signature of a key that was not given is StatusNoKey and does not count
+// towards the 16. Signatures of earlier versions share hashes and are held to
+// 8 different ones in the same way. This holds for every verification.
 func Verify(dst io.Writer, msg io.Reader, opts *VerifyOptions) (*Result, error) {
 	v := newVerifier(opts)
 	in, err := binaryInput(msg)
@@ -394,9 +417,7 @@ func (v *verifier) message(dst io.Writer, r packetSource, requireSigned, digest 
 	var ds digests
 	for _, p := range list {
 		if digest {
-			if err := v.start(&ds, p); err != nil {
-				return nil, err
-			}
+			v.start(&ds, p)
 		}
 	}
 	if _, err := io.Copy(io.MultiWriter(append([]io.Writer{dst}, ds.writers...)...), content); err != nil {
@@ -469,9 +490,7 @@ func VerifyDetached(signature, content io.Reader, opts *VerifyOptions) (*Result,
 	}
 	var ds digests
 	for _, p := range list {
-		if err := v.start(&ds, p); err != nil {
-			return nil, err
-		}
+		v.start(&ds, p)
 	}
 	if _, err := io.Copy(io.MultiWriter(ds.writers...), content); err != nil {
 		return nil, err
@@ -699,6 +718,11 @@ func (v *verifier) judge(p *pending, literal []byte, tried *int) *Signature {
 	if p.digest == nil {
 		if p.hashErr == nil {
 			return set(StatusInvalid, errs.ErrTampered, "the one-pass packet names another key")
+		}
+		// Over the bound on hashes: this signature alone is set aside, not
+		// checked and so neither valid nor invalid.
+		if errors.Is(p.hashErr, errs.ErrLimit) {
+			return set(StatusRejected, p.hashErr, p.hashErr.Error())
 		}
 		return fail(p.hashErr)
 	}

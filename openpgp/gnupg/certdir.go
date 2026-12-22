@@ -171,9 +171,22 @@ func (d *CertDir) Names() ([]string, error) {
 
 // Insert stores the public part of the certificate under its fingerprint,
 // merged with the copy already there, and returns that name. Secret key data is
-// never stored. It waits for the directory's lock until ctx is done.
+// never stored, nor are signatures marked as not to be exported (see
+// [openpgp.Certificate.Public]); those already in the stored copy stay. It
+// waits for the directory's lock until ctx is done.
 func (d *CertDir) Insert(ctx context.Context, c *openpgp.Certificate) (string, error) {
-	public, err := c.Public()
+	return d.insertPublic(ctx, c, (*openpgp.Certificate).Public)
+}
+
+// InsertWithLocal is [CertDir.Insert] storing also the signatures marked as not
+// to be exported, such as local certifications. A directory written to with it
+// should not be shared.
+func (d *CertDir) InsertWithLocal(ctx context.Context, c *openpgp.Certificate) (string, error) {
+	return d.insertPublic(ctx, c, (*openpgp.Certificate).PublicWithLocal)
+}
+
+func (d *CertDir) insertPublic(ctx context.Context, c *openpgp.Certificate, part func(*openpgp.Certificate) (*openpgp.Certificate, error)) (string, error) {
+	public, err := part(c)
 	if err != nil {
 		return "", err
 	}

@@ -129,6 +129,9 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 		}
 		return nil, malformed("certificate: no key")
 	}
+	for _, c := range out {
+		c.markJunk()
+	}
 	return out, nil
 }
 
@@ -146,12 +149,29 @@ func (c *Certificate) WriteTo(w io.Writer) (int64, error) {
 	return int64(n), err
 }
 
-// Public returns a copy of the certificate without secret key data.
-func (c *Certificate) Public() (*Certificate, error) {
+// Public returns the copy of the certificate that may be given to others:
+// without secret key data, and without the signatures marked as not to be
+// exported (RFC 9580 5.2.3.19), such as a local certification. Use it before
+// [Certificate.WriteTo] or [Certificate.Armored], which write all that the
+// certificate holds. [Certificate.PublicWithLocal] keeps the marked
+// signatures.
+func (c *Certificate) Public() (*Certificate, error) { return c.public(false) }
+
+// PublicWithLocal is [Certificate.Public] keeping the signatures that are
+// marked as not to be exported. It is for copies that stay with their maker,
+// such as a local keyring: what it returns must not be published.
+func (c *Certificate) PublicWithLocal() (*Certificate, error) { return c.public(true) }
+
+func (c *Certificate) public(local bool) (*Certificate, error) {
 	var b []byte
 	var err error
 	for _, f := range c.packets {
 		p := f.Packet
+		if s, ok := p.(*packet.Signature); ok && !local {
+			if v, ok := s.HashedSubpacket(packet.SubExportable); ok && len(v) > 0 && v[0] == 0 {
+				continue
+			}
+		}
 		if s, ok := p.(*packet.SecretKey); ok {
 			p = &s.PublicKey
 		} else if t := p.Tag(); t == packet.TagSecretKey || t == packet.TagSecretSubkey {

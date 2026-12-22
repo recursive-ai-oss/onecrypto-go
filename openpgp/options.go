@@ -107,7 +107,9 @@ const (
 	// allowed to sign.
 	StatusKeyNotValid
 	// StatusRejected means the signature is refused: a weak digest, a key the
-	// policy refuses, its own expiry, or a creation time in the future.
+	// policy refuses, its own expiry, or a creation time in the future. It
+	// is also the status of a signature left unchecked because a message has
+	// more of them than are hashed: see [Verify].
 	StatusRejected
 	// StatusUnsupported means the version or an algorithm is not implemented.
 	StatusUnsupported
