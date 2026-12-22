@@ -40,6 +40,15 @@ type Limits struct {
 	// MaxURILength is the longest namespace name, which canonicalization can
 	// compare and repeat many times.
 	MaxURILength int
+	// MaxNamespaces is the most namespace declarations of the document. Zero
+	// means no bound of its own.
+	MaxNamespaces int
+	// MaxValue is the most characters of one attribute value, text run,
+	// comment or processing instruction. Zero means no bound of its own.
+	MaxValue int
+	// AllowDuplicateIDs accepts two elements with one ID. Such an ID then maps
+	// to a nil element, so that it names neither.
+	AllowDuplicateIDs bool
 }
 
 // Kind says what a Node is.
@@ -210,6 +219,7 @@ type parser struct {
 	open     []*Node
 	scope    map[string][]string
 	bindings int
+	declared int
 }
 
 func (p *parser) has(s string) bool {
@@ -406,12 +416,22 @@ func (p *parser) node(n *Node) error {
 	if err := p.count(1); err != nil {
 		return err
 	}
+	if err := p.value(n.Data); err != nil {
+		return err
+	}
 	if len(p.open) == 0 {
 		p.doc.Top = append(p.doc.Top, n)
 		return nil
 	}
 	n.Parent = p.open[len(p.open)-1]
 	n.Parent.Children = append(n.Parent.Children, n)
+	return nil
+}
+
+func (p *parser) value(v string) error {
+	if m := p.limits.MaxValue; m > 0 && len(v) > m && utf8.RuneCountInString(v) > m {
+		return limited("value length")
+	}
 	return nil
 }
 
@@ -701,6 +721,9 @@ func (p *parser) attribute(n *Node) error {
 	if err := p.count(1); err != nil {
 		return err
 	}
+	if err := p.value(value); err != nil {
+		return err
+	}
 	switch {
 	case prefix == "" && local == "xmlns":
 		return p.declare(n, "", value)
@@ -740,6 +763,9 @@ func (p *parser) declare(n *Node, prefix, uri string) error {
 		return limited("namespace name length")
 	case uri != "" && !absolute(uri):
 		return malformed("relative namespace name")
+	}
+	if p.declared++; p.limits.MaxNamespaces > 0 && p.declared > p.limits.MaxNamespaces {
+		return limited("namespace declaration")
 	}
 	if p.bindings >= p.limits.MaxBindings {
 		return limited("namespace declaration")
@@ -787,10 +813,16 @@ func (p *parser) resolve(n *Node) error {
 			seen[key] = true
 		}
 		if IsID(a) {
-			if other, ok := p.doc.IDs[a.Value]; ok && other != n {
+			other, ok := p.doc.IDs[a.Value]
+			switch {
+			case !ok:
+				p.doc.IDs[a.Value] = n
+			case other == n:
+			case p.limits.AllowDuplicateIDs:
+				p.doc.IDs[a.Value] = nil
+			default:
 				return malformed("two elements have the same ID")
 			}
-			p.doc.IDs[a.Value] = n
 		}
 	}
 	return nil

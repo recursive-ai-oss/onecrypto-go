@@ -122,7 +122,7 @@ func prefixList(n *xmltree.Node, algorithm string) ([]string, *ruleError) {
 	return strings.Fields(list), nil
 }
 
-func canonicalization(n *xmltree.Node) (string, xmltree.Method, *ruleError) {
+func (v *verifier) canonicalization(n *xmltree.Node) (string, xmltree.Method, *ruleError) {
 	const clause = "XML Signature 1.1 section 6.5"
 	uri, _ := attribute(n, "Algorithm")
 	if _, err := method(uri, nil); err != nil {
@@ -131,6 +131,9 @@ func canonicalization(n *xmltree.Node) (string, xmltree.Method, *ruleError) {
 	prefixes, e := prefixList(n, uri)
 	if e != nil {
 		return uri, xmltree.Method{}, e
+	}
+	if len(prefixes) > v.limits.MaxPrefixes {
+		return uri, xmltree.Method{}, &ruleError{"limits", clause, limited("InclusiveNamespaces prefix")}
 	}
 	m, err := method(uri, prefixes)
 	if err != nil {
@@ -231,7 +234,7 @@ func (v *verifier) checkReference(r *reference) *ruleError {
 		default:
 			if _, err := method(t.algorithm, nil); err == nil {
 				var e *ruleError
-				if _, t.method, e = canonicalization(t.node); e != nil {
+				if _, t.method, e = v.canonicalization(t.node); e != nil {
 					return e
 				}
 			} else if v.opts.Transforms[t.algorithm] == nil {
@@ -285,7 +288,7 @@ func (v *verifier) parseSignature(n *xmltree.Node) (*signature, *ruleError) {
 	if len(info) < 3 || !isDS(info[0], "CanonicalizationMethod") || !isDS(info[1], "SignatureMethod") {
 		return s, broken("structure", clause, "SignedInfo needs CanonicalizationMethod, SignatureMethod and Reference")
 	}
-	if s.c14n, s.method, e = canonicalization(info[0]); e != nil {
+	if s.c14n, s.method, e = v.canonicalization(info[0]); e != nil {
 		return s, e
 	}
 	s.algorithm, _ = attribute(info[1], "Algorithm")

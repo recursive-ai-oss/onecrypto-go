@@ -97,7 +97,9 @@ type processor struct {
 type dereferenced struct {
 	// set is the node-set of a same-document reference whose transforms keep
 	// its nodes, and nil when the digested octets no longer stand for them.
-	set      *nodeSet
+	set *nodeSet
+	// nodes is the node-set that was canonicalized implicitly at the end.
+	nodes    *nodeSet
 	external bool
 	data     []byte // nil when streamed
 	size     int64
@@ -239,6 +241,7 @@ func (p *processor) process(r *reference, signature *xmltree.Node) (*dereference
 		return nil, formatError("a reference selects nothing")
 	}
 	if set != nil {
+		out.nodes = set
 		var err error
 		if octets, err = p.canonicalize(set, implicitC14N); err != nil {
 			return nil, err

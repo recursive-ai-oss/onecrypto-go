@@ -15,22 +15,29 @@ import (
 	"strings"
 	"time"
 
+	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/cms"
+	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/xmltree"
+	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
 // Signer is who signs. Every signature is checked against the public key
 // before it is put in a document.
 type Signer struct {
-	// Key signs: RSA, ECDSA on a NIST curve or Ed25519. It may be a key held
+	// Key signs: RSA, ECDSA on a NIST or Brainpool curve, Ed25519 or Ed448.
+	// It may be a key held
 	// in memory, a hardware token or a remote service. It may be nil only for
 	// [Prepare].
 	Key crypto.Signer
 	// Certificate goes into KeyInfo. It may be nil, and then there is no
 	// KeyInfo.
 	Certificate *x509.Certificate
+	// PKIXCertificate is for a certificate that crypto/x509 cannot read, as
+	// with Brainpool keys: it goes into KeyInfo when Certificate is nil.
+	PKIXCertificate *pkix.Certificate
 	// Chain holds further certificates for KeyInfo.
 	Chain []*x509.Certificate
 	// Hash is the hash of the signature and of the references that name none.
@@ -147,7 +154,7 @@ func SignDocument(d *Document, signer Signer, opts *SignOptions) (*Document, err
 		return nil, err
 	}
 	message, options := p.signedInfo, crypto.SignerOpts(crypto.Hash(0))
-	if p.scheme.kind != kindEd25519 {
+	if !p.scheme.eddsa() {
 		h := p.scheme.hash.New()
 		h.Write(message)
 		message, options = h.Sum(nil), p.scheme.hash
@@ -167,19 +174,35 @@ func (s Signer) public() (crypto.PublicKey, error) {
 	if s.Key != nil {
 		key = s.Key.Public()
 	}
-	if s.Certificate == nil {
+	der := s.certificate()
+	if der == nil {
 		if key == nil {
 			return nil, errs.New(errs.ErrWrongKey, "xmldsig: signer without a key or a certificate")
 		}
 		return key, nil
 	}
+	c := readCertificate(der)
+	if c == nil {
+		return nil, unsupported("the key of the certificate is not supported")
+	}
 	if key != nil {
 		k, ok := key.(interface{ Equal(crypto.PublicKey) bool })
-		if !ok || !k.Equal(s.Certificate.PublicKey) {
+		if !ok || !k.Equal(c.key) {
 			return nil, errs.New(errs.ErrWrongKey, "xmldsig: the key is not the one of the certificate")
 		}
 	}
-	return s.Certificate.PublicKey, nil
+	return c.key, nil
+}
+
+// certificate returns the encoding of the signer certificate, or nil.
+func (s Signer) certificate() []byte {
+	switch {
+	case s.Certificate != nil:
+		return s.Certificate.Raw
+	case s.PKIXCertificate != nil:
+		return s.PKIXCertificate.Raw
+	}
+	return nil
 }
 
 func (s Signer) scheme(pub crypto.PublicKey) (scheme, string, error) {
@@ -194,13 +217,19 @@ func (s Signer) scheme(pub crypto.PublicKey) (scheme, string, error) {
 		if k.Curve == elliptic.P224() || k.Curve == elliptic.P256() || k.Curve == elliptic.P384() || k.Curve == elliptic.P521() {
 			out.kind = kindECDSA
 		}
+	case *brainpool.PublicKey:
+		if k != nil && k.Curve() != nil {
+			out.kind = kindECDSA
+		}
 	case ed25519.PublicKey:
 		out.kind, out.hash = kindEd25519, crypto.SHA512
+	case ed448.PublicKey:
+		out.kind, out.hash = kindEd448, 0
 	}
 	if out.kind == 0 {
 		return out, "", unsupported("signing key type not supported")
 	}
-	if out.hash == 0 {
+	if out.hash == 0 && out.kind != kindEd448 {
 		var err error
 		if out.hash, err = cms.DefaultDigest(pub); err != nil {
 			return out, "", err
@@ -330,7 +359,7 @@ func Prepare(d *Document, signer Signer, opts *SignOptions) (*Prepared, error) {
 	if err := o.Policy.CheckKey(pub, policy.Sign, time.Time{}).Err(); err != nil {
 		return nil, err
 	}
-	if s.kind != kindEd25519 {
+	if !s.eddsa() {
 		if err := o.Policy.Check(policy.HashAlgorithm(s.hash), policy.Sign, time.Time{}).Err(); err != nil {
 			return nil, err
 		}
@@ -358,10 +387,12 @@ func Prepare(d *Document, signer Signer, opts *SignOptions) (*Prepared, error) {
 	w.close("CanonicalizationMethod")
 	w.open("SignatureMethod", "Algorithm", uri)
 	w.close("SignatureMethod")
-	// Ed25519 fixes the hash of the signature but not of the references.
+	// EdDSA fixes the hash of the signature but not of the references.
 	hash := signer.Hash
 	if hash == 0 {
-		hash = s.hash
+		if hash = s.hash; hash == 0 {
+			hash = crypto.SHA512
+		}
 	}
 	for _, r := range refs {
 		if err := w.reference(r, hash, o.Policy); err != nil {
@@ -371,12 +402,16 @@ func Prepare(d *Document, signer Signer, opts *SignOptions) (*Prepared, error) {
 	w.close("SignedInfo")
 	w.open("SignatureValue")
 	w.close("SignatureValue")
-	if signer.Certificate != nil {
+	if der := signer.certificate(); der != nil {
 		w.open("KeyInfo")
 		w.open("X509Data")
-		for _, c := range append([]*x509.Certificate{signer.Certificate}, signer.Chain...) {
+		list := [][]byte{der}
+		for _, c := range signer.Chain {
+			list = append(list, c.Raw)
+		}
+		for _, c := range list {
 			w.open("X509Certificate")
-			w.b = base64.StdEncoding.AppendEncode(w.b, c.Raw)
+			w.b = base64.StdEncoding.AppendEncode(w.b, c)
 			w.close("X509Certificate")
 		}
 		w.close("X509Data")
@@ -592,9 +627,9 @@ func (p *Prepared) SignedInfo() []byte { return append([]byte(nil), p.signedInfo
 
 // Hash is the hash of the signature scheme: sign the digest of SignedInfo
 // under it, with PSS and a salt of the hash's length for an RSASSA-PSS method.
-// It is zero for Ed25519, which signs SignedInfo itself.
+// It is zero for Ed25519 and Ed448, which sign SignedInfo itself.
 func (p *Prepared) Hash() crypto.Hash {
-	if p.scheme.kind == kindEd25519 {
+	if p.scheme.eddsa() {
 		return 0
 	}
 	return p.scheme.hash
@@ -606,9 +641,15 @@ func (p *Prepared) Hash() crypto.Hash {
 // is refused with an error matching onecrypto.ErrTampered.
 func (p *Prepared) Complete(signature []byte) (*Document, error) {
 	value := signature
-	if k, ok := p.public.(*ecdsa.PublicKey); ok {
+	size := 0
+	switch k := p.public.(type) {
+	case *ecdsa.PublicKey:
+		size = (k.Curve.Params().N.BitLen() + 7) / 8
+	case *brainpool.PublicKey:
+		size = k.Curve().Size()
+	}
+	if size > 0 {
 		var v struct{ R, S *big.Int }
-		size := (k.Curve.Params().N.BitLen() + 7) / 8
 		rest, err := asn1.Unmarshal(signature, &v)
 		if err == nil && len(rest) == 0 && v.R.Sign() > 0 && v.S.Sign() > 0 && v.R.BitLen() <= 8*size && v.S.BitLen() <= 8*size {
 			value = append(v.R.FillBytes(make([]byte, size)), v.S.FillBytes(make([]byte, size))...)
@@ -632,11 +673,11 @@ type preparedState struct {
 // document and no secret. Store it where only you can change it: whoever
 // alters it chooses what gets signed.
 func (p *Prepared) MarshalBinary() ([]byte, error) {
-	pub, err := x509.MarshalPKIXPublicKey(p.public)
+	pub, err := pkix.NewPublicKeyInfo(p.public)
 	if err != nil {
 		return nil, err
 	}
-	return asn1.Marshal(preparedState{1, p.doc.tree.Source, p.start, pub})
+	return asn1.Marshal(preparedState{1, p.doc.tree.Source, p.start, pub.Raw})
 }
 
 // ParsePrepared reads what [Prepared.MarshalBinary] wrote.
@@ -649,7 +690,11 @@ func ParsePrepared(data []byte, limits Limits) (*Prepared, error) {
 	if rest, err := asn1.Unmarshal(data, &s); err != nil || len(rest) != 0 || s.Version != 1 {
 		return nil, bad
 	}
-	pub, err := x509.ParsePKIXPublicKey(s.Public)
+	info, err := pkix.ParsePublicKeyInfo(s.Public)
+	if err != nil {
+		return nil, bad
+	}
+	pub, err := info.Key()
 	if err != nil {
 		return nil, bad
 	}

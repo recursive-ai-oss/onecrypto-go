@@ -12,9 +12,12 @@ import (
 	"strconv"
 	"time"
 
+	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/cms"
+	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/xmltree"
+	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -105,11 +108,38 @@ type Reference struct {
 	Data []byte
 	// Size is the number of octets digested.
 	Size int64
+	// nodes is the node-set the transforms left, when canonicalizing it was
+	// the last step.
+	nodes *nodeSet
+	doc   *Document
 
 	Valid bool
 	// Error says why Valid is false. It is nil when the reference was not
 	// looked at because something before it failed.
 	Error error
+}
+
+// Octets returns what the transforms of a valid reference yield, with a node-set
+// turned into octets by the canonicalization method given instead of the
+// implicit Canonical XML 1.0. Where the transforms end in octets, the result
+// is Data, whatever the method. XAdES archive time-stamps are computed this way
+// (ETSI EN 319 132-1 section 5.5.2.2).
+func (r *Reference) Octets(methodURI string) ([]byte, error) {
+	m, err := method(methodURI, nil)
+	if err != nil {
+		return nil, err
+	}
+	if r == nil || !r.Valid {
+		return nil, formatError("the reference was not verified")
+	}
+	if r.nodes == nil {
+		if r.Data == nil && r.Size > 0 {
+			return nil, unsupported("the content was streamed and is not held")
+		}
+		return slices.Clone(r.Data), nil
+	}
+	p := processor{doc: r.doc, budget: r.doc.limits.MaxDigested}
+	return p.canonicalize(r.nodes, m)
 }
 
 // Manifest is a Manifest element covered by the signature, with the outcome of
@@ -153,8 +183,13 @@ type Signature struct {
 	Key crypto.PublicKey
 	// CallerKey is true when Key is one of VerifyOptions.Keys.
 	CallerKey bool
-	// Certificate is the certificate of Key, nil for a bare key.
+	// Certificate is the certificate of Key. It is nil for a bare key and when
+	// crypto/x509 cannot read the certificate, as with Brainpool keys.
 	Certificate *x509.Certificate
+	// PKIXCertificate is the same certificate as received, nil for a bare key.
+	// Paths cannot be built for one that Certificate cannot hold: Chain is then
+	// ChainUnknown, and only VerifyOptions.Keys can make the signature trusted.
+	PKIXCertificate *pkix.Certificate
 
 	// Warnings lists weak or deprecated algorithms that were accepted.
 	Warnings []policy.Decision
@@ -340,7 +375,33 @@ func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, 
 type candidate struct {
 	key    crypto.PublicKey
 	cert   *x509.Certificate
+	full   *pkix.Certificate
 	caller bool
+}
+
+// readCertificate reads a certificate with crypto/x509 and, for those it cannot
+// read or whose key it has no type for, with pkix. The result is nil when
+// neither gives a key.
+func readCertificate(der []byte) *candidate {
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		c = nil
+	}
+	full, err := pkix.ParseCertificate(der)
+	if err != nil {
+		if c == nil || c.PublicKey == nil {
+			return nil
+		}
+		return &candidate{key: c.PublicKey, cert: c}
+	}
+	if c != nil && c.PublicKey != nil {
+		return &candidate{key: c.PublicKey, cert: c, full: full}
+	}
+	key, err := full.PublicKey.Key()
+	if err != nil {
+		return nil
+	}
+	return &candidate{key: key, cert: c, full: full}
 }
 
 // maxCandidates bounds the certificates taken from one KeyInfo.
@@ -354,15 +415,20 @@ func (v *verifier) candidates(s *signature) (out []candidate, intermediates []*x
 		return out, nil
 	}
 	for _, c := range v.opts.Certificates {
-		out = append(out, candidate{key: c.PublicKey, cert: c})
+		if read := readCertificate(c.Raw); read != nil {
+			read.cert = c
+			out = append(out, *read)
+		}
 	}
 	for _, der := range certificatesDER(s.keyInfo, maxCandidates) {
-		c, err := x509.ParseCertificate(der)
-		if err != nil {
+		read := readCertificate(der)
+		if read == nil {
 			continue
 		}
-		out = append(out, candidate{key: c.PublicKey, cert: c})
-		intermediates = append(intermediates, c)
+		out = append(out, *read)
+		if read.cert != nil {
+			intermediates = append(intermediates, read.cert)
+		}
 	}
 	return out, intermediates
 }
@@ -409,7 +475,7 @@ func (v *verifier) signature(index int, n *xmltree.Node) *Signature {
 		}
 		v.warn(r, decision)
 	}
-	if s.scheme.kind != kindEd25519 {
+	if !s.scheme.eddsa() {
 		decision := v.policy.Check(policy.HashAlgorithm(s.scheme.hash), policy.Verify, v.at)
 		if err := decision.Err(); err != nil {
 			return reject(-1, &ruleError{"policy", "policy", err})
@@ -441,6 +507,7 @@ func (v *verifier) signature(index int, n *xmltree.Node) *Signature {
 			continue
 		}
 		r.Key, r.Certificate, r.CallerKey = c.key, c.cert, c.caller
+		r.PKIXCertificate = c.full
 		r.KeyAlgorithm, r.Warnings = decision.Algorithm, warnings
 		v.warn(r, decision)
 		if !c.caller && v.roots != nil {
@@ -479,6 +546,7 @@ func (v *verifier) reference(ref *reference, sig *xmltree.Node, out *Reference) 
 		return &ruleError{"digest", clause, errs.New(errs.ErrTampered, "xmldsig: the content does not match the signed digest")}
 	}
 	out.Valid, out.Data = true, got.data
+	out.nodes, out.doc = got.nodes, v.p.doc
 	if s := got.set; s != nil {
 		apex := s.apex
 		if apex == nil {
@@ -610,6 +678,15 @@ func checkSignature(s scheme, signed, value []byte, key crypto.PublicKey) (fits,
 		case s.kind == kindPSS:
 			return true, rsa.VerifyPSS(pub, s.hash, digest(), value, &rsa.PSSOptions{SaltLength: s.salt, Hash: s.hash}) == nil
 		}
+	case ed448.PublicKey:
+		if s.kind == kindEd448 && len(pub) == ed448.PublicKeySize {
+			return true, ed448.Verify(pub, signed, value)
+		}
+	case *brainpool.PublicKey:
+		if s.kind == kindECDSA && pub != nil && pub.Curve() != nil {
+			n := pub.Curve().Size()
+			return true, len(value) == 2*n && brainpool.Verify(pub, digest(), value[:n], value[n:])
+		}
 	case *ecdsa.PublicKey:
 		if s.kind == kindECDSA && pub != nil && pub.Curve != nil {
 			// Section 6.4.3: r and s, each as long as the order of the curve.
@@ -630,6 +707,10 @@ func (v *verifier) checkChain(r *Signature, fromKeyInfo []*x509.Certificate) {
 	r.Chain, r.Chains, r.ChainError = ChainUntrusted, nil, nil
 	c := r.Certificate
 	if c == nil {
+		if r.PKIXCertificate != nil {
+			r.Chain = ChainUnknown
+			_, r.ChainError = r.PKIXCertificate.X509()
+		}
 		return
 	}
 	// RFC 5280 section 4.2.1.3: a key usage extension must allow signing.
