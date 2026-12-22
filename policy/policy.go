@@ -428,6 +428,26 @@ type Limits struct {
 	MaxPacketSize int
 	// MaxMPIBits is the largest OpenPGP multiprecision integer. Default 16384.
 	MaxMPIBits int
+	// MaxSaltSize is the longest key-derivation salt read from a key file, in
+	// bytes. Default 1024.
+	MaxSaltSize int
+	// MaxKDFMemory is the most working memory of one password-based key
+	// derivation, in bytes. Default 2 GiB.
+	MaxKDFMemory int64
+	// MaxScryptWork is the most scrypt work, N*r*p summed over one call.
+	// Default 1<<26.
+	MaxScryptWork int64
+	// MaxBcryptRounds is the most bcrypt rounds of an OpenSSH key. Default
+	// 4096.
+	MaxBcryptRounds int
+	// MaxBags is the most bags of a PKCS #12 file. Default 4096.
+	MaxBags int
+	// MaxSafes is the most parts of a PKCS #12 file's authenticated safe.
+	// Default 256.
+	MaxSafes int
+	// MaxSafeNesting is the deepest nesting of PKCS #12 safe contents.
+	// Default 4.
+	MaxSafeNesting int
 }
 
 // WithDefaults returns l with every zero or negative field replaced by its
@@ -451,6 +471,17 @@ func (l Limits) WithDefaults() Limits {
 	def(&l.MaxSubpackets, 1024)
 	def(&l.MaxPacketSize, 16<<20)
 	def(&l.MaxMPIBits, 16384)
+	def(&l.MaxSaltSize, 1024)
+	def(&l.MaxBcryptRounds, 4096)
+	def(&l.MaxBags, 4096)
+	def(&l.MaxSafes, 256)
+	def(&l.MaxSafeNesting, 4)
+	if l.MaxKDFMemory <= 0 {
+		l.MaxKDFMemory = 2 << 30
+	}
+	if l.MaxScryptWork <= 0 {
+		l.MaxScryptWork = 1 << 26
+	}
 	if l.MaxContentSize <= 0 {
 		l.MaxContentSize = 256 << 20
 	}

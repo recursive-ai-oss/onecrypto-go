@@ -1,6 +1,7 @@
 // Package onecrypto is a pure-Go cryptography (not cryptocurrency) library for
 // the formats that messages, documents and keys use. This package holds what
-// every package shares: the error categories and the key interfaces.
+// every package shares, the error categories and the key interfaces, and [Load],
+// which reads a key or certificate file of any kind.
 //
 // # Keys
 //
