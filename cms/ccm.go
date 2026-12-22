@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"io"
+	"math"
 
 	"recursiveai.org/go/onecrypto/ccm"
 	"recursiveai.org/go/onecrypto/internal/errs"
@@ -16,9 +17,15 @@ import (
 // length, and each content key is new, so nonces need no more room.
 const ccmNonceSize = 11
 
+// oneOver is what to read to tell whether a stream is longer than limit, which
+// may be the largest there is.
+func oneOver(limit int64) int64 {
+	return min(limit, math.MaxInt64-1) + 1
+}
+
 // readAll reads content of at most limit octets.
 func readAll(r io.Reader, limit int64) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	data, err := io.ReadAll(io.LimitReader(r, oneOver(limit)))
 	if err != nil {
 		return nil, err
 	}

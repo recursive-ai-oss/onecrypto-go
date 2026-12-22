@@ -15,6 +15,9 @@
 // Valid, whatever [Options.Revocation] and [Options.AllowUnknownRevocation]
 // say.
 //
+// Reading a revocation list allocates many times its size, about forty for a
+// long one, so bound the size of lists taken from elsewhere.
+//
 // As RFC 5280 6.3.3 (f) permits, any certificate under the path's anchor that
 // has a CA's name, and cRLSign or no key usage, may sign that CA's lists.
 //
@@ -113,11 +116,14 @@ type WebPKI struct {
 
 // Limits bounds the work of one validation, nested validations of revocation
 // signers included. A zero field means the default given beside it.
+// MaxSignatures, MaxSearchSteps, MaxSigners, MaxPaths and MaxRevocationData
+// are counted separately for work on the embedded revocation data, so that it
+// cannot spend what the caller's own data needs.
 type Limits struct {
 	MaxPathLength     int // certificates in a path, anchor included. Default 16.
 	MaxCandidates     int // issuers tried for one certificate. Default 64.
 	MaxSearchSteps    int // steps of path building. Default 20000.
-	MaxSignatures     int // signature checks. Default 1024.
+	MaxSignatures     int // signature checks; signed data counts once more for every 256 KiB. Default 1024.
 	MaxSigners        int // validations of revocation signers. Default 256.
 	MaxPaths          int // complete paths validated. Default 32.
 	MaxPolicyNodes    int // nodes of the policy graph. Default 4000.
@@ -145,6 +151,31 @@ func (l Limits) withDefaults() Limits {
 	return l
 }
 
+// Budget bounds the signature checks and search steps of several validations
+// together, such as those of every signer of one message, whose number the
+// sender chooses. They also share what they have checked. As in Limits, work
+// for the caller's data and for embedded data is counted apart. A Budget
+// belongs to validations run one after another: it is not safe for concurrent
+// use.
+type Budget struct {
+	signatures, steps int
+	spent             [2]work
+	signatureCache    map[sharedSigKey]sigResult
+	nodes             map[*pkix.Certificate]*node
+}
+
+// NewBudget returns a budget of this many signature checks and search steps.
+// Zero or less means 2048 and 20000.
+func NewBudget(signatures, steps int) *Budget {
+	if signatures <= 0 {
+		signatures = 2048
+	}
+	if steps <= 0 {
+		steps = 20000
+	}
+	return &Budget{signatures: signatures, steps: steps, signatureCache: map[sharedSigKey]sigResult{}, nodes: map[*pkix.Certificate]*node{}}
+}
+
 // Options says what to trust and what to ask. The zero value trusts nothing,
 // so every validation with it fails.
 type Options struct {
@@ -156,13 +187,22 @@ type Options struct {
 	// means now.
 	Time time.Time
 
-	// CRLs and OCSP are the revocation data.
+	// CRLs and OCSP are the revocation data the caller supplies.
 	CRLs []*pkix.CRL
 	OCSP []*pkix.OCSPBasicResponse
+	// EmbeddedCRLs and EmbeddedOCSP are revocation data that came with what
+	// is being verified, a signed message or document, where anyone who
+	// handles it may have added to it. They are judged like CRLs and OCSP, but
+	// with work and size limits of their own, so that nothing put there can
+	// keep the caller's data from being read.
+	EmbeddedCRLs []*pkix.CRL
+	EmbeddedOCSP []*pkix.OCSPBasicResponse
 	// Revocation says which certificates need revocation data.
 	Revocation Scope
 	// AllowUnknownRevocation accepts a path although a status that Revocation
-	// requires is unknown. The report still says unknown.
+	// requires is unknown, when there was no data to settle it. It never
+	// accepts a status left unknown because supplied data was not read: see
+	// Revocation.Unread. The report still says unknown.
 	AllowUnknownRevocation bool
 	// DataTime is the instant at which revocation data must be current. Zero
 	// means Time.
@@ -232,6 +272,9 @@ type Options struct {
 	WebPKI *WebPKI
 
 	Limits Limits
+	// Budget, when not nil, is shared with other validations and bounds them
+	// together, in addition to Limits.
+	Budget *Budget
 }
 
 // Rule names what a finding is about.
@@ -364,14 +407,20 @@ type Revocation struct {
 	OCSP    []*pkix.OCSPBasicResponse
 	Signers []*pkix.Certificate
 
-	// unread says why supplied data about the certificate could not be read,
-	// and limited that a work limit was the reason. Either keeps a status
-	// that is not Revoked at Unknown.
-	unread  string
-	limited bool
-	// unchecked means Good rests on a responder whose own status is not known,
-	// and compromised that a revocation found names a compromise.
-	unchecked, compromised bool
+	// Unread says why supplied data about the certificate was not read, and
+	// LimitReached that a work or size limit left some of it unread. Either
+	// keeps a status that is not Revoked at Unknown, and such an unknown is
+	// not the ordinary one of having no data: the data that was passed over
+	// may have revoked the certificate, so it must never be accepted as if
+	// there had been none.
+	Unread       string
+	LimitReached bool
+	// ResponderUnchecked means Good rests on a delegated OCSP responder whose
+	// own revocation status nothing showed (RFC 6960 4.2.2.2.1 leaves that to
+	// local policy).
+	ResponderUnchecked bool
+	// compromised means a revocation found names a compromise.
+	compromised bool
 }
 
 // Certificate is one member of a path.
@@ -379,7 +428,8 @@ type Certificate struct {
 	// Certificate is nil for an anchor given as a name and key.
 	Certificate *pkix.Certificate
 	Anchor      bool
-	// Revocation is not looked up for the anchor.
+	// Revocation is not looked up for an anchor above the target. A target
+	// that is itself an anchor is looked up in the data supplied.
 	Revocation Revocation
 }
 
@@ -398,7 +448,8 @@ type Report struct {
 	ChainVerdict Verdict
 	UsageVerdict Verdict
 	// Revocation is the worst status of the certificates below the anchor:
-	// revoked, else unknown, else good. Unknown when there is no path.
+	// revoked, else unknown, else good. Unknown when there is no path. For a
+	// target that is itself an anchor it is what the supplied data says.
 	Revocation Status
 	// Chain is the accepted path, or else the one that got furthest, target
 	// first and anchor last. It is empty when no path reaches an anchor.

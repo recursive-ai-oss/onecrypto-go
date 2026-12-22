@@ -11,6 +11,7 @@ import (
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 // extendedUsageOIDs names the purposes of crypto/x509 (RFC 5280 4.2.1.12).
@@ -62,19 +63,14 @@ func (v *verifier) newTrustStore(sd *SignedData) (*trustStore, error) {
 		OCSP:          slices.Clone(o.OCSP),
 		Revocation:    o.Revocation,
 		Policy:        v.policy,
+		Limits:        o.PathLimits,
+		// Every signer and countersigner draws on this.
+		Budget: validate.NewBudget(o.PathLimits.MaxSignatures, o.PathLimits.MaxSearchSteps),
 	}
 	// What the message carries is untrusted: the validator checks the
 	// signature and dates of each list and response. One that cannot be read
 	// says nothing.
-	for _, raw := range sd.CRLs {
-		crl, response := v.revocationChoice(raw)
-		if crl != nil {
-			t.options.CRLs = append(t.options.CRLs, crl)
-		}
-		if response != nil {
-			t.options.OCSP = append(t.options.OCSP, response)
-		}
-	}
+	t.options.EmbeddedCRLs, t.options.EmbeddedOCSP = sd.RevocationData(v.limits)
 	return t, nil
 }
 
@@ -98,10 +94,29 @@ func bothForms(std []*x509.Certificate, model []*pkix.Certificate) ([]*pkix.Cert
 	return out, nil
 }
 
+// RevocationData returns the CRLs and OCSP responses the message carries.
+// Nothing vouches for them: whoever handles the message can add or remove
+// them, so give them to a validator as embedded data, which it judges by their
+// own signatures. One that cannot be read is left out. l sets the parsing
+// limits.
+func (sd *SignedData) RevocationData(l policy.Limits) (crls []*pkix.CRL, responses []*pkix.OCSPBasicResponse) {
+	l = l.WithDefaults()
+	for _, raw := range sd.CRLs {
+		crl, response := revocationChoice(raw, l)
+		if crl != nil {
+			crls = append(crls, crl)
+		}
+		if response != nil {
+			responses = append(responses, response)
+		}
+	}
+	return crls, responses
+}
+
 // revocationChoice reads one RevocationInfoChoice (RFC 5652 10.2.1): a CRL,
 // or an OCSP response in the other form of RFC 5940.
-func (v *verifier) revocationChoice(raw []byte) (*pkix.CRL, *pkix.OCSPBasicResponse) {
-	e, err := der.Options{MaxElements: v.limits.MaxElements}.Decode(raw)
+func revocationChoice(raw []byte, l policy.Limits) (*pkix.CRL, *pkix.OCSPBasicResponse) {
+	e, err := der.Options{MaxElements: l.MaxElements}.Decode(raw)
 	if err != nil {
 		return nil, nil
 	}
