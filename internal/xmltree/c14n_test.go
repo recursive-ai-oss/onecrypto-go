@@ -134,6 +134,10 @@ func TestJoinURI(t *testing.T) {
 		{"http://a/b/c/d;p?q", "g:h", "g:h"},
 		{"http://a", "g#s", "http://a/g"},
 		{"a//b/c", "d", "a/b/d"},
+		// An empty path keeps the path of the base as it is (RFC 3986
+		// section 5.2.2), after the slash that a trailing ".." gets.
+		{"a/..", "?q", "a/../?q"},
+		{"//other/x", "./../../z", "//other/z"},
 	} {
 		if got := joinURI(c[0], c[1]); got != c[2] {
 			t.Errorf("join(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
@@ -152,5 +156,91 @@ func TestOutputBudget(t *testing.T) {
 	budget := int64(100_000)
 	if _, err := d.Canonicalize(Subset{}, Method{Algorithm: Exclusive}, &budget); !errors.Is(err, errs.ErrLimit) {
 		t.Fatal(err)
+	}
+}
+
+// The table of the appendix of Canonical XML 1.1: its modification of Remove
+// Dot Segments.
+func TestRemoveDots(t *testing.T) {
+	for _, row := range strings.Split(strings.TrimSpace(`
+no/.././/pseudo-netpath/seg/file.ext pseudo-netpath/seg/file.ext
+no/..//.///pseudo-netpath/seg/file.ext pseudo-netpath/seg/file.ext
+yes/no//..//.///pseudo-netpath/seg/file.ext yes/pseudo-netpath/seg/file.ext
+no/../yes yes
+no/../yes/ yes/
+no/../yes/no/.. yes/
+../../no/../.. ../../../
+no/../.. ../
+no/.. -
+no/../ -
+/a/b/c/./../../g /a/g
+mid/content=5/../6 mid/6
+../../.. ../../../
+no/../../ ../
+..yes/..no/..no/..no/../../../..yes ..yes/..yes
+..yes/..no/..no/..no/../../../..yes/ ..yes/..yes/
+../.. ../../
+../../../ ../../../
+. -
+./ -
+./. -
+//no/.. /
+../../no/.. ../../
+../../no/../ ../../
+yes/no/../ yes/
+yes/no/no/../.. yes/
+yes/no/no/no/../../.. yes/
+yes/no/../yes/no/no/../.. yes/yes/
+yes/no/no/no/../../../yes yes/yes
+yes/no/no/no/../../../yes/ yes/yes/
+/no/../ /
+/yes/no/../ /yes/
+/yes/no/no/../.. /yes/
+/yes/no/no/no/../../.. /yes/
+../../..no/.. ../../
+../../..no/../ ../../
+..yes/..no/../ ..yes/
+..yes/..no/..no/../.. ..yes/
+..yes/...no/..no/..no/../../.. ..yes/
+..yes/..no/../..yes/..no/..no/../.. ..yes/..yes/
+/..no/../ /
+/..yes/..no/../ /..yes/
+/..yes/..no/..no/../.. /..yes/
+/..yes/..no/..no/..no/../../.. /..yes/
+/ /
+/. /
+/./ /
+/./. /
+/././ /
+/.. /
+/../.. /
+/../../.. /
+//.. /
+//..//.. /
+//..//..//.. /
+/./.. /
+/./.././.. /
+/./.././.././.. /
+.. ../
+../ ../
+`), "\n") {
+		in, want, _ := strings.Cut(row, " ")
+		if want == "-" {
+			want = ""
+		}
+		if got := removeDots(in); got != want {
+			t.Errorf("removeDots(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A listed prefix is declared where its binding changes, and only there.
+func TestExclusivePrefixList(t *testing.T) {
+	const doc = `<a xmlns="urn:d" xmlns:p="urn:p" xmlns:q="urn:q"><b><c xmlns:p="urn:2"><d/></c><e xmlns=""><f xmlns:p="urn:p"/></e></b></a>`
+	apex := func(d *Document) Subset { return Subset{Apex: d.Root.Children[0]} }
+	got := canonical(t, doc, apex, Method{Algorithm: Exclusive, Prefixes: []string{"p", "", "none"}})
+	const want = `<b xmlns="urn:d" xmlns:p="urn:p"><c xmlns:p="urn:2"><d></d></c><e xmlns=""><f></f></e></b>`
+	if got != want {
+		t.Errorf("\n%s\n%s", got, want)
 	}
 }

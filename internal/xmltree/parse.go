@@ -813,13 +813,14 @@ func (p *parser) resolve(n *Node) error {
 			seen[key] = true
 		}
 		if IsID(a) {
-			other, ok := p.doc.IDs[a.Value]
+			id := IDValue(a)
+			other, ok := p.doc.IDs[id]
 			switch {
 			case !ok:
-				p.doc.IDs[a.Value] = n
+				p.doc.IDs[id] = n
 			case other == n:
 			case p.limits.AllowDuplicateIDs:
-				p.doc.IDs[a.Value] = nil
+				p.doc.IDs[id] = nil
 			default:
 				return malformed("two elements have the same ID")
 			}
@@ -832,6 +833,17 @@ func (p *parser) resolve(n *Node) error {
 // type or schema these are the names taken to do so.
 func IsID(a *Attr) bool {
 	return a.Space == "" && (a.Local == "Id" || a.Local == "ID") || a.Space == XMLNamespace && a.Local == "id"
+}
+
+// IDValue returns the ID an identifying attribute gives. xml:id 1.0 section 4:
+// the value of xml:id is normalized as that of an ID, without the spaces
+// around it and with one space for each run of them. The attribute itself,
+// and so the canonical form, keeps the value as read.
+func IDValue(a *Attr) string {
+	if a.Space != XMLNamespace {
+		return a.Value
+	}
+	return strings.Join(strings.FieldsFunc(a.Value, func(r rune) bool { return r == ' ' }), " ")
 }
 
 func (p *parser) endTag() error {

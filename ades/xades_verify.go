@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"slices"
+	"sync"
 	"time"
 
 	"recursiveai.org/go/onecrypto/ades/trustlist"
@@ -140,6 +141,10 @@ func VerifyXAdES(data []byte, opts *VerifyOptions) (*XAdESResult, error) {
 }
 
 func verifyDocument(d *xmldsig.Document, o *VerifyOptions) (*XAdESResult, error) {
+	given, err := callerEvidence(o)
+	if err != nil {
+		return nil, err
+	}
 	res := &XAdESResult{Document: d}
 	list := d.Signatures()
 	if len(list) == 0 {
@@ -154,18 +159,10 @@ func verifyDocument(d *xmldsig.Document, o *VerifyOptions) (*XAdESResult, error)
 	}
 	var first error
 	// The signatures of a document share one budget of digested octets.
-	budget := o.Limits.MaxDigested
-	if budget <= 0 {
-		budget = 1 << 30
-	}
+	budget := xmldsig.NewBudget(o.Limits)
 	for i, s := range list {
-		c := examine(d, s, o)
-		if x := c.out.Signature; x != nil {
-			for _, r := range x.References {
-				budget -= r.Size
-			}
-		}
-		if budget < 0 {
+		c := examine(d, s, o, given, budget)
+		if budget.Exhausted() {
 			return &XAdESResult{Document: d}, limited("digested octets")
 		}
 		if c.out.Indication != TotalPassed {
@@ -194,6 +191,7 @@ type examination struct {
 	err    error // the detail behind out.SubIndication
 	// valueFailed is set when the signature value did not verify.
 	valueFailed bool
+	budget      *xmldsig.Budget
 
 	stamps []*stamp
 }
@@ -216,8 +214,10 @@ func (c *examination) fail(i Indication, sub SubIndication, err error) {
 	}
 }
 
-func examine(d *xmldsig.Document, sig xmldsig.Element, o *VerifyOptions) *examination {
-	c := &examination{doc: d, sig: sig, opts: o, ev: &evidence{}, out: &XAdESSignature{Element: sig, BestSignatureTime: o.Time, validationTime: o.Time}}
+// examine verifies one signature. given is the evidence of the caller, and
+// budget what is left for the document.
+func examine(d *xmldsig.Document, sig xmldsig.Element, o *VerifyOptions, given *evidence, budget *xmldsig.Budget) *examination {
+	c := &examination{doc: d, sig: sig, opts: o, ev: given.clone(), budget: budget, out: &XAdESSignature{Element: sig, BestSignatureTime: o.Time, validationTime: o.Time}}
 	c.out.ID, _ = sig.Attr("", "Id")
 	c.val = newValidator(o, c.ev)
 	c.run()
@@ -235,7 +235,9 @@ func (c *examination) qualify() {
 	case lists == nil:
 	case c.out.Indication == TotalFailed:
 		c.out.Qualification = QualificationNotValid
-	case c.out.Indication != TotalPassed || c.signer == nil:
+	case c.out.Indication != TotalPassed || c.signer == nil || c.out.Revocation != RevocationGood:
+		// TS 119 615 builds on a validation that checked revocation, which
+		// AllowUnknownRevocation does without.
 		c.out.Qualification = QualificationIndeterminate
 	default:
 		var intermediates []*pkix.Certificate
@@ -305,7 +307,11 @@ func (c *examination) run() {
 	unreferenced := len(refs) == 0 && c.opts.AllowUnreferencedCertificate &&
 		c.out.Integrity == Passed && c.out.Signature.PKIXCertificate != nil
 	if unreferenced {
-		c.signer = c.ev.addCertificate(c.out.Signature.PKIXCertificate.Raw)
+		x, err := c.ev.addCertificate(c.out.Signature.PKIXCertificate.Raw, true)
+		if err != nil {
+			c.ev.note(err)
+		}
+		c.signer = x
 	}
 	if c.signer == nil {
 		c.out.SigningCertificate = Failed
@@ -345,33 +351,56 @@ func (c *examination) constraints() {
 	}
 }
 
-// collect gathers the certificates and revocation data of KeyInfo, of the
-// unsigned properties and of the caller, and the time-stamps.
+// collect gathers the certificates and revocation data of KeyInfo and of the
+// unsigned properties, and the time-stamps. What cannot be taken in is noted:
+// see evidence.unread.
 func (c *examination) collect() error {
-	key, _ := c.sig.Child(xmldsig.Namespace, "KeyInfo")
-	for _, data := range childrenNamed(key, xmldsig.Namespace, "X509Data") {
-		for _, x := range childrenNamed(data, xmldsig.Namespace, "X509Certificate") {
-			if der, err := binaryValue(x); err == nil {
-				c.ev.addCertificate(der)
+	// take reads one base64 value and hands it to add.
+	take := func(x xmldsig.Element, add func([]byte) error) {
+		der, err := binaryValue(x)
+		if err == nil {
+			err = add(der)
+		}
+		if err != nil {
+			c.ev.note(err)
+		}
+	}
+	certificate := func(der []byte) error {
+		_, err := c.ev.addCertificate(der, true)
+		return err
+	}
+	crl := func(der []byte) error { return c.ev.addCRL(der, true) }
+	ocsp := func(der []byte) error { return c.ev.addOCSP(der, true) }
+	// each takes every child of e of the one name, and notes any other.
+	each := func(e xmldsig.Element, local string, add func([]byte) error) {
+		for _, x := range e.Children() {
+			if isXA(x, local) {
+				take(x, add)
+			} else {
+				c.ev.note(unsupported("validation data of a kind that is not read"))
 			}
 		}
 	}
-	certificates := func(e xmldsig.Element) {
-		for _, x := range childrenNamed(e, nsXAdES, "EncapsulatedX509Certificate") {
-			if der, err := binaryValue(x); err == nil {
-				c.ev.addCertificate(der)
-			}
-		}
-	}
+	certificates := func(e xmldsig.Element) { each(e, "EncapsulatedX509Certificate", certificate) }
 	revocations := func(e xmldsig.Element) {
-		for _, x := range childrenNamed(descend(e, "CRLValues"), nsXAdES, "EncapsulatedCRLValue") {
-			if der, err := binaryValue(x); err == nil {
-				c.ev.addCRL(der, true)
+		for _, x := range e.Children() {
+			switch {
+			case isXA(x, "CRLValues"):
+				each(x, "EncapsulatedCRLValue", crl)
+			case isXA(x, "OCSPValues"):
+				each(x, "EncapsulatedOCSPValue", ocsp)
+			default:
+				c.ev.note(unsupported("revocation values of a kind that is not read"))
 			}
 		}
-		for _, x := range childrenNamed(descend(e, "OCSPValues"), nsXAdES, "EncapsulatedOCSPValue") {
-			if der, err := binaryValue(x); err == nil {
-				c.ev.addOCSP(der, true)
+	}
+	for _, key := range childrenNamed(c.sig, xmldsig.Namespace, "KeyInfo") {
+		for _, data := range childrenNamed(key, xmldsig.Namespace, "X509Data") {
+			for _, x := range childrenNamed(data, xmldsig.Namespace, "X509Certificate") {
+				take(x, certificate)
+			}
+			for _, x := range childrenNamed(data, xmldsig.Namespace, "X509CRL") {
+				take(x, crl)
 			}
 		}
 	}
@@ -387,8 +416,12 @@ func (c *examination) collect() error {
 		case isXA(p, "RevocationValues"):
 			revocations(p)
 		case isName(p, nsXAdES141, "TimeStampValidationData"):
-			certificates(descend(p, "CertificateValues"))
-			revocations(descend(p, "RevocationValues"))
+			for _, x := range childrenNamed(p, nsXAdES, "CertificateValues") {
+				certificates(x)
+			}
+			for _, x := range childrenNamed(p, nsXAdES, "RevocationValues") {
+				revocations(x)
+			}
 		case isXA(p, "SignatureTimeStamp"):
 			kind = SignatureTimestamp
 		case isName(p, nsXAdES141, "ArchiveTimeStamp"), isXA(p, "ArchiveTimeStamp"):
@@ -406,18 +439,6 @@ func (c *examination) collect() error {
 		}
 		c.stamps = append(c.stamps, &stamp{kind: kind, element: p, position: i, result: &Timestamp{Kind: kind}})
 	}
-	for _, x := range c.opts.Certificates {
-		c.ev.addCertificate(x.Raw)
-	}
-	for _, x := range c.opts.Roots {
-		c.ev.addCertificate(x.Raw)
-	}
-	for _, der := range c.opts.CRLs {
-		c.ev.addCRL(der, false)
-	}
-	for _, der := range c.opts.OCSPResponses {
-		c.ev.addOCSP(der, false)
-	}
 	return nil
 }
 
@@ -426,7 +447,7 @@ func (c *examination) collect() error {
 func (c *examination) integrity() {
 	o := &xmldsig.VerifyOptions{
 		Policy: c.opts.Policy, Time: c.opts.Time, Resolver: c.opts.Resolver, Transforms: c.opts.Transforms,
-		AllowBrokenManifests: !c.opts.RequireManifests,
+		AllowBrokenManifests: c.opts.AllowBrokenManifests, Budget: c.budget,
 	}
 	if c.signer != nil {
 		o.Keys = []crypto.PublicKey{c.signer.key}
@@ -451,24 +472,46 @@ func (c *examination) integrity() {
 		c.fail(TotalFailed, FormatFailure, s.Error)
 		return
 	}
-	external := e.Reference >= 0 && e.Reference < len(s.References) &&
-		s.References[e.Reference].URI != "" && s.References[e.Reference].URI[0] != '#'
+	if e.Rule != "manifest" {
+		var r *xmldsig.Reference
+		if e.Reference >= 0 && e.Reference < len(s.References) {
+			r = s.References[e.Reference]
+		}
+		c.failed(e.Rule, r, s.Error)
+		return
+	}
+	// Each entry that failed counts, so that one that could not be read does
+	// not hide one that does not match.
+	for _, m := range s.Manifests {
+		for _, r := range m.References {
+			var entry *xmldsig.Error
+			if errors.As(r.Error, &entry) {
+				c.failed(entry.Rule, r, r.Error)
+			}
+		}
+	}
+}
+
+// failed records what the failure of a rule of xmldsig means. r is the
+// reference concerned, nil when the failure is of the signature itself.
+func (c *examination) failed(rule string, r *xmldsig.Reference, err error) {
+	external := r != nil && r.URI != "" && r.URI[0] != '#'
 	switch {
-	case e.Rule == "policy" || e.Rule == "signature-algorithm" || e.Rule == "digest-algorithm":
-		c.fail(Indeterminate, CryptoConstraintsFailure, s.Error)
-	case e.Rule == "signer-key":
+	case rule == "policy" || rule == "signature-algorithm" || rule == "digest-algorithm":
+		c.fail(Indeterminate, CryptoConstraintsFailure, err)
+	case rule == "signer-key":
 		c.out.Integrity = NotChecked
-		c.fail(Indeterminate, NoSigningCertificateFound, s.Error)
-	case e.Rule == "dereference" && external && !errors.Is(s.Error, errs.ErrTampered) && !errors.Is(s.Error, errs.ErrLimit):
-		c.fail(Indeterminate, SignedDataNotFound, s.Error)
-	case e.Rule == "digest" || e.Rule == "manifest":
-		c.fail(TotalFailed, HashFailure, s.Error)
-	case e.Rule == "signature-value":
-		c.fail(TotalFailed, SigCryptoFailure, s.Error)
+		c.fail(Indeterminate, NoSigningCertificateFound, err)
+	case rule == "dereference" && external && !errors.Is(err, errs.ErrTampered) && !errors.Is(err, errs.ErrLimit):
+		c.fail(Indeterminate, SignedDataNotFound, err)
+	case rule == "digest":
+		c.fail(TotalFailed, HashFailure, err)
+	case rule == "signature-value":
+		c.fail(TotalFailed, SigCryptoFailure, err)
 		// Nothing shows which key, if any, made the value.
 		c.valueFailed = true
 	default:
-		c.fail(TotalFailed, FormatFailure, s.Error)
+		c.fail(TotalFailed, FormatFailure, err)
 	}
 }
 
@@ -510,17 +553,17 @@ func stampMethod(e xmldsig.Element) string {
 // imprintInput returns the octets a time-stamp of the kind is computed over.
 // For an archive time-stamp, position bounds the unsigned properties included.
 func (c *examination) imprintInput(kind TimestampKind, method string, position int) ([]byte, error) {
-	budget := c.opts.Limits.MaxDigested
-	if budget <= 0 {
-		budget = 1 << 30
+	// Nothing is canonicalized once the budget is spent.
+	if err := c.budget.Charge(0); err != nil {
+		return nil, err
 	}
 	var out []byte
 	add := func(b []byte, err error) error {
 		if err != nil {
 			return err
 		}
-		if int64(len(out))+int64(len(b)) > budget {
-			return limited("time-stamped octets")
+		if err := c.budget.Charge(int64(len(b))); err != nil {
+			return err
 		}
 		out = append(out, b...)
 		return nil
@@ -582,10 +625,10 @@ func (c *examination) readStamp(s *stamp, proof time.Time) error {
 	if len(tokens) > 4 {
 		return limited("time-stamp token count")
 	}
-	input, err := c.imprintInput(s.kind, stampMethod(s.element), s.position)
-	if err != nil {
-		return err
-	}
+	// The tokens are over the same octets, put together once.
+	input := sync.OnceValues(func() ([]byte, error) {
+		return c.imprintInput(s.kind, stampMethod(s.element), s.position)
+	})
 	// Several tokens are alternatives over the same data: one is enough.
 	var first error
 	for _, t := range tokens {
@@ -634,10 +677,10 @@ func (c *examination) trusted(t *token, proof time.Time) error {
 	return nil
 }
 
-// timestamps checks the time-stamps, the latest first, so that each archive
-// time-stamp that holds dates what it covers.
+// timestamps checks the time-stamps, the archive ones first and the latest of
+// them first, so that each archive time-stamp that holds dates what it covers,
+// and nothing else.
 func (c *examination) timestamps() {
-	proof := c.opts.Time
 	process := c.opts.Process
 	if process != ProcessBasic {
 		for _, t := range c.opts.Proofs {
@@ -654,14 +697,11 @@ func (c *examination) timestamps() {
 			if s.kind != kind {
 				continue
 			}
-			if err := c.readStamp(s, proof); err != nil {
+			if err := c.readStamp(s, c.proofFor(s)); err != nil {
 				s.result.Status, s.result.Error = Failed, err
 				continue
 			}
 			s.result.Status = Passed
-			if kind == ArchiveTimestamp && s.token.time.Before(proof) {
-				proof = s.token.time
-			}
 			if s.token.time.Before(c.out.BestSignatureTime) {
 				c.out.BestSignatureTime, c.out.providedProof = s.token.time, false
 			}
@@ -670,6 +710,19 @@ func (c *examination) timestamps() {
 	for _, s := range c.stamps {
 		c.out.Timestamps = append(c.out.Timestamps, s.result)
 	}
+}
+
+// proofFor returns the earliest time s is proven to have existed at: that of
+// the passed archive time-stamps after it, which are over it (EN 319 102-1
+// section 5.6.2.3), and otherwise the time of verification.
+func (c *examination) proofFor(s *stamp) time.Time {
+	proof := c.opts.Time
+	for _, a := range c.passed(ArchiveTimestamp) {
+		if a.position > s.position && a.token.time.Before(proof) {
+			proof = a.token.time
+		}
+	}
+	return proof
 }
 
 // certificate judges the signer's path at the best signature time.

@@ -24,15 +24,25 @@ type token struct {
 
 const maxToken = 1 << 20
 
-func (v *standardValidator) token(data, covered []byte, at time.Time) (*token, error) {
+func (v *standardValidator) token(data []byte, covered func() ([]byte, error), at time.Time) (*token, error) {
 	if len(data) > maxToken {
 		return nil, limited("time-stamp token size")
+	}
+	// Only what reads as a signed message is worth the work of putting
+	// together what it should be over.
+	sd, err := cms.ParseSignedData(data, v.opts.Policy.Limits)
+	if err != nil {
+		return nil, err
+	}
+	input, err := covered()
+	if err != nil {
+		return nil, err
 	}
 	o := &tsp.VerifyOptions{SignatureOnly: true, Validate: validate.Options{Policy: v.opts.Policy, Time: v.opts.Time}}
 	for _, c := range v.ev.certs {
 		o.Certificates = append(o.Certificates, c.full)
 	}
-	report, err := tsp.VerifyToken(data, covered, o)
+	report, err := tsp.VerifyToken(data, input, o)
 	// A token over other data is still read, and judged below.
 	if err != nil && (report == nil || slices.ContainsFunc(report.Findings, func(f tsp.Finding) bool {
 		return !f.Warning && f.Rule != tsp.RuleImprint
@@ -45,12 +55,15 @@ func (v *standardValidator) token(data, covered []byte, at time.Time) (*token, e
 			return nil, unsupported("critical time-stamp extension")
 		}
 	}
-	sd, err := cms.ParseSignedData(data, v.opts.Policy.Limits)
-	if err != nil {
-		return nil, err
-	}
 	for _, c := range sd.Certificates {
-		v.ev.addCertificate(c.Raw)
+		if _, err := v.ev.addCertificate(c.Raw, true); err != nil {
+			v.ev.note(err)
+		}
+	}
+	for _, info := range sd.CRLs {
+		if err := v.ev.addRevocationInfo(info); err != nil {
+			v.ev.note(err)
+		}
 	}
 	t := &token{time: report.Info.Time, signer: v.held(report.Signer)}
 	if t.signer == nil {
@@ -63,7 +76,7 @@ func (v *standardValidator) token(data, covered []byte, at time.Time) (*token, e
 	if err := v.opts.Policy.Check(policy.HashAlgorithm(hash), policy.Verify, at).Err(); err != nil {
 		return t, err
 	}
-	if subtle.ConstantTimeCompare(digest(hash, covered), report.Info.Digest) != 1 {
+	if subtle.ConstantTimeCompare(digest(hash, input), report.Info.Digest) != 1 {
 		return t, tampered("the time-stamp is over other data")
 	}
 	return t, nil

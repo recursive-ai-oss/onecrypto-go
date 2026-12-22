@@ -27,6 +27,7 @@ type pki struct {
 	signer xmldsig.Signer
 	id     *pkix.Identity
 	tsa    ades.Timestamper
+	tsaID  *pkix.Identity
 	crl    []byte
 }
 
@@ -57,11 +58,16 @@ func newPKI(t testing.TB) *pki {
 	}
 	p := &pki{ca: ca, id: signer, crl: crl.Raw, root: certificate(t, ca.Certificate)}
 	p.signer = xmldsig.Signer{Key: signer.PrivateKey, Certificate: certificate(t, signer.Certificate)}
-	p.tsa = timestamper(t, authority)
+	p.tsa, p.tsaID = timestamper(t, authority), authority
 	return p
 }
 
 func timestamper(t testing.TB, id *pkix.Identity) ades.Timestamper {
+	return timestamperAt(t, id, nil)
+}
+
+// timestamperAt states the time *at, or the present when at is nil.
+func timestamperAt(t testing.TB, id *pkix.Identity, at *time.Time) ades.Timestamper {
 	tsa := certificate(t, id.Certificate)
 	return ades.TimestamperFunc(func(_ context.Context, hash crypto.Hash, digest []byte) ([]byte, error) {
 		if hash != crypto.SHA256 {
@@ -76,7 +82,11 @@ func timestamper(t testing.TB, id *pkix.Identity) ades.Timestamper {
 				b.OctetString(digest)
 			})
 			b.Int64(7)
-			b.Primitive(der.ClassUniversal, der.TagGeneralizedTime, []byte(time.Now().UTC().Format("20060102150405Z")))
+			now := time.Now()
+			if at != nil {
+				now = *at
+			}
+			b.Primitive(der.ClassUniversal, der.TagGeneralizedTime, []byte(now.UTC().Format("20060102150405Z")))
 		})
 		info, err := b.Bytes()
 		if err != nil {

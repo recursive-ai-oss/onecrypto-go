@@ -238,13 +238,20 @@ func TestSignatureQualification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	crl, err := w.ca.Revoke(0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, test := range map[string]struct {
 		status, since string
+		lists         [][]byte
 		indication    ades.Indication
 		qualification ades.Qualification
 	}{
-		"granted":   {"granted", granted, ades.TotalPassed, ades.QES},
-		"withdrawn": {"withdrawn", "2025-01-01T00:00:00Z", ades.Indeterminate, ades.QualificationIndeterminate},
+		"granted":   {"granted", granted, [][]byte{crl.Raw}, ades.TotalPassed, ades.QES},
+		"withdrawn": {"withdrawn", "2025-01-01T00:00:00Z", [][]byte{crl.Raw}, ades.Indeterminate, ades.QualificationIndeterminate},
+		// Nothing is called qualified without knowing it is not revoked.
+		"no revocation data": {"granted", granted, nil, ades.TotalPassed, ades.QualificationIndeterminate},
 	} {
 		set, err := w.load(t, w.top(t, "2030-01-01T00:00:00Z"), w.list(t, member(state(w.ca.Certificate, test.status, test.since, ""))))
 		if err != nil {
@@ -255,7 +262,7 @@ func TestSignatureQualification(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, _ := ades.VerifyXAdES(signed, &ades.VerifyOptions{TrustedLists: set, Roots: []*x509.Certificate{root}, AllowUnknownRevocation: true})
+		result, _ := ades.VerifyXAdES(signed, &ades.VerifyOptions{TrustedLists: set, Roots: []*x509.Certificate{root}, CRLs: test.lists, AllowUnknownRevocation: true})
 		s := result.Signatures[0]
 		if s.Indication != test.indication || s.Qualification != test.qualification {
 			t.Error(name, s.Indication, s.SubIndication, s.Qualification)
@@ -306,6 +313,16 @@ func TestQualify(t *testing.T) {
 	}
 	if q := set.Qualify(qualified(t, impostor).Certificate, time.Now(), nil); q.ESignature != trustlist.NotQualified {
 		t.Error("impostor:", q.ESignature)
+	}
+	// More services than are looked at leave the question open.
+	one := member(state(w.ca.Certificate, "granted", granted, ""))
+	i, j := strings.Index(one, "<TSPService>"), strings.Index(one, "</TSPService>")+len("</TSPService>")
+	many, err := w.load(t, w.top(t, "2030-01-01T00:00:00Z"), w.list(t, one[:i]+strings.Repeat(one[i:j], 65)+one[j:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := many.Qualify(signer, time.Now(), nil); q.ESignature != trustlist.Indeterminate || q.QSCD {
+		t.Error("too many services:", q.ESignature, q.Notes)
 	}
 	var none *trustlist.Set
 	if q := none.Qualify(signer, time.Now(), nil); q.Qualified() || none.Anchors(time.Now(), true) != nil {

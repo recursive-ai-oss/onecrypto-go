@@ -7,7 +7,8 @@
 // [Parse] reads a document once into a read-only tree. The reader is strict:
 // document type declarations, and with them all entities but the predefined
 // ones, relative namespace names and two elements with one ID are refused. The
-// attributes named Id and ID without a prefix, and xml:id, are the IDs.
+// attributes named Id and ID without a prefix, and xml:id, are the IDs; the
+// spaces of an xml:id are normalized as xml:id 1.0 says.
 // [Document.Bytes] is the document in UTF-8; signing and [Document.Insert] add
 // to these octets and change nothing else.
 //
@@ -17,17 +18,24 @@
 // the signer saw them. It says nothing about the rest of the document, which an
 // attacker can arrange freely around the signed parts (signature wrapping).
 // Read what you rely on from [Reference.Element] or [Reference.Data], never by
-// searching the document again, or name it in [VerifyOptions].MustCover.
+// searching the document again, or name it in [VerifyOptions].MustCover. Do not
+// read them again from the raw bytes, with this or another parser: content can
+// be put inside a Signature element without breaking it, and
+// [Element.Contains] is not a test of what is signed.
 //
 // Two questions are answered separately: is each signature sound, and whose is
 // it. [Verify] returns a nil error only when every signature is sound and each
 // was made with one of [VerifyOptions].Keys or chains to one of
 // [VerifyOptions].Roots. Set [VerifyOptions].SignatureOnly to ask the first
 // question alone. KeyInfo is only a hint about which key to try. Revocation is
-// not checked and is reported as unknown.
+// not checked and is reported as unknown. Any extended key usage passes unless
+// [VerifyOptions].KeyUsages says otherwise, so give Roots that are meant for
+// signing documents, and no signed statement of which certificate was meant is
+// asked for. Package ades checks revocation and the signer's certificate.
 //
 // Nothing is ever fetched from a URI: external references are read through a
-// [Resolver] that the caller supplies, or fail.
+// [Resolver] that the caller supplies, or fail. Its URIs are chosen by whoever
+// made the document.
 package xmldsig
 
 import (
@@ -305,7 +313,7 @@ func (e Element) ID() string {
 	if e.node != nil {
 		for i := range e.node.Attrs {
 			if xmltree.IsID(&e.node.Attrs[i]) {
-				return e.node.Attrs[i].Value
+				return xmltree.IDValue(&e.node.Attrs[i])
 			}
 		}
 	}
@@ -378,9 +386,22 @@ func (e Element) Text() string {
 // document.
 func (e Element) Same(f Element) bool { return e.node != nil && e.node == f.node }
 
-// Contains reports whether f is e or one of its descendants.
+// Contains reports whether f is e or one of its descendants. In an Element
+// from a [Reference], what its transforms remove is not contained. It is not a
+// test of what a signature signs: see [Signature.Covers].
 func (e Element) Contains(f Element) bool {
-	return e.node != nil && f.node != nil && f.node.Within(e.node)
+	if e.node == nil {
+		return false
+	}
+	for n := f.node; n != nil; n = n.Parent {
+		if e.hidden(n) {
+			return false
+		}
+		if n == e.node {
+			return true
+		}
+	}
+	return false
 }
 
 // Canonicalize returns the canonical form of the element and its descendants,

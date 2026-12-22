@@ -124,9 +124,10 @@ func (s *Set) Qualify(cert *pkix.Certificate, at time.Time, intermediates []*pki
 	}
 
 	var found []Qualification
+	more := false
 	out := not("no certification service for this certificate was trusted at the time")
 	s.usable(func(service *Service) {
-		if len(found) >= maxMatches || !slices.ContainsFunc(service.parsed, func(c *pkix.Certificate) bool {
+		if !slices.ContainsFunc(service.parsed, func(c *pkix.Certificate) bool {
 			return c.Subject.Match(issuer.Subject) && bytes.Equal(c.PublicKey.Raw, issuer.PublicKey.Raw)
 		}) {
 			return
@@ -142,10 +143,18 @@ func (s *Set) Qualify(cert *pkix.Certificate, at time.Time, intermediates []*pki
 		if !ok || now.Type != ServiceCAQC || then.Type != ServiceCAQC || !grantedAt(now, at) || !grantedAt(then, cert.NotBefore) {
 			return
 		}
+		if len(found) >= maxMatches {
+			more = true
+			return
+		}
 		q := judge(cert, statements, now)
 		q.ServiceStatus = now.Status
 		found = append(found, q)
 	})
+	if more {
+		// A service that was not looked at may disagree with the others.
+		return Qualification{ServiceStatus: out.ServiceStatus, Notes: []string{"too many services are listed for the issuer"}}
+	}
 	if len(found) == 0 {
 		return out
 	}

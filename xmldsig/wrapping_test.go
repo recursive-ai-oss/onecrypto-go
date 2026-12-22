@@ -160,3 +160,28 @@ func TestVerifyLimits(t *testing.T) {
 		t.Error("transforms:", err)
 	}
 }
+
+// What a transform removes from a signed element is not contained in it.
+func TestContainsAndXMLID(t *testing.T) {
+	s := ecSigner(t)
+	signed := sign(t, `<r><a xml:id="  one   two "/></r>`, s, &xmldsig.SignOptions{
+		References: []xmldsig.SignReference{{URI: "", Transforms: []xmldsig.Transform{{Algorithm: xmldsig.XPathFilter2}, {Algorithm: xmldsig.ExclusiveC14N}}}},
+	})
+	injected := strings.Replace(signed, "</ds:Signature>", `<ds:Object><x Id="added"/></ds:Object></ds:Signature>`, 1)
+	res, err := xmldsig.Verify([]byte(injected), trust(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedRoot := res.Signatures[0].References[0].Element
+	added, ok := res.Document.ElementByID("added")
+	if !ok || signedRoot.Contains(added) || !res.Document.Root().Contains(added) {
+		t.Error("an element inside the signature counts as contained")
+	}
+	a, ok := res.Document.ElementByID("one two")
+	if !ok || a.ID() != "one two" || !signedRoot.Contains(a) {
+		t.Error("xml:id is not normalized:", ok, a.ID())
+	}
+	if _, err := xmldsig.Parse([]byte(`<r><a xml:id="x"/><b xml:id=" x "/></r>`), xmldsig.Limits{}); err == nil {
+		t.Error("two elements with one ID")
+	}
+}
