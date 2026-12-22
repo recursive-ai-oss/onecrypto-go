@@ -9,8 +9,9 @@
 // # What is checked
 //
 // Every reply must carry the transaction identifier of the request, echo its
-// nonce, name Client.Recipient as its sender when that is set, and be
-// protected as the request was: with the shared secret, or with a signature.
+// nonce and be protected as the request was: with the shared secret, or with a
+// signature. A signed reply must name Client.Recipient as its sender when that
+// is set.
 // A signer must be one of Client.Trusted, or have a valid path to one of them
 // and the extended key usage id-kp-cmcCA or id-kp-cmcRA (RFC 9483 3.4), and
 // its certificate must allow digital signatures. The fields AllowSignedReplies,

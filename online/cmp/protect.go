@@ -307,7 +307,7 @@ func (c *Client) verify(m *Message) error {
 		if !hmac.Equal(want, m.Protection) {
 			return enroll.Unverified("cmp: the protection of the reply does not verify")
 		}
-		return c.fromRecipient(m)
+		return nil
 	}
 	// RFC 9483 3.2: one kind of protection for all messages of an operation.
 	if len(c.Protection.Secret) > 0 && !c.AllowSignedReplies {
@@ -341,8 +341,9 @@ func (c *Client) verify(m *Message) error {
 		"in Client.Trusted needs the extended key usage id-kp-cmcCA or id-kp-cmcRA")
 }
 
-// fromRecipient checks that an authenticated reply names the server the client
-// wrote to.
+// fromRecipient checks that a signed reply names the server the client wrote
+// to. A reply protected with the secret is identified by the secret, and
+// servers commonly leave its sender empty.
 func (c *Client) fromRecipient(m *Message) error {
 	if c.AllowOtherSender || len(c.Recipient.RDNs) == 0 {
 		return nil

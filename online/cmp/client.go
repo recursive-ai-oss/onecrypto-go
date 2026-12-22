@@ -36,7 +36,7 @@ type Client struct {
 	// with a shared secret they are used only with AllowSignedReplies.
 	Trusted []*pkix.Certificate
 	// Recipient is the name of the server or authority. The zero value is the
-	// empty name. When set, replies must name it as their sender.
+	// empty name. When set, signed replies must name it as their sender.
 	Recipient pkix.Name
 	// AllowSignerWithoutRole also accepts replies signed by a certificate with
 	// a path to Trusted that has no extended key usage, or anyExtendedKeyUsage.
@@ -49,7 +49,7 @@ type Client struct {
 	// answers so. Whoever holds a key that may sign for the server then needs
 	// no knowledge of the secret.
 	AllowSignedReplies bool
-	// AllowOtherSender accepts replies whose sender is not Recipient, for a
+	// AllowOtherSender accepts signed replies whose sender is not Recipient, for a
 	// registration authority that answers in its own name.
 	AllowOtherSender bool
 	// ImplicitConfirm asks the server to do without a confirmation (RFC 9810
