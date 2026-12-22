@@ -1,0 +1,5 @@
+# comment
+
+a@x,!b@x namespaces="git,file",valid-after="20260101Z" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPjSRq7pJ1RwCSyf4kL1LE2bO84rSUK6KbVcFb4wnckE
+*@example.com cert-authority,valid-before="20270101000000Z" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILy/2l/pCOj3KiqXvIW7WpUMgls+KtChWcPKOCcyxOkJ
+"c@x" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIjYTV8Zbn5dDMXsw4kfaCvv8TpW/CAqvfzxexVDGuya a trailing comment
