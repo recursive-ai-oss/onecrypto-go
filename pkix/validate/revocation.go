@@ -563,11 +563,19 @@ func (e *engine) fromCRLs(v *evidence, used *int, n, issuer, anchor *node, depth
 		v.note("a CRL that is not current puts the certificate on hold")
 		return false
 	}
+	// released reports whether a complete list issued after d, of the same
+	// issuer and scope, no longer has the hold d reports.
+	released := func(d usableCRL, hold *pkix.RevokedEntry) bool {
+		return !permanentEntry(hold) && slices.ContainsFunc(complete, func(u usableCRL) bool {
+			return !u.self && !u.revokeOnly && sameScope(u, d) && newer(u, d) && current(u) &&
+				!u.list.ThisUpdate.After(cert.NotAfter) && u.x.find(u.list, cert.Issuer, cert.SerialNumber) == nil
+		})
+	}
 	// What a delta list revokes counts whether or not it can be combined with
 	// a complete list: RFC 5280 5.2.4 limits combining, which is what lifting a
 	// hold and showing a certificate unrevoked rest on.
 	for _, d := range deltas {
-		if entry := d.x.find(d.list, cert.Issuer, cert.SerialNumber); entry != nil && !record(entry, current(d)) {
+		if entry := d.x.find(d.list, cert.Issuer, cert.SerialNumber); entry != nil && !released(d, entry) && !record(entry, current(d)) {
 			v.used(d)
 		}
 	}
@@ -579,7 +587,7 @@ func (e *engine) fromCRLs(v *evidence, used *int, n, issuer, anchor *node, depth
 		// issuer and scope that is at least as new as its base.
 		var applied []usableCRL
 		for _, d := range deltas {
-			if !d.list.Issuer.Match(u.list.Issuer) || !bytes.Equal(d.x.idpRaw, u.x.idpRaw) ||
+			if !sameScope(u, d) ||
 				u.x.number == nil || u.x.number.Cmp(d.x.base) < 0 || !current(d) {
 				continue
 			}
@@ -590,8 +598,10 @@ func (e *engine) fromCRLs(v *evidence, used *int, n, issuer, anchor *node, depth
 			applied = append(applied, d)
 			// RFC 5280 5.3.1: only a hold can be lifted, and not by the
 			// certificate it is on.
-			if reason, has, _ := change.Reason(); has && reason.String() == "removeFromCRL" && entry != nil && !d.self && !d.revokeOnly {
-				if r, has, _ := entry.Reason(); has && r.String() == "certificateHold" {
+			// Only a delta issued after the complete list says anything it
+			// does not: an older one must not undo a later hold.
+			if reason, has, _ := change.Reason(); has && reason.String() == "removeFromCRL" && entry != nil && !d.self && !d.revokeOnly && newer(d, u) {
+				if !permanentEntry(entry) {
 					entry = nil
 				}
 			}
@@ -615,6 +625,21 @@ func (e *engine) fromCRLs(v *evidence, used *int, n, issuer, anchor *node, depth
 			v.reasons |= covered
 		}
 	}
+}
+
+// sameScope reports whether two lists have one issuer and one scope.
+func sameScope(a, b usableCRL) bool {
+	return a.list.Issuer.Match(b.list.Issuer) && bytes.Equal(a.x.idpRaw, b.x.idpRaw)
+}
+
+// newer reports whether a is numbered after b (RFC 5280 5.2.3).
+func newer(a, b usableCRL) bool {
+	return a.x.number != nil && b.x.number != nil && a.x.number.Cmp(b.x.number) > 0
+}
+
+func permanentEntry(entry *pkix.RevokedEntry) bool {
+	reason, has, err := entry.Reason()
+	return err != nil || permanent(reason, has)
 }
 
 // crlSignature is what is known about who signed a list.
@@ -663,10 +688,17 @@ func (e *engine) crlSigner(c *pkix.CRL, sum [sha256.Size]byte, n, issuer, anchor
 		}
 		tried++
 		onPath := s.identity == issuer.identity || s.identity == anchor.identity
+		// revoking reports whether the list names the certificate and its
+		// signer is one the issuer or the anchor certified, so that setting
+		// the list aside may lose a revocation.
+		revoking := func() bool {
+			return s.cert != nil && (e.certified(s, issuer) || e.certified(s, anchor)) &&
+				e.index(c).find(c, n.cert.Issuer, n.cert.SerialNumber) != nil
+		}
 		if r := e.verify("crl"+string(sum[:]), s.key, c.SignatureAlgorithm, c.RawTBS, c.Signature, e.o.DataTime); r.err != nil {
 			// Under any other key, anyone could have made such a list.
-			if onPath {
-				unread = cmp.Or(unread, unchecked(r))
+			if why := unchecked(r); why != "" && (onPath || revoking()) {
+				unread = cmp.Or(unread, why)
 			}
 			return none, false
 		}
@@ -683,11 +715,17 @@ func (e *engine) crlSigner(c *pkix.CRL, sum [sha256.Size]byte, n, issuer, anchor
 			cycle = crlSignature{ok: true, revokeOnly: true, signer: s.cert}
 			return none, false
 		}
-		r := e.authorisedSigner(s, anchor, depth)
-		if r.undecided {
+		r := e.authorisedSigner(s, anchor, c.ThisUpdate, depth)
+		switch {
+		case r.undecided:
 			unread = cmp.Or(unread, "whether its signer may sign it could not be decided")
+		case !r.ok && revoking():
+			unread = cmp.Or(unread, "its signer could not be accepted")
 		}
-		return crlSignature{ok: true, signer: s.cert, revokedAt: r.revokedAt}, r.ok
+		// A signer that is not valid at the reference time can report a
+		// revocation, and shows nothing good unless a past time is asked.
+		late := !e.o.PastTime && s.cert != nil && !e.inTime(s.cert, e.o.Time)
+		return crlSignature{ok: true, revokeOnly: late, signer: s.cert, revokedAt: r.revokedAt}, r.ok
 	}
 	if by, ok := try(issuer); ok {
 		return by
@@ -711,11 +749,20 @@ type signerResult struct {
 	revokedAt     time.Time
 }
 
+// certified reports whether by signed the certificate of s, or may have: a
+// signature the policy refuses or that cannot be checked counts.
+func (e *engine) certified(s, by *node) bool {
+	r := e.certSignature(s, by)
+	return r.ok || unchecked(r) != ""
+}
+
 // authorisedSigner validates a separate signer of revocation data up to the
-// anchor of the path it speaks about.
-func (e *engine) authorisedSigner(s, anchor *node, depth int) signerResult {
+// anchor of the path it speaks about. The signer must have been valid when it
+// signed, at signed: it may be newer than the reference time, or have expired
+// before it.
+func (e *engine) authorisedSigner(s, anchor *node, signed time.Time, depth int) signerResult {
 	var r signerResult
-	if s.cert == nil || e.o.Time.Before(s.cert.NotBefore) || e.o.Time.After(s.cert.NotAfter) {
+	if s.cert == nil || !e.inTime(s.cert, signed) {
 		return r
 	}
 	key := s.id + anchor.id
