@@ -20,6 +20,7 @@ import (
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
+	"recursiveai.org/go/onecrypto/slhdsa"
 )
 
 var errLibrePGPKey = errs.New(errs.ErrPolicy, "openpgp: a version 5 key writes LibrePGP, which has to be asked for")
@@ -87,7 +88,9 @@ func signatureValue(key *packet.PublicKey, s *packet.Signature, signer crypto.Si
 	}
 	// EdDSA signs the digest as a message.
 	opts := info.id
-	if key.Algorithm == packet.EdDSALegacy || key.Algorithm == packet.Ed25519 || key.Algorithm == packet.Ed448 {
+	if key.Algorithm == packet.EdDSALegacy || key.Algorithm == packet.Ed25519 || key.Algorithm == packet.Ed448 ||
+		// RFC 9980 5.2.2 and 6.1.2: ML-DSA and SLH-DSA sign it the same way.
+		isPostQuantum(key.Algorithm) {
 		opts = crypto.Hash(0)
 	}
 	value, err := signer.Sign(random, digest, opts)
@@ -115,7 +118,8 @@ func setSignatureValue(key *packet.PublicKey, s *packet.Signature, value []byte)
 			return bad
 		}
 		s.MPIs = []packet.MPI{newMPI(value[:32]), newMPI(value[32:])}
-	case packet.Ed25519, packet.Ed448:
+	case packet.Ed25519, packet.Ed448, packet.MLDSA65Ed25519, packet.MLDSA87Ed448, packet.SLHDSASHAKE128s,
+		packet.SLHDSASHAKE128f, packet.SLHDSASHAKE256s:
 		s.Raw = slices.Clone(value)
 	default:
 		return unsupported("signing with this algorithm")
@@ -126,7 +130,9 @@ func setSignatureValue(key *packet.PublicKey, s *packet.Signature, value []byte)
 // writableKey reports whether new signatures may be made with the key.
 func writableKey(k *packet.PublicKey, p *policy.Policy, at time.Time) (crypto.PublicKey, error) {
 	switch k.Algorithm {
-	case packet.RSA, packet.RSASignOnly, packet.ECDSA, packet.Ed25519, packet.Ed448:
+	case packet.RSA, packet.RSASignOnly, packet.ECDSA, packet.Ed25519, packet.Ed448,
+		packet.MLDSA65Ed25519, packet.MLDSA87Ed448, packet.SLHDSASHAKE128s, packet.SLHDSASHAKE128f,
+		packet.SLHDSASHAKE256s:
 	case packet.EdDSALegacy:
 		// RFC 9580 9.1: not in version 6 keys. Ed448 under it is LibrePGP.
 		if k.Version >= 6 {
@@ -141,7 +147,7 @@ func writableKey(k *packet.PublicKey, p *policy.Policy, at time.Time) (crypto.Pu
 	if err != nil {
 		return nil, err
 	}
-	return pub, p.CheckKey(pub, policy.Sign, at).Err()
+	return pub, checkKey(p, pub, policy.Sign, at).Err()
 }
 
 // minDigestSize is the shortest digest a new signature of the key may use
@@ -276,7 +282,8 @@ func (s *signing) private(external crypto.Signer, u *unlocker) error {
 		return errs.New(errs.ErrWrongKey, "openpgp: the key cannot sign")
 	}
 	switch priv.(type) {
-	case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey, ed448.PrivateKey, *brainpool.PrivateKey:
+	case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey, ed448.PrivateKey, *brainpool.PrivateKey,
+		*pqSigningKey, *slhdsa.PrivateKey:
 		return nil
 	}
 	return errs.New(errs.ErrWrongKey, "openpgp: the key cannot sign")

@@ -17,6 +17,12 @@ type KeyAgreer interface {
 	SharedSecret(fromSender []byte) ([]byte, error)
 }
 
+// SharedPoint returns the whole shared point of a Brainpool key and another
+// party's point, both uncompressed, for the one format that hashes more than
+// its x-coordinate. Package brainpool sets it; a key of another kind is
+// refused.
+var SharedPoint func(priv KeyAgreer, point []byte) ([]byte, error)
+
 // Agreer returns priv as a KeyAgreer: priv itself, or an adapter for the
 // standard library's ECDH and ML-KEM key types.
 func Agreer(priv crypto.PrivateKey) (KeyAgreer, error) {

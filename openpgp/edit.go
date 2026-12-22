@@ -916,6 +916,16 @@ func keyTypeOf(k *packet.PublicKey) (KeyType, bool) {
 		return Curve25519, true
 	case packet.Ed448:
 		return Curve448, true
+	case packet.MLDSA65Ed25519:
+		return MLDSA65Ed25519, true
+	case packet.MLDSA87Ed448:
+		return MLDSA87Ed448, true
+	case packet.SLHDSASHAKE128s:
+		return SLHDSA128s, true
+	case packet.SLHDSASHAKE128f:
+		return SLHDSA128f, true
+	case packet.SLHDSASHAKE256s:
+		return SLHDSA256s, true
 	case packet.EdDSALegacy:
 		return Curve25519Legacy, slices.Equal(k.Curve, oidEd25519)
 	case packet.RSA:
@@ -1052,7 +1062,8 @@ func (c *Certificate) ChangePassphrase(passphrase []byte, opts *EditOptions) err
 			continue
 		}
 		// A stub stands for a key held elsewhere and stays as it is.
-		if s := k.Secret.Protection.S2K; s != nil && s.Type == packet.S2KGNU {
+		if s := k.Secret.Protection.S2K; s != nil && s.Type == packet.S2KGNU &&
+			!(k.Secret.Algorithm == packet.Kyber && isGnuPGComposite(s)) {
 			continue
 		}
 		// Parsing the key shows that the passphrase was the right one.

@@ -193,6 +193,13 @@ func (c *Curve) SharedX(p *Point, k []byte) ([]byte, bool) {
 	return c.p.Bytes(&x), ok
 }
 
+// SharedPoint returns kP in the uncompressed form, and false for the point at
+// infinity.
+func (c *Curve) SharedPoint(p *Point, k []byte) ([]byte, bool) {
+	r := c.ScalarMult(p, k)
+	return c.Encode(&r)
+}
+
 // ValidScalar reports whether k is Size bytes and in [1, n-1]. Only the answer
 // depends on the value.
 func (c *Curve) ValidScalar(k []byte) bool {

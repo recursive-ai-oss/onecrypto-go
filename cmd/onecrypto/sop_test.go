@@ -72,3 +72,17 @@ func TestSOPCertifyWithLockedKey(t *testing.T) {
 		"--with-key-password=password", "ca.key")
 	s.run(0, other, "sop", "certify-userid", "--userid=bob <bob@example.org>", "--with-key-password=password", "ca.key")
 }
+
+func TestSOPPostQuantumProfile(t *testing.T) {
+	s := shell{t, t.TempDir()}
+	key := s.run(0, nil, "sop", "generate-key", "--profile=rfc9980", "ada <ada@example.org>")
+	s.file("ada.key", key)
+	s.file("ada.cert", s.run(0, key, "sop", "extract-cert"))
+	text := []byte("text\r\n")
+	s.file("signature", s.run(0, text, "sop", "sign", "ada.key"))
+	s.run(0, text, "sopv", "verify", "signature", "ada.cert")
+	sealed := s.run(0, text, "sop", "encrypt", "ada.cert")
+	if got := s.run(0, sealed, "sop", "decrypt", "ada.key"); !bytes.Equal(got, text) {
+		t.Fatalf("decrypted %q", got)
+	}
+}

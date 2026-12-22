@@ -290,6 +290,10 @@ type EncryptOptions struct {
 	// HideRecipients leaves out those of all.
 	Hidden         Keyring
 	HideRecipients bool
+	// ClassicalOnly names recipients, also listed as such, whose classical
+	// encryption key is used although they have a post-quantum one. A message
+	// to such a key can be read by whoever breaks its curve later.
+	ClassicalOnly Keyring
 	// Signers sign inside the encryption.
 	Signers []Signer
 	// Sign configures those signatures. Its FileName, ModTime and Text apply to
@@ -341,13 +345,31 @@ const (
 	// Curve25519Legacy is EdDSA and ECDH over Curve25519 as version 4 keys
 	// used them before RFC 9580, for software that reads nothing newer.
 	Curve25519Legacy
+	// MLDSA65Ed25519 signs with ML-DSA-65 and Ed25519 together and encrypts
+	// with ML-KEM-768 and X25519 (RFC 9980). This and the other post-quantum
+	// types make version 6 keys, which much software does not read yet.
+	MLDSA65Ed25519
+	// MLDSA87Ed448 is ML-DSA-87 and Ed448, with ML-KEM-1024 and X448.
+	MLDSA87Ed448
+	// SLHDSA128s signs with SLH-DSA-SHAKE-128s and encrypts with ML-KEM-768
+	// and X25519. SLH-DSA signatures are large and slow to make.
+	SLHDSA128s
+	// SLHDSA128f is SLH-DSA-SHAKE-128f, with ML-KEM-768 and X25519.
+	SLHDSA128f
+	// SLHDSA256s is SLH-DSA-SHAKE-256s, with ML-KEM-1024 and X448.
+	SLHDSA256s
+	// MLKEM768X25519 is for encryption subkeys only, also of version 4 keys.
+	MLKEM768X25519
+	// MLKEM1024X448 is for encryption subkeys only.
+	MLKEM1024X448
 )
 
 // GenerateOptions configures key generation.
 type GenerateOptions struct {
 	// UserIDs are certified by the new key; the first is the primary one.
 	UserIDs []string
-	// Version is 4 or 6. Zero means 4, which more software reads.
+	// Version is 4 or 6. Zero means 4, which more software reads, or 6 for
+	// the post-quantum types.
 	Version int
 	Type    KeyType
 	// Lifetime sets when the keys expire. Zero means never.

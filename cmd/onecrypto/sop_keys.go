@@ -88,11 +88,23 @@ var profiles = map[string][]string{
 	"generate-key": {
 		"default: version 4 keys, Ed25519 and X25519",
 		"rfc9580: version 6 keys, Ed25519 and X25519",
+		"rfc9980: ML-DSA-65+Ed25519 and ML-KEM-768+X25519",
+		"rfc9980-high: ML-DSA-87+Ed448 and ML-KEM-1024+X448",
 	},
 	"encrypt": {
 		"default: the format every recipient reads",
 		"rfc9580: AEAD encryption (version 2 protected data) whatever the recipients say",
 	},
+}
+
+// keyProfiles are the post-quantum profiles of generate-key. The list of
+// profiles, which may name four (draft 7.12), leaves out the SLH-DSA ones.
+var keyProfiles = map[string]openpgp.KeyType{
+	"rfc9980":          openpgp.MLDSA65Ed25519,
+	"rfc9980-high":     openpgp.MLDSA87Ed448,
+	"rfc9980-slh-128s": openpgp.SLHDSA128s,
+	"rfc9980-slh-128f": openpgp.SLHDSA128f,
+	"rfc9980-slh-256s": openpgp.SLHDSA256s,
 }
 
 func listProfiles(in *invocation) error {
@@ -123,11 +135,16 @@ func (in *invocation) profile(security string) (string, error) {
 }
 
 func generateKey(in *invocation) error {
-	profile, err := in.profile("rfc9580")
-	if err != nil {
-		return err
-	}
 	opts := &openpgp.GenerateOptions{UserIDs: in.args, SigningOnly: in.has("signing-only")}
+	var profile string
+	if t, ok := keyProfiles[in.value("profile", "")]; ok {
+		opts.Type, opts.Version = t, 6
+	} else {
+		var err error
+		if profile, err = in.profile("rfc9580"); err != nil {
+			return err
+		}
+	}
 	for _, id := range in.args {
 		if !utf8.ValidString(id) {
 			return fail(exitExpectedText, "a user ID is not UTF-8")
@@ -138,6 +155,7 @@ func generateKey(in *invocation) error {
 		opts.Version = 6
 	}
 	if in.has("with-key-password") {
+		var err error
 		if opts.Passphrase, err = in.newPassword(in.value("with-key-password", "")); err != nil {
 			return err
 		}

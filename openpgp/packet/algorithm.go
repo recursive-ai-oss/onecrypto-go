@@ -17,6 +17,18 @@ const (
 	X448           PublicKeyAlgorithm = 26
 	Ed25519        PublicKeyAlgorithm = 27
 	Ed448          PublicKeyAlgorithm = 28
+
+	// Kyber is LibrePGP's composite of ECDH and ML-KEM (draft-koch-librepgp).
+	Kyber PublicKeyAlgorithm = 8
+
+	// The algorithms of RFC 9980.
+	MLDSA65Ed25519  PublicKeyAlgorithm = 30
+	MLDSA87Ed448    PublicKeyAlgorithm = 31
+	SLHDSASHAKE128s PublicKeyAlgorithm = 32
+	SLHDSASHAKE128f PublicKeyAlgorithm = 33
+	SLHDSASHAKE256s PublicKeyAlgorithm = 34
+	MLKEM768X25519  PublicKeyAlgorithm = 35
+	MLKEM1024X448   PublicKeyAlgorithm = 36
 )
 
 // HashAlgorithm is a hash algorithm identifier (RFC 9580 9.5).

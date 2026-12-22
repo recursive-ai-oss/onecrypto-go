@@ -15,6 +15,7 @@ import (
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
+	"recursiveai.org/go/onecrypto/slhdsa"
 	"recursiveai.org/go/onecrypto/x448"
 )
 
@@ -33,6 +34,8 @@ func ecdhPoint(curve, hash, cipher byte, oid, point []byte) packet.PublicKey {
 func generateMaterial(t KeyType, encrypt bool, random io.Reader) (*newKey, error) {
 	k := &newKey{}
 	switch t {
+	case MLDSA65Ed25519, MLDSA87Ed448, SLHDSA128s, SLHDSA128f, SLHDSA256s, MLKEM768X25519, MLKEM1024X448:
+		return generatePostQuantum(t, encrypt, random)
 	case Curve25519, Curve25519Legacy:
 		legacy := t == Curve25519Legacy
 		if encrypt {
@@ -179,6 +182,18 @@ func externalMaterial(signer crypto.Signer, version uint8) (*newKey, error) {
 		}
 	case ed448.PublicKey:
 		k.public = packet.PublicKey{Algorithm: packet.Ed448, Raw: pub}
+	case *slhdsa.PublicKey:
+		a := packet.SLHDSASHAKE128s
+		switch pub.ParameterSet() {
+		case slhdsa.SHAKE_128s:
+		case slhdsa.SHAKE_128f:
+			a = packet.SLHDSASHAKE128f
+		case slhdsa.SHAKE_256s:
+			a = packet.SLHDSASHAKE256s
+		default:
+			return nil, unsupported("this SLH-DSA parameter set")
+		}
+		k.public = packet.PublicKey{Algorithm: a, Raw: pub.Bytes()}
 	default:
 		return nil, unsupported("this key held elsewhere")
 	}
@@ -189,6 +204,9 @@ func externalMaterial(signer crypto.Signer, version uint8) (*newKey, error) {
 // fields are at hand.
 func (k *newKey) packetFor(version uint8, subkey bool, created uint32, passphrase []byte, random io.Reader) (packet.Packet, *packet.PublicKey, error) {
 	k.public.Version, k.public.Subkey, k.public.Created = version, subkey, created
+	if isPostQuantum(k.public.Algorithm) && !versionFits(k.public.Algorithm, version) {
+		return nil, nil, unsupported("this algorithm in a key of this version")
+	}
 	if k.fields == nil {
 		return &k.public, &k.public, nil
 	}
@@ -264,7 +282,11 @@ func Generate(opts *GenerateOptions) (*Certificate, error) {
 	edit := editDefaults(&EditOptions{Time: o.Time, Policy: o.Policy, Rand: o.Rand})
 	version := uint8(4)
 	switch o.Version {
-	case 0, 4:
+	case 0:
+		if o.PrimaryKey == nil && o.Type >= MLDSA65Ed25519 {
+			version = 6
+		}
+	case 4:
 	case 6:
 		version = 6
 	default:
