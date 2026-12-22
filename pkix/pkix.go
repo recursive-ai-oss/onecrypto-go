@@ -7,18 +7,20 @@
 // [FromX509] and [Certificate.X509].
 //
 // Parse functions check structure only. They verify no signature and make no
-// trust decision.
+// trust decision; the VerifySignature methods check one signature and nothing
+// else.
 package pkix
 
 import (
 	"bytes"
 	"crypto"
+	"crypto/rsa"
 	"crypto/x509"
 	stdpkix "crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/hex"
+	"encoding/pem"
 	"math/big"
-	"slices"
 	"strings"
 	"time"
 
@@ -34,11 +36,6 @@ const (
 	maxCertificateSize = 1 << 20
 	maxExtensions      = 256
 	maxNameElements    = 256
-)
-
-var (
-	oidSubjectKeyID = asn1.ObjectIdentifier{2, 5, 29, 14}
-	oidKeyUsage     = asn1.ObjectIdentifier{2, 5, 29, 15}
 )
 
 var parseOptions = der.Options{MaxDepth: 32, MaxElements: 4096}
@@ -112,47 +109,62 @@ type Name struct {
 
 // ParseName reads an encoded Name.
 func ParseName(data []byte) (Name, error) {
-	e, err := parseOptions.Decode(data)
+	e, err := decode(data, "name")
 	if err != nil {
-		return Name{}, errs.Wrap(errs.ErrFormat, "pkix: malformed name", err)
+		return Name{}, err
 	}
 	return nameOf(e)
 }
 
-func nameOf(e der.Element) (Name, error) {
+func nameOf(e der.Element) (Name, error) { return ParseOptions{}.withDefaults().name(e) }
+
+func (o ParseOptions) name(e der.Element) (Name, error) {
 	n := Name{Raw: e.Raw}
-	bad := malformed("name")
-	if !e.IsUniversal(der.TagSequence) {
-		return Name{}, bad
+	if len(e.Raw) > o.MaxNameLength {
+		return Name{}, errs.New(errs.ErrLimit, "pkix: name too long")
 	}
-	sets, err := e.Children()
-	if err != nil || len(sets) > maxNameElements {
-		return Name{}, bad
+	sets, err := sequence(e, 0, o.MaxNameElements, "name")
+	if err != nil {
+		return Name{}, err
 	}
 	total := 0
 	for _, s := range sets {
 		if !s.IsUniversal(der.TagSet) {
-			return Name{}, bad
+			return Name{}, malformed("name")
 		}
-		atvs, err := s.Children()
-		if total += len(atvs); err != nil || len(atvs) == 0 || total > maxNameElements {
-			return Name{}, bad
+		rdn, err := rdnOf(s, o.MaxNameElements-total)
+		if err != nil {
+			return Name{}, err
 		}
-		rdn := make(RDN, 0, len(atvs))
-		for _, a := range atvs {
-			f, err := a.Children()
-			if !a.IsUniversal(der.TagSequence) || err != nil || len(f) != 2 {
-				return Name{}, bad
-			}
-			oid, err := oidOf(f[0])
-			if err != nil {
-				return Name{}, bad
-			}
-			rdn = append(rdn, AttributeTypeAndValue{Type: oid, Value: f[1].Raw})
-		}
+		total += len(rdn)
 		n.RDNs = append(n.RDNs, rdn)
 	}
 	return n, nil
+}
+
+// rdnOf reads the content of a relative distinguished name of at most max
+// attributes, under whatever tag it carries.
+func rdnOf(e der.Element, max int) (RDN, error) {
+	atvs, err := fields(e, max, "name")
+	if err != nil {
+		return nil, err
+	}
+	if len(atvs) == 0 {
+		return nil, malformed("name")
+	}
+	rdn := make(RDN, 0, len(atvs))
+	for _, a := range atvs {
+		f, err := sequence(a, 2, 2, "name")
+		if err != nil {
+			return nil, err
+		}
+		oid, err := oidOf(f[0])
+		if err != nil {
+			return nil, malformed("name")
+		}
+		rdn = append(rdn, AttributeTypeAndValue{Type: oid, Value: f[1].Raw})
+	}
+	return rdn, nil
 }
 
 var shortNames = map[string]string{
@@ -245,9 +257,9 @@ type PublicKeyInfo struct {
 
 // ParsePublicKeyInfo reads an encoded SubjectPublicKeyInfo.
 func ParsePublicKeyInfo(data []byte) (PublicKeyInfo, error) {
-	e, err := parseOptions.Decode(data)
+	e, err := decode(data, "public key")
 	if err != nil {
-		return PublicKeyInfo{}, errs.Wrap(errs.ErrFormat, "pkix: malformed public key", err)
+		return PublicKeyInfo{}, err
 	}
 	return publicKeyOf(e)
 }
@@ -359,56 +371,66 @@ type Certificate struct {
 	NotBefore          time.Time
 	NotAfter           time.Time
 	PublicKey          PublicKeyInfo
-	Extensions         []Extension
+	Extensions         Extensions
 	Signature          []byte
+	// IssuerUniqueID and SubjectUniqueID are nil when absent (RFC 5280
+	// 4.1.2.8).
+	IssuerUniqueID, SubjectUniqueID *asn1.BitString
 }
 
 // Extension returns the extension with the given identifier.
 func (c *Certificate) Extension(id asn1.ObjectIdentifier) (Extension, bool) {
-	for _, x := range c.Extensions {
-		if x.ID.Equal(id) {
-			return x, true
-		}
-	}
-	return Extension{}, false
+	return c.Extensions.Find(id)
 }
 
 // SubjectKeyID returns the subject key identifier extension, if there is one
 // that can be read.
 func (c *Certificate) SubjectKeyID() ([]byte, bool) {
-	x, ok := c.Extension(oidSubjectKeyID)
-	if !ok {
-		return nil, false
-	}
-	e, err := parseOptions.Decode(x.Value)
-	if err != nil || !e.IsUniversal(der.TagOctetString) || e.Constructed {
-		return nil, false
-	}
-	return e.Content, true
+	id, err := c.Extensions.SubjectKeyID()
+	return id, err == nil && id != nil
 }
 
 // KeyUsage returns the key usage extension. present is false when the
 // certificate has none, in which case no use is excluded.
 func (c *Certificate) KeyUsage() (usage x509.KeyUsage, present bool, err error) {
-	x, ok := c.Extension(oidKeyUsage)
-	if !ok {
-		return 0, false, nil
+	return c.Extensions.KeyUsage()
+}
+
+// SelfIssued reports whether the issuer and subject names match (RFC 5280 6.1).
+func (c *Certificate) SelfIssued() bool { return c.Issuer.Match(c.Subject) }
+
+// SelfSigned reports whether the certificate is self-issued and its signature
+// verifies under its own key. Weak algorithms do not change the answer. It says
+// nothing about trust.
+func (c *Certificate) SelfSigned() bool {
+	if !c.SelfIssued() {
+		return false
 	}
-	e, err := parseOptions.Decode(x.Value)
-	if err != nil || !e.IsUniversal(der.TagBitString) {
-		return 0, true, malformed("key usage extension")
-	}
-	bits, _, err := e.BitString()
+	s, err := schemeOf(c.SignatureAlgorithm)
 	if err != nil {
-		return 0, true, malformed("key usage extension")
+		return false
 	}
-	// RFC 5280 4.2.1.3: nine bits, digitalSignature first.
-	for i := range 9 {
-		if i/8 < len(bits) && bits[i/8]&(0x80>>(i%8)) != 0 {
-			usage |= 1 << i
-		}
+	key, err := c.PublicKey.signingKey(s)
+	// The policy is asked only to bound the size of the key.
+	if err != nil {
+		return false
 	}
-	return usage, true, nil
+	if k, ok := key.(*rsa.PublicKey); ok && k.N.BitLen() > 16384 {
+		return false
+	}
+	ok, err := s.check(key, c.RawTBS, c.Signature)
+	return err == nil && ok
+}
+
+// IsDER reports whether the certificate is in the distinguished encoding.
+func (c *Certificate) IsDER() bool {
+	_, err := der.Options{DER: true, MaxDepth: parseOptions.MaxDepth, MaxElements: maxListEntries}.Decode(c.Raw)
+	return err == nil
+}
+
+// PEM returns the certificate as a PEM block.
+func (c *Certificate) PEM() []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
 }
 
 // X509 parses the certificate with crypto/x509. It fails, matching
@@ -429,39 +451,33 @@ func FromX509(c *x509.Certificate) (*Certificate, error) {
 	return ParseCertificate(c.Raw)
 }
 
-// ParseCertificate reads one certificate. BER length forms are accepted, since
-// the signature is checked over the received octets; nothing may follow the
-// certificate. The result aliases a copy of data.
+// ParseCertificate reads one certificate with the default limits. BER length
+// forms are accepted, since the signature is checked over the received octets;
+// nothing may follow the certificate. A repeated extension is refused. The
+// result aliases a copy of data.
 func ParseCertificate(data []byte) (*Certificate, error) {
-	bad := malformed("certificate")
-	if len(data) > maxCertificateSize {
-		return nil, errs.New(errs.ErrLimit, "pkix: certificate too large")
-	}
-	data = slices.Clone(data)
-	e, err := parseOptions.Decode(data)
-	if err != nil {
-		return nil, errs.Wrap(errs.ErrFormat, "pkix: malformed certificate", err)
-	}
-	top, err := e.Children()
-	if !e.IsUniversal(der.TagSequence) || err != nil || len(top) != 3 ||
-		!top[0].IsUniversal(der.TagSequence) || !top[2].IsUniversal(der.TagBitString) {
-		return nil, bad
-	}
-	c := &Certificate{Raw: e.Raw, RawTBS: top[0].Raw, Version: 1}
-	if c.SignatureAlgorithm, err = ParseAlgorithmIdentifier(top[1]); err != nil {
-		return nil, bad
-	}
-	sig, unused, err := top[2].BitString()
-	if err != nil || unused != 0 {
-		return nil, bad
-	}
-	c.Signature = sig
+	return ParseOptions{}.ParseCertificate(data)
+}
 
-	f, err := top[0].Children()
+// ParseCertificate reads one certificate within the limits of o.
+func (o ParseOptions) ParseCertificate(data []byte) (*Certificate, error) {
+	const what = "certificate"
+	o = o.withDefaults()
+	e, err := decodeCopy(data, o.MaxSize, what)
 	if err != nil {
-		return nil, bad
+		return nil, err
 	}
-	if len(f) > 0 && f[0].IsContext(0) {
+	tbs, alg, sig, err := signed(e, what)
+	if err != nil {
+		return nil, err
+	}
+	c := &Certificate{Raw: e.Raw, RawTBS: tbs.Raw, Version: 1, SignatureAlgorithm: alg, Signature: sig}
+	f, err := sequence(tbs, 6, 10, what)
+	if err != nil {
+		return nil, err
+	}
+	bad := malformed(what)
+	if f[0].IsContext(0) {
 		v, err := f[0].Explicit()
 		if err != nil || !v.IsUniversal(der.TagInteger) {
 			return nil, bad
@@ -476,7 +492,7 @@ func ParseCertificate(data []byte) (*Certificate, error) {
 		return nil, bad
 	}
 	if c.SerialNumber, err = f[0].BigInt(); err != nil {
-		return nil, bad
+		return nil, derError(what, err)
 	}
 	// RFC 5280 4.1.1.2: the signed copy of the algorithm must match the outer
 	// one, or the outer one is not covered by the signature.
@@ -484,12 +500,12 @@ func ParseCertificate(data []byte) (*Certificate, error) {
 	if err != nil || !inner.Equal(c.SignatureAlgorithm) {
 		return nil, bad
 	}
-	if c.Issuer, err = nameOf(f[2]); err != nil {
+	if c.Issuer, err = o.name(f[2]); err != nil {
 		return nil, err
 	}
-	validity, err := f[3].Children()
-	if !f[3].IsUniversal(der.TagSequence) || err != nil || len(validity) != 2 {
-		return nil, bad
+	validity, err := sequence(f[3], 2, 2, what)
+	if err != nil {
+		return nil, err
 	}
 	if c.NotBefore, err = validity[0].Time(); err != nil {
 		return nil, bad
@@ -497,7 +513,7 @@ func ParseCertificate(data []byte) (*Certificate, error) {
 	if c.NotAfter, err = validity[1].Time(); err != nil {
 		return nil, bad
 	}
-	if c.Subject, err = nameOf(f[4]); err != nil {
+	if c.Subject, err = o.name(f[4]); err != nil {
 		return nil, err
 	}
 	if c.PublicKey, err = publicKeyOf(f[5]); err != nil {
@@ -511,41 +527,58 @@ func ParseCertificate(data []byte) (*Certificate, error) {
 		}
 		last = x.Tag
 		if x.Tag == 3 {
-			if c.Extensions, err = extensionsOf(x); err != nil {
+			if c.Extensions, err = o.wrappedExtensions(x); err != nil {
 				return nil, err
 			}
+			continue
+		}
+		bits, unused, err := x.BitString()
+		if err != nil {
+			return nil, bad
+		}
+		id := &asn1.BitString{Bytes: bits, BitLength: 8*len(bits) - unused}
+		if x.Tag == 1 {
+			c.IssuerUniqueID = id
+		} else {
+			c.SubjectUniqueID = id
 		}
 	}
 	return c, nil
 }
 
-func extensionsOf(wrapper der.Element) ([]Extension, error) {
-	bad := malformed("extensions")
+// wrappedExtensions reads an explicitly tagged Extensions field.
+func (o ParseOptions) wrappedExtensions(wrapper der.Element) (Extensions, error) {
 	seq, err := wrapper.Explicit()
-	if err != nil || !seq.IsUniversal(der.TagSequence) {
-		return nil, bad
+	if err != nil {
+		return nil, derError("extensions", err)
 	}
-	list, err := seq.Children()
-	if err != nil || len(list) > maxExtensions {
-		return nil, bad
+	return o.extensions(seq)
+}
+
+func (o ParseOptions) extensions(seq der.Element) (Extensions, error) {
+	const what = "extensions"
+	list, err := sequence(seq, 0, o.MaxExtensions, what)
+	if err != nil {
+		return nil, err
 	}
-	out := make([]Extension, 0, len(list))
+	out := make(Extensions, 0, len(list))
 	seen := make(map[string]bool, len(list))
 	for _, item := range list {
-		f, err := item.Children()
-		if !item.IsUniversal(der.TagSequence) || err != nil || len(f) < 2 || len(f) > 3 {
-			return nil, bad
+		f, err := sequence(item, 2, 3, what)
+		if err != nil {
+			return nil, err
 		}
+		bad := malformed(what)
 		var x Extension
 		if x.ID, err = oidOf(f[0]); err != nil {
 			return nil, bad
 		}
 		// RFC 5280 4.2: at most one instance of an extension.
-		if key := x.ID.String(); seen[key] {
-			return nil, bad
-		} else {
-			seen[key] = true
+		key := x.ID.String()
+		if seen[key] && !o.KeepDuplicateExtensions {
+			return nil, malformed("extensions: " + key + " occurs twice")
 		}
+		seen[key] = true
 		if len(f) == 3 {
 			if !f[1].IsUniversal(der.TagBoolean) {
 				return nil, bad
@@ -554,12 +587,8 @@ func extensionsOf(wrapper der.Element) ([]Extension, error) {
 				return nil, bad
 			}
 		}
-		v := f[len(f)-1]
-		if !v.IsUniversal(der.TagOctetString) {
-			return nil, bad
-		}
-		if x.Value, err = v.OctetString(); err != nil {
-			return nil, bad
+		if x.Value, err = octetsOf(f[len(f)-1], what); err != nil {
+			return nil, err
 		}
 		out = append(out, x)
 	}
