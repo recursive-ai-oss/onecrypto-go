@@ -1,12 +1,21 @@
 # Test data
 
-- `a3-*`, `a6-*`, `a7-*`: the samples of RFC 9580, appendix A (IETF Trust, Revised BSD).
+- `a3-*` to `a12-*`: the samples of RFC 9580, appendix A (IETF Trust, Revised BSD).
 - `gpg-*`: made with GnuPG 2.4.8, `sq-*`: with sq 1.3.1, from throwaway keys
   made for these tests (same licence as the module).
 
 SHA-256:
 
 ```
+dffcd8609f1ddc8f2165ba14477b34d6c17c8119fca62501069ed5cf85f4bdbb  a4-v6-secret.asc
+0dffb0fa727cfeb57fe9f05b9a8401d18af583d58d31e22c712380d717bdbdb9  a5-v6-locked.asc
+99cbff780e2b0eaff794d6b0bcca98e6ccc04c23ae3ec99cbb09cbc72f75fd92  a8-x25519.asc
+99c097d1fa9c89b9f0a6b8d160637b2151def5a4187915f631331f8f0398e264  a9-eax.asc
+14d13c67f60b17082582ddb44ee50959098362f9c414236816758d6596b9a423  a10-ocb.asc
+bfd68d56423d9d21e2532e21859444391cea126a4c6d193689860998041be49f  a11-gcm.asc
+ee596f82a34109ee08e6e88bb98c70dd49921661a4e9f9c6a0c85c52f2acae1a  a12-argon2-aes128.asc
+cb67d0f8d93abc40f47705ed10a0ff324326e05bea52c42db4e75d94e6e4bd4c  a12-argon2-aes192.asc
+80c5ab30ebba449f5a8c996415633deb791c80c785010c2e0cc37fcbde49f0f8  a12-argon2-aes256.asc
 0e9fde2dcf7a10b8e2188cffd4091bbbeefb5e8c9e9dd18a40fe72403760dd7b  a3-v6-cert.asc
 0dbc0ed5f500f7e04cff372580199722c23ec619e93eb84909a546a4da261e8f  a6-cleartext.asc
 8b6c4d6f67a3762138b53b181153be36c9be5a597394846e1d2330e07ec0cdbe  a7-inline.asc

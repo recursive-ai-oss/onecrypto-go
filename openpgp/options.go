@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto"
+	"recursiveai.org/go/onecrypto/argon2"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -143,6 +144,9 @@ func (e *SignatureError) Unwrap() error { return e.Err }
 type Result struct {
 	// Signatures has one entry for each signature, in packet order.
 	Signatures []*Signature
+	// Format is the format octet of the literal data, 'b' or 'u'. No signature
+	// covers it, the file name or the time.
+	Format byte
 	// FileName and ModTime come from the literal data of an inline signed
 	// message. No signature covers them.
 	FileName string
@@ -188,12 +192,58 @@ type DecryptOptions struct {
 	// Verify, when set, checks signatures inside the message, and its absence
 	// of a valid one is an error. Nil reports no signatures and checks none.
 	Verify *VerifyOptions
+	// AllowUnauthenticated reads data without integrity protection (the
+	// Symmetrically Encrypted Data packet), which anyone can alter without
+	// notice. Set it only to recover old messages.
+	AllowUnauthenticated bool
+	// AllowUnencrypted also reads a signed or literal message that is not
+	// encrypted at all. The result says so in Protection.
+	AllowUnencrypted bool
+	// Argon2 bounds the cost of Argon2 passphrase hashing. Zero fields mean
+	// the defaults of the argon2 package.
+	Argon2 argon2.Limits
+	// Policy also sets the limits: MaxRecipients bounds the session key
+	// packets, MaxPackets the packets read, and MaxDepth, when below 4, the
+	// compressed packets one inside another.
 	Policy *policy.Policy
+}
+
+// Protection says how the data of a message was protected against alteration.
+type Protection uint8
+
+// The protections.
+const (
+	// ProtectionNone is the data packet without any: it may have been altered.
+	ProtectionNone Protection = iota
+	// ProtectionMDC is version 1 data with a Modification Detection Code.
+	ProtectionMDC
+	// ProtectionOCB is the OCB Encrypted Data packet of LibrePGP.
+	ProtectionOCB
+	// ProtectionAEAD is version 2 data (RFC 9580 5.13.2).
+	ProtectionAEAD
+	// NotEncrypted is a message that was not encrypted.
+	NotEncrypted
+)
+
+// String returns a short lower-case name.
+func (p Protection) String() string {
+	switch p {
+	case ProtectionMDC:
+		return "mdc"
+	case ProtectionOCB:
+		return "ocb"
+	case ProtectionAEAD:
+		return "aead"
+	case NotEncrypted:
+		return "not-encrypted"
+	}
+	return "none"
 }
 
 // DecryptResult says how a message was decrypted.
 type DecryptResult struct {
 	Result
+	Protection Protection
 	// RecipientKey is the key that opened the message, nil for a password or
 	// a supplied session key.
 	RecipientKey *Key

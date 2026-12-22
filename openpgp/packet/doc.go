@@ -11,6 +11,7 @@
 package packet
 
 import (
+	"math/bits"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -135,6 +136,29 @@ func (c *cursor) rest() []byte { return c.take(len(c.b)) }
 type MPI struct {
 	Bits  uint16
 	Bytes []byte
+}
+
+// ParseMPIs reads n multiprecision integers from the start of b and returns
+// them with what follows. The zero Limits means the defaults. The integers
+// alias b.
+func ParseMPIs(b []byte, n int, l policy.Limits) (mpis []MPI, rest []byte, err error) {
+	c := &cursor{b: b}
+	if err := c.mpis(n, limits(l), &mpis); err != nil {
+		return nil, nil, err
+	}
+	return mpis, c.b, nil
+}
+
+// NewMPI returns b, big-endian, as a multiprecision integer without leading
+// zero bits. The integer aliases b, which may not exceed 8191 octets.
+func NewMPI(b []byte) MPI {
+	for len(b) > 0 && b[0] == 0 {
+		b = b[1:]
+	}
+	if len(b) == 0 {
+		return MPI{Bytes: b}
+	}
+	return MPI{Bits: uint16(8*(len(b)-1) + bits.Len8(b[0])), Bytes: b}
 }
 
 func (c *cursor) mpis(n int, l policy.Limits, out *[]MPI) error {

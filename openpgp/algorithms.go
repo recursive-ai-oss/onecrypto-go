@@ -26,6 +26,7 @@ import (
 	"recursiveai.org/go/onecrypto/legacy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
+	"recursiveai.org/go/onecrypto/x448"
 )
 
 type hashInfo struct {
@@ -383,4 +384,41 @@ func knownCritical(s *packet.Signature) bool {
 		}
 	}
 	return true
+}
+
+// publicEncryptionKey returns the public key of an encryption key in the form
+// the policy judges.
+func publicEncryptionKey(k *packet.PublicKey) (crypto.PublicKey, error) {
+	bad := malformed("public key")
+	point := func() []byte {
+		if len(k.MPIs) != 1 {
+			return nil
+		}
+		return k.MPIs[0].Bytes
+	}
+	switch k.Algorithm {
+	case packet.RSA, packet.RSAEncryptOnly:
+		return publicKey(k)
+	case packet.X25519:
+		return ecdh.X25519().NewPublicKey(k.Raw)
+	case packet.X448:
+		return x448.NewPublicKey(k.Raw)
+	case packet.ECDH:
+		switch {
+		case slices.Equal(k.Curve, oidCurve25519):
+			return ecdh.X25519().NewPublicKey(unprefixed(point(), 32))
+		case slices.Equal(k.Curve, oidX448):
+			return x448.NewPublicKey(unprefixed(point(), x448.PublicKeySize))
+		case brainpoolCurve(k.Curve) != nil:
+			return brainpool.NewPublicKey(brainpoolCurve(k.Curve), point())
+		case slices.Equal(k.Curve, oidP256):
+			return ecdh.P256().NewPublicKey(point())
+		case slices.Equal(k.Curve, oidP384):
+			return ecdh.P384().NewPublicKey(point())
+		case slices.Equal(k.Curve, oidP521):
+			return ecdh.P521().NewPublicKey(point())
+		}
+		return nil, unsupported("this curve")
+	}
+	return nil, bad
 }

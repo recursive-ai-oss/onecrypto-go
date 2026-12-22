@@ -90,9 +90,10 @@ func (t *textWriter) Write(p []byte) (int, error) {
 
 // verifier holds what one call needs.
 type verifier struct {
-	opts   VerifyOptions
-	limits policy.Limits
-	now    time.Time
+	opts    VerifyOptions
+	limits  policy.Limits
+	now     time.Time
+	packets int // read so far
 }
 
 func newVerifier(opts *VerifyOptions) *verifier {
@@ -110,13 +111,35 @@ func newVerifier(opts *VerifyOptions) *verifier {
 	return v
 }
 
+// packetSource is a *packet.Reader, or one with a packet put back.
+type packetSource interface {
+	Next() (*packet.Header, io.Reader, error)
+}
+
+type putBack struct {
+	h    *packet.Header
+	body io.Reader
+	rest packetSource
+}
+
+func (p *putBack) Next() (*packet.Header, io.Reader, error) {
+	if h := p.h; h != nil {
+		p.h = nil
+		return h, p.body, nil
+	}
+	return p.rest.Next()
+}
+
 // next returns the next packet that carries meaning, skipping markers,
 // padding, trust and unknown non-critical packets (RFC 9580 4.3, 10.3).
-func (v *verifier) next(r *packet.Reader, skipped *int) (*packet.Header, io.Reader, error) {
+func (v *verifier) next(r packetSource, skipped *int) (*packet.Header, io.Reader, error) {
 	for {
 		h, body, err := r.Next()
 		if err != nil {
 			return nil, nil, err
+		}
+		if v.packets++; v.packets > v.limits.MaxPackets {
+			return nil, nil, limited("packet count")
 		}
 		switch {
 		case h.Tag == packet.TagMarker || h.Tag == packet.TagPadding || h.Tag == packet.TagTrust || !h.Tag.Critical():
@@ -189,8 +212,27 @@ func VerifyBytes(msg []byte, opts *VerifyOptions) ([]byte, *Result, error) {
 }
 
 func (v *verifier) inline(dst io.Writer, r *packet.Reader) (*Result, error) {
+	m, err := v.message(dst, r, true, true)
+	if err != nil {
+		return nil, err
+	}
+	return m.result, v.conclude(m.result, m.signatures, m.meta)
+}
+
+// message is a parsed message whose signatures are still to be judged.
+type message struct {
+	result     *Result
+	signatures []*pending
+	// meta is the literal data header that version 5 signatures cover.
+	meta []byte
+}
+
+// message reads one signed, compressed or literal message and writes its
+// content to dst. requireSigned refuses literal data without a signature;
+// digest asks for the digests that judging the signatures needs.
+func (v *verifier) message(dst io.Writer, r packetSource, requireSigned, digest bool) (*message, error) {
 	grammar := malformed("message")
-	levels := []*packet.Reader{r}
+	levels := []packetSource{r}
 	var list []*pending
 	budget := v.limits.MaxMessageOverhead
 	skipped := 0
@@ -225,7 +267,7 @@ func (v *verifier) inline(dst io.Writer, r *packet.Reader) (*Result, error) {
 			list = append(list, pd)
 		case packet.TagCompressedData:
 			// A message may nest, but not without bound.
-			if len(levels) > 4 {
+			if len(levels) > min(maxNesting, v.limits.MaxDepth) {
 				return nil, limited("compression depth")
 			}
 			d, err := v.decompress(body)
@@ -234,7 +276,7 @@ func (v *verifier) inline(dst io.Writer, r *packet.Reader) (*Result, error) {
 			}
 			levels = append(levels, packet.NewReader(d))
 		case packet.TagLiteralData:
-			if len(list) == 0 {
+			if len(list) == 0 && requireSigned {
 				return nil, ErrNoSignatures
 			}
 			if literal, err = packet.ReadLiteralHeader(body); err != nil {
@@ -248,14 +290,16 @@ func (v *verifier) inline(dst io.Writer, r *packet.Reader) (*Result, error) {
 			return nil, grammar
 		}
 	}
-	result.FileName = string(literal.FileName)
+	result.Format, result.FileName = literal.Format, string(literal.FileName)
 	if literal.Date != 0 {
 		result.ModTime = time.Unix(int64(literal.Date), 0).UTC()
 	}
 	writers := []io.Writer{dst}
 	for _, p := range list {
-		p.start()
-		writers = append(writers, p)
+		if digest {
+			p.start()
+			writers = append(writers, p)
+		}
 	}
 	if _, err := io.Copy(io.MultiWriter(writers...), content); err != nil {
 		return nil, err
@@ -310,7 +354,7 @@ func (v *verifier) inline(dst io.Writer, r *packet.Reader) (*Result, error) {
 	meta = append(append(meta, literal.Format, byte(len(literal.FileName))), literal.FileName...)
 	d := literal.Date
 	meta = append(meta, byte(d>>24), byte(d>>16), byte(d>>8), byte(d))
-	return result, v.conclude(result, ordered, meta)
+	return &message{result: result, signatures: ordered, meta: meta}, nil
 }
 
 // VerifyDetached verifies the signatures, binary or armored, over content.
@@ -466,6 +510,9 @@ func (v *verifier) candidates(s *packet.Signature) []*Key {
 	}
 	return out
 }
+
+// maxNesting is the most compressed packets one inside another.
+const maxNesting = 4
 
 // maxKeyTries bounds the signature verifications of one message.
 const maxKeyTries = 256
