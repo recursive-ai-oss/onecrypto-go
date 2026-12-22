@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/asn1"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -166,4 +167,28 @@ func completePrepared(t testing.TB, p *pki, prepared *cms.Prepared, content []by
 		t.Fatal(err)
 	}
 	return out
+}
+
+// The bound on time-stamps holds for the file, not for each signature.
+func TestPAdESTimestampLimit(t *testing.T) {
+	p := newPKI(t)
+	contents, err := ades.SignPAdES(context.Background(), strings.NewReader(pdfRevision), p.cms(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attribute := cms.Attribute{Type: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 14}}
+	for range 30 {
+		attribute.Values = append(attribute.Values, []byte{0x30, 0})
+	}
+	contents, err = cms.Augment(contents, cms.Additions{UnsignedAttributes: []cms.Attribute{attribute}}, policyLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []ades.PDFSignature
+	for range 9 {
+		list = append(list, pdfSignature(contents, []byte(pdfRevision)))
+	}
+	if _, err := ades.VerifyPAdES(list, ades.PDFStore{}, p.trust()); !errors.Is(err, onecrypto.ErrLimit) {
+		t.Error(err)
+	}
 }
