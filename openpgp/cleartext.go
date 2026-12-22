@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"recursiveai.org/go/onecrypto/openpgp/packet"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 const (
@@ -25,6 +26,45 @@ const (
 // otherwise as for Verify.
 func VerifyCleartext(dst io.Writer, msg io.Reader, opts *VerifyOptions) (*Result, error) {
 	v := newVerifier(opts)
+	signed, list, err := v.cleartext(msg)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range list {
+		if p.sig.Type == packet.SigBinary {
+			p.sig = &packet.Signature{Version: p.sig.Version, Type: packet.SigStandalone}
+		}
+		p.start()
+		p.Write(signed)
+	}
+	result := &Result{}
+	if err := v.conclude(result, list, []byte{'t', 0, 0, 0, 0, 0}); err != nil {
+		return result, err
+	}
+	_, err = dst.Write(signed)
+	return result, err
+}
+
+// SplitCleartext takes a cleartext signed message apart without verifying
+// anything: it returns the text as [VerifyCleartext] writes it and the
+// signatures of the block, those of unknown versions left out. The zero Limits
+// means the defaults. Nothing returned is to be believed.
+func SplitCleartext(msg io.Reader, l policy.Limits) (text []byte, signatures []*packet.Signature, err error) {
+	v := newVerifier(nil)
+	v.limits = l.WithDefaults()
+	text, list, err := v.cleartext(msg)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, p := range list {
+		signatures = append(signatures, p.sig)
+	}
+	return text, signatures, nil
+}
+
+// cleartext reads the framework: the text in the form that is signed, and the
+// signatures after it.
+func (v *verifier) cleartext(msg io.Reader) ([]byte, []*pending, error) {
 	br := bufio.NewReader(msg)
 	bad := malformed("cleartext signed message")
 	size := int64(0)
@@ -53,26 +93,26 @@ func VerifyCleartext(dst io.Writer, msg io.Reader, opts *VerifyOptions) (*Result
 
 	l, err := line()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if trim(l) != clearHeader {
-		return nil, bad
+		return nil, nil, bad
 	}
 	for {
 		if l, err = line(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if trim(l) == "" {
 			break
 		}
 		if !strings.HasPrefix(l, "Hash: ") {
-			return nil, bad
+			return nil, nil, bad
 		}
 	}
 	var text bytes.Buffer
 	for {
 		if l, err = line(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if trim(l) == clearSignature {
 			break
@@ -80,7 +120,7 @@ func VerifyCleartext(dst io.Writer, msg io.Reader, opts *VerifyOptions) (*Result
 		if strings.HasPrefix(l, "-") {
 			rest, ok := strings.CutPrefix(l, "- ")
 			if !ok {
-				return nil, bad
+				return nil, nil, bad
 			}
 			l = rest
 		}
@@ -92,28 +132,15 @@ func VerifyCleartext(dst io.Writer, msg io.Reader, opts *VerifyOptions) (*Result
 	armor := io.MultiReader(strings.NewReader(clearSignature+"\n"), br)
 	block, err := packet.NewArmorReader(armor, &packet.ArmorOptions{Strict: true})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if block.Type != packet.ArmorSignature {
-		return nil, bad
+		return nil, nil, bad
 	}
 	list, err := v.signatures(&boundedReader{r: block, left: int64(v.limits.MaxMessageOverhead)})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The signed form ends its lines in CR LF, and the last line not at all.
-	signed := bytes.TrimSuffix(text.Bytes(), []byte{'\n'})
-	for _, p := range list {
-		if p.sig.Type == packet.SigBinary {
-			p.sig = &packet.Signature{Version: p.sig.Version, Type: packet.SigStandalone}
-		}
-		p.start()
-		p.Write(signed)
-	}
-	result := &Result{}
-	if err := v.conclude(result, list, []byte{'t', 0, 0, 0, 0, 0}); err != nil {
-		return result, err
-	}
-	_, err = dst.Write(signed)
-	return result, err
+	return bytes.TrimSuffix(text.Bytes(), []byte{'\n'}), list, nil
 }

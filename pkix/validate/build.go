@@ -73,7 +73,7 @@ type engine struct {
 	crls      map[*pkix.CRL]*crlIndex
 	signerOK  map[string]bool
 	inUse     map[string]bool // identities of signers being validated
-	assumed   int
+	cycles    int
 	ownerName map[*node]string
 }
 

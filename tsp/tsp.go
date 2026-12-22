@@ -42,6 +42,7 @@ var hashes = []struct {
 	oid  asn1.ObjectIdentifier
 }{
 	{crypto.SHA256, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}},
+	{crypto.SHA224, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 4}},
 	{crypto.SHA384, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}},
 	{crypto.SHA512, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}},
 	{crypto.SHA3_256, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 8}},
@@ -465,6 +466,9 @@ type Info struct {
 	Extensions pkix.Extensions
 }
 
+// Hash returns the hash of the imprint, or zero when it is not a known one.
+func (i *Info) Hash() crypto.Hash { return hashOf(i.HashAlgorithm) }
+
 // ParseInfo reads a TSTInfo.
 func ParseInfo(data []byte) (*Info, error) {
 	const what = "TSTInfo"
@@ -489,8 +493,9 @@ func ParseInfo(data []byte) (*Info, error) {
 	if r.HashAlgorithm, r.Digest, err = imprintOf(f[2]); err != nil {
 		return nil, err
 	}
-	// Serial numbers are up to 160 bits (RFC 3161 2.4.2).
-	if r.SerialNumber, err = integer(f[3], what); err != nil || r.SerialNumber.Sign() < 0 || r.SerialNumber.BitLen() > 160 {
+	// Serial numbers are up to 160 bits (RFC 3161 2.4.2). Some authorities
+	// encode them as negative INTEGERs, which only have to be unique.
+	if r.SerialNumber, err = integer(f[3], what); err != nil || r.SerialNumber.BitLen() > 160 {
 		return nil, malformed(what + ": serial number")
 	}
 	if r.Time, err = parseTime(f[4]); err != nil {

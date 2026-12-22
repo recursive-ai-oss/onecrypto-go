@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"recursiveai.org/go/onecrypto/ades/trustlist"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
@@ -40,7 +41,8 @@ func (k TimestampKind) String() string {
 // Timestamp is what was found out about one time-stamp.
 type Timestamp struct {
 	Kind TimestampKind
-	// Passed when the token is over the right data, its signature verifies and
+	// NotChecked when the validation process does not use it. Passed when the
+	// token is over the right data, its signature verifies and
 	// its authority is trusted and not known to be revoked. Only then is Time
 	// proof of anything.
 	Status Check
@@ -81,9 +83,12 @@ type XAdESSignature struct {
 	Chains     [][]*x509.Certificate
 	Revocation RevocationStatus
 	Timestamps []*Timestamp
-	// BestSignatureTime is the earliest time a time-stamp that passed proves
-	// the signature existed at, and otherwise the time of verification.
+	// BestSignatureTime is the earliest time the signature is proven to have
+	// existed at, by a time-stamp that passed or a proof of the caller, and
+	// otherwise the time of verification.
 	BestSignatureTime time.Time
+	// Qualification is set when VerifyOptions.TrustedLists is.
+	Qualification Qualification
 
 	// What the signed properties say. All are the signer's own claims, and
 	// are empty unless the properties are signed and Integrity passed.
@@ -96,6 +101,10 @@ type XAdESSignature struct {
 	// Signature is the XML signature underneath, with its references. It is
 	// nil when the signature could not be checked at all.
 	Signature *xmldsig.Signature
+
+	// For the report.
+	validationTime time.Time
+	providedProof  bool
 }
 
 // Covers reports whether the signature signs the element with all its content,
@@ -208,14 +217,57 @@ func (c *examination) fail(i Indication, sub SubIndication, err error) {
 }
 
 func examine(d *xmldsig.Document, sig xmldsig.Element, o *VerifyOptions) *examination {
-	c := &examination{doc: d, sig: sig, opts: o, ev: &evidence{}, out: &XAdESSignature{Element: sig, BestSignatureTime: o.Time}}
+	c := &examination{doc: d, sig: sig, opts: o, ev: &evidence{}, out: &XAdESSignature{Element: sig, BestSignatureTime: o.Time, validationTime: o.Time}}
 	c.out.ID, _ = sig.Attr("", "Id")
 	c.val = newValidator(o, c.ev)
 	c.run()
 	if c.out.SubIndication == "" {
 		c.out.Indication = TotalPassed
 	}
+	c.qualify()
 	return c
+}
+
+// qualify says what the signature is under the Trusted Lists.
+func (c *examination) qualify() {
+	lists := c.opts.TrustedLists
+	switch {
+	case lists == nil:
+	case c.out.Indication == TotalFailed:
+		c.out.Qualification = QualificationNotValid
+	case c.out.Indication != TotalPassed || c.signer == nil:
+		c.out.Qualification = QualificationIndeterminate
+	default:
+		var intermediates []*pkix.Certificate
+		for _, x := range c.ev.certs {
+			intermediates = append(intermediates, x.full)
+		}
+		q := lists.Qualify(c.signer.full, c.out.BestSignatureTime, intermediates)
+		c.out.Qualification = qualificationOf(q)
+	}
+}
+
+func qualificationOf(q trustlist.Qualification) Qualification {
+	seal := q.Type == trustlist.TypeESeal
+	status := q.ESignature
+	if seal {
+		status = q.ESeal
+	}
+	switch {
+	case status == trustlist.Indeterminate:
+		return QualificationIndeterminate
+	case status == trustlist.Qualified && q.QSCD && seal:
+		return QESeal
+	case status == trustlist.Qualified && q.QSCD:
+		return QES
+	case status == trustlist.Qualified && seal:
+		return AdESealQC
+	case status == trustlist.Qualified:
+		return AdESQC
+	case seal:
+		return AdESeal
+	}
+	return AdES
 }
 
 func (c *examination) run() {
@@ -248,6 +300,13 @@ func (c *examination) run() {
 		}
 	}
 	c.integrity()
+	// Only when nothing is signed that names a certificate, and only when asked
+	// for, is the one in KeyInfo taken.
+	unreferenced := len(refs) == 0 && c.opts.AllowUnreferencedCertificate &&
+		c.out.Integrity == Passed && c.out.Signature.PKIXCertificate != nil
+	if unreferenced {
+		c.signer = c.ev.addCertificate(c.out.Signature.PKIXCertificate.Raw)
+	}
 	if c.signer == nil {
 		c.out.SigningCertificate = Failed
 		switch {
@@ -261,7 +320,7 @@ func (c *examination) run() {
 			c.fail(Indeterminate, NoSigningCertificateFound, errs.New(errs.ErrWrongKey, "ades: no signed reference to a certificate at hand"))
 		}
 	} else {
-		if !c.valueFailed {
+		if !c.valueFailed && !unreferenced {
 			c.out.SigningCertificate = Passed
 		}
 		c.out.Certificate, c.out.PKIXCertificate = c.signer.x, c.signer.full
@@ -269,10 +328,21 @@ func (c *examination) run() {
 	signed := c.out.Integrity == Passed && c.signed()
 	if signed {
 		c.props.report(c.out)
+		c.constraints()
 	}
 	c.timestamps()
 	c.certificate()
 	c.level(signed, len(refs) > 0)
+}
+
+// constraints applies what the caller requires of the signed properties.
+func (c *examination) constraints() {
+	if c.opts.RequireSigningTime && c.out.SigningTime.IsZero() {
+		c.fail(Indeterminate, SigConstraintsFailure, refused("no signed signing time"))
+	}
+	if id := c.out.SignaturePolicyID; id != "" && c.opts.KnownPolicies != nil && !slices.Contains(c.opts.KnownPolicies, id) {
+		c.fail(Indeterminate, SignaturePolicyNotAvailable, refused("the signature policy of the signature is not one the caller holds"))
+	}
 }
 
 // collect gathers the certificates and revocation data of KeyInfo, of the
@@ -327,10 +397,14 @@ func (c *examination) collect() error {
 		if kind == 0 {
 			continue
 		}
-		if len(c.stamps) == maxTimestamps {
+		limit := c.opts.MaxTimestamps
+		if limit <= 0 {
+			limit = maxTimestamps
+		}
+		if len(c.stamps) >= limit {
 			return limited("time-stamp count")
 		}
-		c.stamps = append(c.stamps, &stamp{kind: kind, element: p, position: i, result: &Timestamp{Kind: kind, Status: Failed}})
+		c.stamps = append(c.stamps, &stamp{kind: kind, element: p, position: i, result: &Timestamp{Kind: kind}})
 	}
 	for _, x := range c.opts.Certificates {
 		c.ev.addCertificate(x.Raw)
@@ -520,19 +594,15 @@ func (c *examination) readStamp(s *stamp, proof time.Time) error {
 			if err != nil {
 				return err
 			}
-			token, err := c.val.token(der)
+			token, err := c.val.token(der, input, proof)
+			if token != nil {
+				s.result.Time, s.result.Certificate = token.time, token.signer.x
+			}
 			if err != nil {
 				return err
 			}
-			s.result.Time, s.result.Certificate = token.time, token.signer.x
-			if err := token.covers(input, c.opts.Policy, proof); err != nil {
-				return err
-			}
-			if token.time.After(proof.Add(clockSkew)) {
+			if token.time.After(proof.Add(c.opts.skew())) {
 				return refused("the time-stamp is later than a time that covers it")
-			}
-			if x := token.signer.x; x != nil && (token.time.Before(x.NotBefore) || token.time.After(x.NotAfter)) {
-				return refused("the time-stamp is outside the validity of the authority's certificate")
 			}
 			if err := c.trusted(token, proof); err != nil {
 				return err
@@ -568,13 +638,24 @@ func (c *examination) trusted(t *token, proof time.Time) error {
 // time-stamp that holds dates what it covers.
 func (c *examination) timestamps() {
 	proof := c.opts.Time
+	process := c.opts.Process
+	if process != ProcessBasic {
+		for _, t := range c.opts.Proofs {
+			if t.Before(c.out.BestSignatureTime) {
+				c.out.BestSignatureTime, c.out.providedProof = t, true
+			}
+		}
+	}
 	for _, kind := range []TimestampKind{ArchiveTimestamp, SignatureTimestamp} {
+		if process == ProcessBasic || process == ProcessWithTime && kind == ArchiveTimestamp {
+			continue
+		}
 		for _, s := range slices.Backward(c.stamps) {
 			if s.kind != kind {
 				continue
 			}
 			if err := c.readStamp(s, proof); err != nil {
-				s.result.Error = err
+				s.result.Status, s.result.Error = Failed, err
 				continue
 			}
 			s.result.Status = Passed
@@ -582,7 +663,7 @@ func (c *examination) timestamps() {
 				proof = s.token.time
 			}
 			if s.token.time.Before(c.out.BestSignatureTime) {
-				c.out.BestSignatureTime = s.token.time
+				c.out.BestSignatureTime, c.out.providedProof = s.token.time, false
 			}
 		}
 	}
@@ -602,7 +683,9 @@ func (c *examination) certificate() {
 		c.fail(Indeterminate, p.sub, p.err)
 		return
 	}
-	c.out.Chains = [][]*x509.Certificate{p.x509Chain}
+	if p.x509Chain != nil {
+		c.out.Chains = [][]*x509.Certificate{p.x509Chain}
+	}
 	if p.revocation == RevocationRevoked || p.revocation != RevocationGood && !c.opts.AllowUnknownRevocation {
 		c.fail(Indeterminate, p.sub, p.err)
 	}

@@ -298,11 +298,11 @@ func (r *envelopeReader) setTrailer(f []der.Element) error {
 		if len(f) == 0 || !f[0].IsContext(tag) {
 			return nil
 		}
-		raw := f[0].Raw
-		if err := checkDERLengths(f[0], r.l); err != nil {
+		e, raw := f[0], f[0].Raw
+		if err := optional(tag, &r.authAttributes); err != nil {
 			return err
 		}
-		if err := optional(tag, &r.authAttributes); err != nil {
+		if err := checkDERLengths(e, r.l); err != nil {
 			return err
 		}
 		r.authDER = bytes.Clone(raw)

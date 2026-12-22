@@ -16,6 +16,10 @@ type Header struct {
 	Indefinite bool
 	// Length is the number of content octets, or -1 when Indefinite.
 	Length int64
+	// Offset is the position of the element in the stream.
+	Offset int64
+	// Size is the number of identifier and length octets.
+	Size int
 }
 
 // Is reports whether the header has the given class and tag.
@@ -45,7 +49,11 @@ type Reader struct {
 	err     error
 }
 
-// NewReader returns a Reader of r. The DER option is not applied to streams.
+// NewReader returns a Reader of r. With the DER or CER option, each header is
+// held to those rules as it is read, and [Reader.Element] applies them to the
+// whole element. The values of elements that are skipped or read through
+// [Reader.OctetString] are not examined, nor is the order of a SET OF read
+// element by element.
 func NewReader(r io.Reader, opts Options) *Reader {
 	return &Reader{r: bufio.NewReader(r), opts: opts}
 }
@@ -72,7 +80,7 @@ func (r *Reader) record(p []byte) error {
 		return nil
 	}
 	if len(p) > r.max-r.capture.Len() {
-		return r.fail(&LimitError{Limit: "element size"})
+		return r.fail(&LimitError{Limit: LimitElementSize})
 	}
 	r.capture.Write(p)
 	return nil
@@ -120,6 +128,7 @@ func (r *Reader) Next() (Header, error) {
 		return Header{}, r.fail(err)
 	}
 
+	start := r.pos
 	// Gather identifier and length octets one at a time, then decode them.
 	raw := r.raw[:0]
 	var one [1]byte
@@ -142,7 +151,7 @@ func (r *Reader) Next() (Header, error) {
 				break
 			}
 			if len(raw) > 6 {
-				return Header{}, r.fail(syntax("tag number too large"))
+				return Header{}, r.fail(fault(ReasonTag, "tag number too large"))
 			}
 		}
 	}
@@ -159,17 +168,23 @@ func (r *Reader) Next() (Header, error) {
 	r.raw = raw
 	// parseHeader wants at least two octets, which every header has.
 	h, err := parseHeader(raw)
-	if err != nil {
-		return Header{}, r.fail(err)
+	if err == nil {
+		err = r.opts.checkHeader(h)
 	}
-	r.header = Header{Class: h.class, Tag: h.tag, Constructed: h.constructed, Indefinite: h.indefinite, Length: h.length}
+	if err != nil {
+		return Header{}, r.fail(locate(err, int(start)))
+	}
+	if m := int64(r.opts.MaxSize); m > 0 && (r.pos > m || !h.indefinite && h.length > m-r.pos) {
+		return Header{}, r.fail(locate(&LimitError{Limit: LimitSize}, int(start)))
+	}
+	r.header = Header{Class: h.class, Tag: h.tag, Constructed: h.constructed, Indefinite: h.indefinite, Length: h.length, Offset: start, Size: h.size}
 	if h.indefinite {
 		r.header.Length = -1
 	}
 	if n := len(r.stack); n > 0 && r.stack[n-1].end >= 0 {
 		left := r.stack[n-1].end - r.pos
 		if left < 0 || !h.indefinite && h.length > left {
-			return Header{}, r.fail(syntax("element overruns its parent"))
+			return Header{}, r.fail(fault(ReasonLength, "element overruns its parent"))
 		}
 	}
 	r.pending = true
@@ -182,7 +197,7 @@ func (r *Reader) Enter() error {
 		return r.err
 	}
 	if !r.pending || !r.header.Constructed {
-		return r.fail(syntax("expected a constructed element"))
+		return r.fail(fault(ReasonConstructed, "expected a constructed element"))
 	}
 	if len(r.stack)+1 >= r.opts.maxDepth() {
 		return r.fail(errDepth)
@@ -191,7 +206,7 @@ func (r *Reader) Enter() error {
 	if !r.header.Indefinite {
 		end = r.pos + r.header.Length
 		if end < r.pos {
-			return r.fail(syntax("length too large"))
+			return r.fail(fault(ReasonLength, "length too large"))
 		}
 	}
 	r.stack = append(r.stack, frame{end: end})
@@ -222,8 +237,11 @@ func (r *Reader) leave() error {
 		if err := r.readFull(eoc[:]); err != nil {
 			return err
 		}
+		if r.opts.MaxSize > 0 && r.pos > int64(r.opts.MaxSize) {
+			return r.fail(&LimitError{Limit: LimitSize})
+		}
 	} else if r.pos != top.end {
-		return r.fail(syntax("element overruns its parent"))
+		return r.fail(fault(ReasonLength, "element overruns its parent"))
 	}
 	r.stack = r.stack[:len(r.stack)-1]
 	return nil
@@ -292,7 +310,7 @@ func (r *Reader) Element(max int) (Element, error) {
 		return Element{}, r.fail(syntax("no element to read"))
 	}
 	if len(r.raw) > max || !r.header.Indefinite && r.header.Length > int64(max-len(r.raw)) {
-		return Element{}, r.fail(&LimitError{Limit: "element size"})
+		return Element{}, r.fail(&LimitError{Limit: LimitElementSize})
 	}
 	// The buffer grows with what arrives, not with what a header claims.
 	buf := bytes.NewBuffer(append([]byte(nil), r.raw...))
@@ -302,11 +320,15 @@ func (r *Reader) Element(max int) (Element, error) {
 	if err != nil {
 		return Element{}, err
 	}
-	o := r.opts
-	o.DER = false
-	e, rest, err := o.parseAt(buf.Bytes(), len(r.stack))
-	if err != nil || len(rest) != 0 {
-		return Element{}, r.fail(errors.Join(err, syntax("element does not parse")))
+	e, rest, err := r.opts.parseAt(buf.Bytes(), len(r.stack))
+	if err == nil && len(rest) != 0 {
+		err = syntax("element does not parse")
+	}
+	if err == nil && (r.opts.DER || r.opts.CER) {
+		err = checkDER(e)
+	}
+	if err != nil {
+		return Element{}, r.fail(locate(err, int(r.header.Offset)))
 	}
 	return e, nil
 }
@@ -376,6 +398,8 @@ func (o *octetReader) Read(p []byte) (int, error) {
 			o.err = err
 		case !h.Is(ClassUniversal, TagOctetString):
 			o.err = o.r.fail(syntax("constructed OCTET STRING holds another type"))
+		case h.Constructed && o.r.opts.MaxStringNesting > 0 && len(o.r.stack)-o.level >= o.r.opts.MaxStringNesting:
+			o.err = o.r.fail(&LimitError{Limit: LimitStringNesting})
 		case h.Constructed:
 			o.err = o.r.Enter()
 		default:
@@ -494,4 +518,23 @@ func (s *segmentWriter) Close() error {
 		return err
 	}
 	return s.w.Close()
+}
+
+// checkHeader applies to a header of a stream the rules of DER or CER that the
+// header alone can break (X.690 9, 10).
+func (o Options) checkHeader(h header) error {
+	if !o.DER && !o.CER {
+		return nil
+	}
+	switch {
+	case o.DER && h.indefinite:
+		return fault(ReasonLength, "DER forbids the indefinite length")
+	case !h.indefinite && !h.minimal:
+		return fault(ReasonNotCanonical, "length is not minimal")
+	case !o.DER && h.constructed && !h.indefinite:
+		return fault(ReasonLength, "CER requires the indefinite length for constructed elements")
+	case o.DER && h.constructed && h.class == ClassUniversal && h.tag != TagSequence && h.tag != TagSet && !mayBeConstructed(h.tag):
+		return fault(ReasonConstructed, "this type must be primitive under these rules")
+	}
+	return nil
 }

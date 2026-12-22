@@ -3,6 +3,7 @@ package packet
 import (
 	"bufio"
 	"io"
+	"math"
 
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -39,6 +40,7 @@ type Header struct {
 type Reader struct {
 	r    *bufio.Reader
 	body *bodyReader
+	read int // packets read by ReadPacket
 }
 
 // NewReader returns a Reader of the binary (not armored) packets in r. It may
@@ -114,6 +116,42 @@ func (r *Reader) Next() (*Header, io.Reader, error) {
 	}
 	r.body = b
 	return h, b, nil
+}
+
+// ReadPacket reads and decodes the next packet, holding its body in memory. A
+// body may not exceed l.MaxPacketSize, or l.MaxContentSize for the packets
+// that carry message content, and the Reader reads no more than l.MaxPackets
+// packets this way. The zero Limits means the defaults. At the end of the data
+// the error is io.EOF.
+func (r *Reader) ReadPacket(l policy.Limits) (*Framed, error) {
+	l = l.WithDefaults()
+	h, body, err := r.Next()
+	if err != nil {
+		return nil, err
+	}
+	if r.read++; r.read > l.MaxPackets {
+		return nil, limited("packet count")
+	}
+	most := int64(l.MaxPacketSize)
+	if h.Tag.isData() {
+		most = l.MaxContentSize
+	}
+	if h.Length > most {
+		return nil, limited("packet size")
+	}
+	// Not sized from the header, which may claim more than there is.
+	data, err := io.ReadAll(io.LimitReader(body, min(most, math.MaxInt64-1)+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > most {
+		return nil, limited("packet size")
+	}
+	p, err := Decode(h.Tag, data, l)
+	if err != nil {
+		return nil, err
+	}
+	return &Framed{Framing: h.Framing, Packet: p}, nil
 }
 
 func (r *Reader) readUint(n int) (uint32, error) {

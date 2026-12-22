@@ -211,33 +211,43 @@ func hkdfRecipient(alg packet.PublicKeyAlgorithm, ephemeral, recipient, shared [
 // dataCipher is what the data packet names, or zero. An error is about what is
 // public: an unsupported or malformed packet or key. Everything that depends
 // on the private key only clears ok.
-func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher packet.CipherAlgorithm) (candidate, error) {
+//
+// encrypted is what the stand-in session key is derived from: the values as
+// the private operation sees them, so that two encodings of one integer or
+// point get the same stand-in, as they get the same real key.
+func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher packet.CipherAlgorithm) (out candidate, encrypted []byte, err error) {
 	bad := malformed("public-key session key")
 	v3 := p.Version == 3
-	var out candidate
+	encrypted = p.Fields
 	switch p.Algorithm {
 	case packet.RSA, packet.RSAEncryptOnly:
 		m, rest, err := packet.ParseMPIs(p.Fields, 1, policy.Limits{})
 		if err != nil || len(rest) != 0 {
-			return out, bad
+			return out, nil, bad
 		}
 		pub, err := publicKey(k.Public)
 		if err != nil {
-			return out, err
+			return out, nil, err
 		}
 		r, ok := pub.(*rsa.PublicKey)
 		if !ok || (ops.rsa == nil && ops.decrypter == nil) {
-			return out, unsupported("this key for RSA decryption")
+			return out, nil, unsupported("this key for RSA decryption")
 		}
-		c := leftPad(m[0].Bytes, r.Size())
+		// Leading zero octets and the stated bit count do not change the
+		// integer.
+		c := leftPad(packet.NewMPI(m[0].Bytes).Bytes, r.Size())
 		if c == nil {
-			return out, bad
+			return out, nil, bad
 		}
-		out = rsaSession(ops, c, v3, keySize(dataCipher))
+		encrypted = c
+		// RFC 8017 7.2.2: a value not below the modulus is no ciphertext.
+		if bytes.Compare(c, r.N.FillBytes(make([]byte, r.Size()))) < 0 {
+			out = rsaSession(ops, c, v3, keySize(dataCipher))
+		}
 	case packet.ECDH:
 		m, rest, err := packet.ParseMPIs(p.Fields, 1, policy.Limits{})
 		if err != nil || len(rest) < 1 || int(rest[0]) != len(rest)-1 || ops.agreer == nil {
-			return out, bad
+			return out, nil, bad
 		}
 		point := m[0].Bytes
 		// The native curves put 0x40 before the point; LibrePGP may leave it
@@ -245,25 +255,26 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		switch {
 		case slices.Equal(k.Public.Curve, oidCurve25519):
 			if len(point) != 33 || point[0] != 0x40 {
-				return out, bad
+				return out, nil, bad
 			}
 			point = point[1:]
 		case slices.Equal(k.Public.Curve, oidX448):
 			point = unprefixed(point, x448.PublicKeySize)
 		}
+		encrypted = slices.Concat(point, rest)
 		shared, err := ops.agreer.SharedSecret(point)
 		if err != nil {
-			return out, nil
+			return out, encrypted, nil
 		}
 		defer clear(shared)
 		kek, err := ecdhKDF(k, shared)
 		if err != nil {
-			return out, err
+			return out, nil, err
 		}
 		defer clear(kek)
 		padded, ok := unwrap(kek, rest[1:])
 		if !ok {
-			return out, nil
+			return out, encrypted, nil
 		}
 		defer clear(padded)
 		if value, ok := unpad(padded); ok {
@@ -276,36 +287,36 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		}
 		f := p.Fields
 		if len(f) < size+1 || int(f[size]) != len(f)-size-1 || ops.agreer == nil {
-			return out, bad
+			return out, nil, bad
 		}
 		ephemeral, wrapped := f[:size], f[size+1:]
 		c := dataCipher
 		if v3 {
 			// The cipher octet is in the clear, and always AES.
 			if len(wrapped) < 1 {
-				return out, bad
+				return out, nil, bad
 			}
 			c, wrapped = packet.CipherAlgorithm(wrapped[0]), wrapped[1:]
 		}
 		shared, err := ops.agreer.SharedSecret(ephemeral)
 		if err != nil {
-			return out, nil
+			return out, encrypted, nil
 		}
 		defer clear(shared)
 		kek, err := hkdfRecipient(p.Algorithm, ephemeral, k.Public.Raw, shared)
 		if err != nil {
-			return out, err
+			return out, nil, err
 		}
 		defer clear(kek)
 		key, ok := unwrap(kek, wrapped)
 		out = candidate{cipher: c, key: key, ok: ok && len(key) == keySize(c) && len(key) != 0}
 	default:
-		return out, unsupported("this public-key encryption algorithm")
+		return out, nil, unsupported("this public-key encryption algorithm")
 	}
 	if !v3 {
 		out.cipher = dataCipher
 	}
-	return out, nil
+	return out, encrypted, nil
 }
 
 // openSKESK derives the session key of a passphrase packet. An error is about

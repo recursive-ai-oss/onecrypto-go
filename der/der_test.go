@@ -282,3 +282,17 @@ func FuzzParse(f *testing.F) {
 		stream(data)
 	})
 }
+
+func TestChildrenMax(t *testing.T) {
+	e, err := der.Options{}.Decode([]byte{0x30, 6, 5, 0, 5, 0, 5, 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, err := e.ChildrenMax(3); err != nil || len(f) != 3 {
+		t.Error(len(f), err)
+	}
+	var limit *der.LimitError
+	if f, err := e.ChildrenMax(2); f != nil || !errors.As(err, &limit) {
+		t.Error(len(f), err)
+	}
+}

@@ -76,8 +76,8 @@ func ParseAlgorithmIdentifier(e der.Element) (AlgorithmIdentifier, error) {
 	if !e.IsUniversal(der.TagSequence) {
 		return a, malformed("AlgorithmIdentifier")
 	}
-	f, err := e.Children()
-	if err != nil || len(f) < 1 || len(f) > 2 {
+	f, err := e.ChildrenMax(2)
+	if err != nil || len(f) < 1 {
 		return a, malformed("AlgorithmIdentifier")
 	}
 	if a.Algorithm, err = oidOf(f[0]); err != nil {
@@ -274,7 +274,7 @@ func ParsePublicKeyInfo(data []byte) (PublicKeyInfo, error) {
 func publicKeyOf(e der.Element) (PublicKeyInfo, error) {
 	p := PublicKeyInfo{Raw: e.Raw}
 	bad := malformed("public key")
-	f, err := e.Children()
+	f, err := e.ChildrenMax(2)
 	if !e.IsUniversal(der.TagSequence) || err != nil || len(f) != 2 || !f[1].IsUniversal(der.TagBitString) {
 		return PublicKeyInfo{}, bad
 	}

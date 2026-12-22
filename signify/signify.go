@@ -23,7 +23,7 @@ import (
 	"encoding/binary"
 	"strings"
 
-	"recursiveai.org/go/onecrypto/internal/bcryptpbkdf"
+	"recursiveai.org/go/onecrypto/bcryptpbkdf"
 	"recursiveai.org/go/onecrypto/internal/errs"
 )
 

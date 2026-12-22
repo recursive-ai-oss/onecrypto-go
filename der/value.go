@@ -21,7 +21,7 @@ const maxBigIntLen = 8193
 func (e Element) want(tag uint32) error {
 	// Implicitly tagged values keep their type's encoding under another class.
 	if e.Class == ClassUniversal && e.Tag != tag {
-		return syntax("unexpected " + describe(e))
+		return fault(ReasonUnexpectedTag, "unexpected "+describe(e))
 	}
 	return nil
 }
@@ -31,7 +31,7 @@ func (e Element) primitive(tag uint32) error {
 		return err
 	}
 	if e.Constructed {
-		return syntax("element must be primitive")
+		return fault(ReasonConstructed, "element must be primitive")
 	}
 	return nil
 }
@@ -66,7 +66,7 @@ func (e Element) integer() ([]byte, error) {
 		return nil, syntax("empty INTEGER")
 	}
 	if len(c) > 1 && (c[0] == 0 && c[1]&0x80 == 0 || c[0] == 0xff && c[1]&0x80 != 0) {
-		return nil, syntax("INTEGER is not minimal")
+		return nil, fault(ReasonNotCanonical, "INTEGER is not minimal")
 	}
 	return c, nil
 }
@@ -78,7 +78,7 @@ func (e Element) Int64() (int64, error) {
 		return 0, err
 	}
 	if len(c) > 8 {
-		return 0, syntax("INTEGER too large")
+		return 0, fault(ReasonRange, "INTEGER too large")
 	}
 	var v int64
 	if c[0]&0x80 != 0 {
@@ -98,13 +98,48 @@ func (e Element) BigInt() (*big.Int, error) {
 		return nil, err
 	}
 	if len(c) > maxBigIntLen {
-		return nil, &LimitError{Limit: "INTEGER size"}
+		return nil, &LimitError{Limit: LimitInteger}
 	}
 	v := new(big.Int).SetBytes(c)
 	if c[0]&0x80 != 0 {
 		v.Sub(v, new(big.Int).Lsh(big.NewInt(1), uint(8*len(c))))
 	}
 	return v, nil
+}
+
+// Uint64 returns the value of a non-negative INTEGER or ENUMERATED that fits a
+// uint64.
+func (e Element) Uint64() (uint64, error) {
+	c, err := e.Unsigned()
+	if err != nil {
+		return 0, err
+	}
+	if len(c) > 8 {
+		return 0, fault(ReasonRange, "INTEGER too large")
+	}
+	var v uint64
+	for _, o := range c {
+		v = v<<8 | uint64(o)
+	}
+	return v, nil
+}
+
+// Unsigned returns the magnitude of a non-negative INTEGER or ENUMERATED as
+// big-endian octets without a leading zero; zero is the single octet 0. The
+// result aliases the input. A negative value is an error. It does no arithmetic
+// on the value, but its sign and its first octet decide what it does.
+func (e Element) Unsigned() ([]byte, error) {
+	c, err := e.integer()
+	if err != nil {
+		return nil, err
+	}
+	if c[0]&0x80 != 0 {
+		return nil, fault(ReasonRange, "INTEGER is negative")
+	}
+	if len(c) > 1 && c[0] == 0 {
+		c = c[1:]
+	}
+	return c, nil
 }
 
 // Null checks that the element is a NULL.
@@ -133,7 +168,7 @@ func (e Element) OID() (asn1.ObjectIdentifier, error) {
 	for i, c := range e.Content {
 		// X.690 8.19.2: a subidentifier does not start with 0x80.
 		if start && c == 0x80 {
-			return nil, syntax("OBJECT IDENTIFIER is not minimal")
+			return nil, fault(ReasonNotCanonical, "OBJECT IDENTIFIER is not minimal")
 		}
 		v = v<<7 | uint64(c&0x7f)
 		if v > math.MaxInt32 {
@@ -157,16 +192,92 @@ func (e Element) OID() (asn1.ObjectIdentifier, error) {
 	return oid, nil
 }
 
-// BitString returns the octets of a primitive BIT STRING and the number of
-// unused bits in the last one. Constructed bit strings are not supported.
+// segments calls emit with the content of each primitive segment of a
+// constructed string, in order, without recursing. Every segment, at any depth,
+// has the universal tag segment (X.690 8.6.4, 8.7.3, 8.23).
+func (e Element) segments(segment uint32, emit func([]byte) error) error {
+	nesting := e.opts.MaxStringNesting
+	stack := [][]byte{e.Content}
+	for n := 0; len(stack) > 0; {
+		top := stack[len(stack)-1]
+		if len(top) == 0 {
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		c, rest, err := e.opts.parseAt(top, e.depth+len(stack))
+		if err != nil {
+			return err
+		}
+		if n++; n > e.opts.maxElements() {
+			return errElements
+		}
+		stack[len(stack)-1] = rest
+		if !c.IsUniversal(segment) {
+			return fault(ReasonUnexpectedTag, "constructed string holds another type")
+		}
+		if c.Constructed {
+			if e.depth+len(stack) >= e.opts.maxDepth() {
+				return errDepth
+			}
+			if nesting > 0 && len(stack) >= nesting {
+				return &LimitError{Limit: LimitStringNesting}
+			}
+			stack = append(stack, c.Content)
+			continue
+		}
+		if err := emit(c.Content); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// join appends the segments of a constructed string of octets to dst, keeping
+// within MaxCopied.
+func (e Element) join(dst []byte) ([]byte, error) {
+	err := e.segments(TagOctetString, func(p []byte) error {
+		if e.opts.MaxCopied > 0 && len(p) > e.opts.MaxCopied-len(dst) {
+			return &LimitError{Limit: LimitCopied}
+		}
+		dst = append(dst, p...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
+
+// BitString returns the octets of a BIT STRING and the number of unused bits in
+// the last one, joining the segments of a constructed (BER) one. A primitive
+// value aliases the input.
 func (e Element) BitString() (bits []byte, unused int, err error) {
-	if err := e.primitive(TagBitString); err != nil {
+	if err := e.want(TagBitString); err != nil {
 		return nil, 0, err
 	}
-	if len(e.Content) == 0 || e.Content[0] > 7 || len(e.Content) == 1 && e.Content[0] != 0 {
-		return nil, 0, syntax("BIT STRING")
+	bad := syntax("BIT STRING")
+	valid := func(c []byte) bool { return len(c) > 0 && c[0] <= 7 && (len(c) > 1 || c[0] == 0) }
+	if !e.Constructed {
+		if !valid(e.Content) {
+			return nil, 0, bad
+		}
+		return e.Content[1:], int(e.Content[0]), nil
 	}
-	return e.Content[1:], int(e.Content[0]), nil
+	err = e.segments(TagBitString, func(p []byte) error {
+		// Only the last segment may end inside an octet (X.690 8.6.4.1).
+		if !valid(p) || unused != 0 {
+			return bad
+		}
+		if e.opts.MaxCopied > 0 && len(p)-1 > e.opts.MaxCopied-len(bits) {
+			return &LimitError{Limit: LimitCopied}
+		}
+		bits, unused = append(bits, p[1:]...), int(p[0])
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return bits, unused, nil
 }
 
 // OctetString returns the value of an OCTET STRING, joining the segments of a
@@ -178,35 +289,7 @@ func (e Element) OctetString() ([]byte, error) {
 	if !e.Constructed {
 		return e.Content, nil
 	}
-	var out []byte
-	stack := [][]byte{e.Content}
-	for n := 0; len(stack) > 0; {
-		top := stack[len(stack)-1]
-		if len(top) == 0 {
-			stack = stack[:len(stack)-1]
-			continue
-		}
-		c, rest, err := e.opts.parseAt(top, e.depth+len(stack))
-		if err != nil {
-			return nil, err
-		}
-		if n++; n > e.opts.maxElements() {
-			return nil, errElements
-		}
-		stack[len(stack)-1] = rest
-		if !c.IsUniversal(TagOctetString) {
-			return nil, syntax("constructed OCTET STRING holds another type")
-		}
-		if c.Constructed {
-			if e.depth+len(stack) >= e.opts.maxDepth() {
-				return nil, errDepth
-			}
-			stack = append(stack, c.Content)
-			continue
-		}
-		out = append(out, c.Content...)
-	}
-	return out, nil
+	return e.join(nil)
 }
 
 // Time returns the value of a UTCTime or GeneralizedTime in UTC. A UTCTime
@@ -308,29 +391,35 @@ func (e Element) time(strict bool) (time.Time, error) {
 	return t.Add(-time.Duration(offset) * time.Second), nil
 }
 
-// Text returns the value of a character string as UTF-8. It reads UTF8String,
-// NumericString, PrintableString, IA5String, VisibleString, BMPString,
-// UniversalString and T61String (taken as ISO 8859-1, as certificates use it).
+// Text returns the value of a character string as UTF-8, joining the segments
+// of a constructed (BER) one. It reads UTF8String, NumericString,
+// PrintableString, IA5String, VisibleString, BMPString, UniversalString and
+// T61String (taken as ISO 8859-1, as certificates use it).
+//
+// It accepts any ASCII character in the ASCII types, because certificates in
+// use break their alphabets. [Element.StrictText] does not.
 func (e Element) Text() (string, error) {
 	if e.Class != ClassUniversal {
 		return "", syntax("not a string type")
 	}
-	if e.Constructed {
-		return "", syntax("constructed character strings are not supported")
+	switch e.Tag {
+	case TagUTF8String, TagNumericString, TagPrintableString, TagIA5String, TagVisibleString, TagT61String,
+		TagBMPString, TagUniversalString:
+	default:
+		return "", syntax("not a string type")
 	}
 	c := e.Content
+	if e.Constructed {
+		var err error
+		if c, err = e.join(nil); err != nil {
+			return "", err
+		}
+	}
 	bad := syntax("malformed string")
 	switch e.Tag {
 	case TagUTF8String:
 		if !utf8.Valid(c) {
 			return "", bad
-		}
-		return string(c), nil
-	case TagNumericString, TagPrintableString, TagIA5String, TagVisibleString:
-		for _, o := range c {
-			if o >= 0x80 {
-				return "", bad
-			}
 		}
 		return string(c), nil
 	case TagT61String:
@@ -362,5 +451,59 @@ func (e Element) Text() (string, error) {
 		}
 		return b.String(), nil
 	}
-	return "", syntax("not a string type")
+	for _, o := range c {
+		if o >= 0x80 {
+			return "", bad
+		}
+	}
+	return string(c), nil
+}
+
+// StrictText is [Element.Text] with the character repertoire of X.680 clause 41
+// enforced on NumericString, PrintableString, VisibleString and BMPString.
+func (e Element) StrictText() (string, error) {
+	s, err := e.Text()
+	if err != nil {
+		return "", err
+	}
+	var allowed func(rune) bool
+	switch e.Tag {
+	case TagNumericString:
+		allowed = isNumeric
+	case TagPrintableString:
+		allowed = isPrintable
+	case TagVisibleString:
+		allowed = isVisible
+	case TagBMPString:
+		// Surrogates are not characters of the Basic Multilingual Plane, and
+		// decoding turns an unpaired one into U+FFFD.
+		c := e.Content
+		if e.Constructed {
+			if c, err = e.join(nil); err != nil {
+				return "", err
+			}
+		}
+		for i := 0; i < len(c); i += 2 {
+			if c[i]&0xf8 == 0xd8 {
+				return "", syntax("surrogate in BMPString")
+			}
+		}
+		return s, nil
+	default:
+		return s, nil
+	}
+	for _, r := range s {
+		if !allowed(r) {
+			return "", syntax("character outside the string type")
+		}
+	}
+	return s, nil
+}
+
+func isNumeric(r rune) bool { return r >= '0' && r <= '9' || r == ' ' }
+
+func isVisible(r rune) bool { return r >= 0x20 && r <= 0x7e }
+
+func isPrintable(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(" '()+,-./:=?", r)
 }

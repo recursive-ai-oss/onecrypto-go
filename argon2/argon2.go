@@ -16,7 +16,9 @@
 // from the data it computes, and so does Argon2id after the first half of the
 // first pass: that is the definition of those variants (RFC 9106 3.4), and it
 // lets an observer of the cache or of memory timing learn something about the
-// password. No branch or early exit depends on the password in any variant.
+// password. No branch or early exit depends on the password in Argon2i. In the
+// other two, choosing a block also branches and divides on values computed
+// from it.
 //
 // The working memory is cleared before a derivation returns. A garbage
 // collected runtime cannot promise that no other copy of a secret survives.
@@ -118,6 +120,7 @@ var (
 // LimitError says which limit a derivation exceeded. It matches ErrLimit and
 // onecrypto.ErrLimit.
 type LimitError struct {
+	Mode  Mode   // the variant asked for
 	Param string // "passes", "memory", "lanes" or "key length"
 	Value uint64 // the value asked for
 	Max   uint64 // the limit in force
@@ -125,7 +128,7 @@ type LimitError struct {
 
 // Error implements the error interface.
 func (e *LimitError) Error() string {
-	return fmt.Sprintf("argon2: %s %d exceeds the limit of %d", e.Param, e.Value, e.Max)
+	return fmt.Sprintf("%s: %s %d exceeds the limit of %d", e.Mode, e.Param, e.Value, e.Max)
 }
 
 // Is reports whether target is ErrLimit or onecrypto.ErrLimit.
@@ -198,17 +201,17 @@ func (l Limits) check(password, salt []byte, p *Params, keyLen int) error {
 	}
 	switch {
 	case p.Passes > l.MaxPasses:
-		return &LimitError{"passes", uint64(p.Passes), uint64(l.MaxPasses)}
+		return &LimitError{p.Mode, "passes", uint64(p.Passes), uint64(l.MaxPasses)}
 	case p.Memory > l.MaxMemory:
-		return &LimitError{"memory", uint64(p.Memory), uint64(l.MaxMemory)}
+		return &LimitError{p.Mode, "memory", uint64(p.Memory), uint64(l.MaxMemory)}
 	case p.Lanes > l.MaxLanes:
-		return &LimitError{"lanes", uint64(p.Lanes), uint64(l.MaxLanes)}
+		return &LimitError{p.Mode, "lanes", uint64(p.Lanes), uint64(l.MaxLanes)}
 	case keyLen > l.MaxKeyLen:
-		return &LimitError{"key length", uint64(keyLen), uint64(max(l.MaxKeyLen, 0))}
+		return &LimitError{p.Mode, "key length", uint64(keyLen), uint64(max(l.MaxKeyLen, 0))}
 	}
 	// On 32-bit systems the address space is the tighter bound.
 	if maxKiB := uint64(math.MaxInt) / blockBytes; uint64(p.Memory) > maxKiB {
-		return &LimitError{"memory", uint64(p.Memory), maxKiB}
+		return &LimitError{p.Mode, "memory", uint64(p.Memory), maxKiB}
 	}
 	return nil
 }

@@ -15,6 +15,7 @@ import (
 	"io"
 	"time"
 
+	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/gcm"
@@ -24,10 +25,10 @@ import (
 )
 
 // Recipient is one recipient of a new message. Set exactly one of
-// Certificate, KEK and Password.
+// Certificate (or PKIXCertificate), KEK and Password.
 type Recipient struct {
 	// Certificate of an RSA key (RSAES-OAEP key transport), or of an ECDH key on
-	// P-256, P-384 or P-521 or an X25519 or X448 key (ephemeral-static key
+	// P-256, P-384, P-521 or a Brainpool curve or an X25519 or X448 key (ephemeral-static key
 	// agreement).
 	// PKCS #1 v1.5 key transport is never written.
 	//
@@ -35,6 +36,10 @@ type Recipient struct {
 	// revoked is the caller's to check. A key usage extension that excludes
 	// encryption is refused.
 	Certificate *x509.Certificate
+	// PKIXCertificate is Certificate in the form that also holds keys
+	// crypto/x509 cannot, such as Brainpool and X448. Setting both gives an
+	// error matching onecrypto.ErrFormat.
+	PKIXCertificate *pkix.Certificate
 	// KEK is a key-encryption key of 16, 24 or 32 bytes that both sides hold,
 	// named by KeyID, which is required.
 	KEK   []byte
@@ -248,7 +253,7 @@ func (e *encryption) recipientInfos(to []Recipient, key []byte) (infos [][]byte,
 	for i := range to {
 		r := &to[i]
 		set := 0
-		for _, ok := range []bool{r.Certificate != nil, r.KEK != nil, r.Password != nil} {
+		for _, ok := range []bool{r.Certificate != nil || r.PKIXCertificate != nil, r.KEK != nil, r.Password != nil} {
 			if ok {
 				set++
 			}
@@ -259,7 +264,7 @@ func (e *encryption) recipientInfos(to []Recipient, key []byte) (infos [][]byte,
 		var b der.Builder
 		var v int
 		switch {
-		case r.Certificate != nil:
+		case r.Certificate != nil || r.PKIXCertificate != nil:
 			v, err = e.certificateRecipient(&b, r, key)
 		case r.KEK != nil:
 			v, err = 2, e.kekRecipient(&b, r, key)
@@ -282,7 +287,7 @@ func (e *encryption) recipientInfos(to []Recipient, key []byte) (infos [][]byte,
 // certificateRecipient writes a key transport or key agreement entry and
 // returns the EnvelopedData version it calls for.
 func (e *encryption) certificateRecipient(b *der.Builder, r *Recipient, key []byte) (int, error) {
-	c, err := pkix.FromX509(r.Certificate)
+	c, err := certificateOf(r.Certificate, r.PKIXCertificate)
 	if err != nil {
 		return 0, err
 	}
@@ -293,20 +298,25 @@ func (e *encryption) certificateRecipient(b *der.Builder, r *Recipient, key []by
 	if err := e.policy.CheckKey(pub, policy.Encrypt, time.Time{}).Err(); err != nil {
 		return 0, err
 	}
-	if r.SubjectKeyID && len(r.Certificate.SubjectKeyId) == 0 {
+	ski, hasSKI := c.SubjectKeyID()
+	if r.SubjectKeyID && (!hasSKI || len(ski) == 0) {
 		return 0, errs.New(errs.ErrFormat, "cms: the certificate has no subject key identifier")
 	}
 	// RFC 5280 4.2.1.3.
 	usable := func(u x509.KeyUsage) error {
-		if r.Certificate.KeyUsage != 0 && r.Certificate.KeyUsage&u == 0 {
+		allowed, present, err := c.KeyUsage()
+		if err != nil {
+			return err
+		}
+		if present && allowed&u == 0 {
 			return errs.New(errs.ErrPolicy, "cms: the key usage of the certificate excludes encryption")
 		}
 		return nil
 	}
 	issuerAndSerial := func(b *der.Builder) {
 		b.Sequence(func(b *der.Builder) {
-			b.Raw(r.Certificate.RawIssuer)
-			b.BigInt(r.Certificate.SerialNumber)
+			b.Raw(c.Issuer.Raw)
+			b.BigInt(c.SerialNumber)
 		})
 	}
 	var agreement crypto.PublicKey
@@ -315,7 +325,7 @@ func (e *encryption) certificateRecipient(b *der.Builder, r *Recipient, key []by
 		if err := usable(x509.KeyUsageKeyEncipherment | x509.KeyUsageDataEncipherment); err != nil {
 			return 0, err
 		}
-		return e.transportRecipient(b, r, k, key, issuerAndSerial)
+		return e.transportRecipient(b, r, k, key, ski, issuerAndSerial)
 	case *ecdsa.PublicKey:
 		if agreement, err = k.ECDH(); err != nil {
 			return 0, errs.Wrap(errs.ErrUnsupported, "cms: recipient curve", err)
@@ -324,16 +334,18 @@ func (e *encryption) certificateRecipient(b *der.Builder, r *Recipient, key []by
 		agreement = k
 	case *x448.PublicKey:
 		agreement = k
+	case *brainpool.PublicKey:
+		agreement = k
 	default:
 		return 0, unsupported("recipient key type")
 	}
 	if err := usable(x509.KeyUsageKeyAgreement); err != nil {
 		return 0, err
 	}
-	return 2, e.agreementRecipient(b, r, agreement, key, issuerAndSerial)
+	return 2, e.agreementRecipient(b, r, agreement, key, ski, issuerAndSerial)
 }
 
-func (e *encryption) transportRecipient(b *der.Builder, r *Recipient, pub *rsa.PublicKey, key []byte, issuerAndSerial func(*der.Builder)) (int, error) {
+func (e *encryption) transportRecipient(b *der.Builder, r *Recipient, pub *rsa.PublicKey, key, ski []byte, issuerAndSerial func(*der.Builder)) (int, error) {
 	h := r.OAEPHash
 	if h == 0 {
 		h = crypto.SHA256
@@ -374,7 +386,7 @@ func (e *encryption) transportRecipient(b *der.Builder, r *Recipient, pub *rsa.P
 	b.Sequence(func(b *der.Builder) {
 		b.Int64(int64(version))
 		if r.SubjectKeyID {
-			b.Primitive(der.ClassContext, 0, r.Certificate.SubjectKeyId)
+			b.Primitive(der.ClassContext, 0, ski)
 		} else {
 			issuerAndSerial(b)
 		}
@@ -413,7 +425,7 @@ func wrapFor(n int, padded bool) (keyWrap, bool) {
 // kekSize is the size of the key-encryption key made for a content key.
 func kekSize(key []byte) int { return min(len(key), 32) }
 
-func (e *encryption) agreementRecipient(b *der.Builder, r *Recipient, pub crypto.PublicKey, key []byte, issuerAndSerial func(*der.Builder)) error {
+func (e *encryption) agreementRecipient(b *der.Builder, r *Recipient, pub crypto.PublicKey, key, ski []byte, issuerAndSerial func(*der.Builder)) error {
 	// The KDF of each curve: ANSI X9.63 with the hash of its strength for the
 	// NIST curves (RFC 5753), HKDF for X25519 and X448 (RFC 8418).
 	var h crypto.Hash
@@ -437,6 +449,26 @@ func (e *encryption) agreementRecipient(b *der.Builder, r *Recipient, pub crypto
 		}
 		agree = func() ([]byte, []byte, error) {
 			ephemeral, err := pub.Curve().GenerateKey(e.random)
+			if err != nil {
+				return nil, nil, err
+			}
+			secret, err := ephemeral.ECDH(pub)
+			if err != nil {
+				return nil, nil, errs.Wrap(errs.ErrFormat, "cms: the recipient key cannot be used", err)
+			}
+			return ephemeral.PublicKey().Bytes(), secret, nil
+		}
+	case *brainpool.PublicKey:
+		switch pub.Curve().Size() {
+		case 32:
+			h = crypto.SHA256
+		case 48:
+			h = crypto.SHA384
+		default:
+			h = crypto.SHA512
+		}
+		agree = func() ([]byte, []byte, error) {
+			ephemeral, err := brainpool.GenerateKey(pub.Curve(), e.random)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -523,7 +555,7 @@ func (e *encryption) agreementRecipient(b *der.Builder, r *Recipient, pub crypto
 		b.Sequence(func(b *der.Builder) {
 			b.Sequence(func(b *der.Builder) {
 				if r.SubjectKeyID {
-					b.Constructed(der.ClassContext, 0, func(b *der.Builder) { b.OctetString(r.Certificate.SubjectKeyId) })
+					b.Constructed(der.ClassContext, 0, func(b *der.Builder) { b.OctetString(ski) })
 				} else {
 					issuerAndSerial(b)
 				}

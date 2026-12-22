@@ -25,11 +25,11 @@ import (
 	xscrypt "golang.org/x/crypto/scrypt"
 	xtwofish "golang.org/x/crypto/twofish"
 
+	"recursiveai.org/go/onecrypto/bcryptpbkdf"
 	"recursiveai.org/go/onecrypto/camellia"
 	"recursiveai.org/go/onecrypto/ccm"
 	"recursiveai.org/go/onecrypto/chacha20poly1305"
 	"recursiveai.org/go/onecrypto/eax"
-	"recursiveai.org/go/onecrypto/internal/bcryptpbkdf"
 	"recursiveai.org/go/onecrypto/legacy"
 	"recursiveai.org/go/onecrypto/ocb"
 	"recursiveai.org/go/onecrypto/scrypt"
