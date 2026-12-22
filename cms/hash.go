@@ -1,0 +1,92 @@
+package cms
+
+import (
+	"crypto"
+	"crypto/sha3"
+	"encoding/asn1"
+	"io"
+
+	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/pkix"
+)
+
+// hashSHAKE256 stands in this package for SHAKE256 with 64 octets of output,
+// the message digest RFC 8419 2.3 gives Ed448, which crypto.Hash has no value
+// for. It never leaves the package: outside it, that digest is crypto.Hash(0).
+const hashSHAKE256 crypto.Hash = 1 << 16
+
+var (
+	oidSHAKE256    = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 12}
+	oidSHAKE256Len = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 18}
+)
+
+// shake256Bits is the parameter of id-shake256-len: INTEGER 512.
+var shake256Bits = []byte{2, 2, 2, 0}
+
+// summer is as much of a hash.Hash as this package uses. Sum is called once,
+// after the last Write.
+type summer interface {
+	io.Writer
+	Sum(b []byte) []byte
+}
+
+type shake256 struct{ *sha3.SHAKE }
+
+func (s shake256) Sum(b []byte) []byte {
+	var out [64]byte
+	s.Read(out[:])
+	return append(b, out[:]...)
+}
+
+func newHash(h crypto.Hash) summer {
+	if h == hashSHAKE256 {
+		return shake256{sha3.NewSHAKE256()}
+	}
+	return h.New()
+}
+
+func hashSize(h crypto.Hash) int {
+	if h == hashSHAKE256 {
+		return 64
+	}
+	return h.Size()
+}
+
+// publicHash is the value callers see for a digest algorithm.
+func publicHash(h crypto.Hash) crypto.Hash {
+	if h == hashSHAKE256 {
+		return 0
+	}
+	return h
+}
+
+// signerDigestHash reads the digest algorithm of a signer. Only here is
+// SHAKE256 read: it goes with Ed448 and nothing else.
+func signerDigestHash(a pkix.AlgorithmIdentifier) (crypto.Hash, bool) {
+	switch {
+	case a.Algorithm.Equal(oidSHAKE256Len):
+		return hashSHAKE256, string(a.Parameters) == string(shake256Bits)
+	case a.Algorithm.Equal(oidSHAKE256):
+		// RFC 8419 2.3 gives this one no parameters. With signed attributes
+		// RFC 8419 3.1 asks for the other form, but OpenSSL writes this one.
+		return hashSHAKE256, a.Parameters == nil
+	}
+	return digestHash(a)
+}
+
+// digestAlgorithm is written without parameters (RFC 5754 2), but for
+// SHAKE256, whose identifier with a length carries it (RFC 8419 3.1).
+func digestAlgorithm(b *der.Builder, h crypto.Hash) {
+	b.Sequence(func(b *der.Builder) {
+		if h == hashSHAKE256 {
+			b.OID(oidSHAKE256Len)
+			b.Raw(shake256Bits)
+			return
+		}
+		for _, d := range digestOIDs {
+			if d.hash == h {
+				b.OID(d.oid)
+			}
+		}
+	})
+}

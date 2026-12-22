@@ -69,6 +69,12 @@ const (
 	DSA Algorithm = "DSA"
 )
 
+// RSAOAEPSHA1 is RSAES-OAEP with SHA-1 and MGF1 with SHA-1, judged when such a
+// key transport is written. It is apart from [SHA1] because OAEP does not rest
+// on collision resistance, yet the form is legacy: [Standard] flags it and
+// [Strict] rejects it.
+const RSAOAEPSHA1 Algorithm = "RSAES-OAEP-SHA-1"
+
 // Ciphers.
 const (
 	AES128CBC        Algorithm = "AES-128-CBC"
@@ -77,6 +83,9 @@ const (
 	AES128GCM        Algorithm = "AES-128-GCM"
 	AES192GCM        Algorithm = "AES-192-GCM"
 	AES256GCM        Algorithm = "AES-256-GCM"
+	AES128CCM        Algorithm = "AES-128-CCM"
+	AES192CCM        Algorithm = "AES-192-CCM"
+	AES256CCM        Algorithm = "AES-256-CCM"
 	ChaCha20Poly1305 Algorithm = "ChaCha20-Poly1305"
 	TripleDESCBC     Algorithm = "3DES-CBC"
 	RC2CBC           Algorithm = "RC2-CBC"
@@ -367,6 +376,10 @@ type Limits struct {
 	MaxMessageOverhead int
 	// MaxSigners is the most signers of one message. Default 64.
 	MaxSigners int
+	// MaxCountersignatureDepth is how far countersignatures of
+	// countersignatures are followed: 1 judges only those over a signer's own
+	// signature. Default 4.
+	MaxCountersignatureDepth int
 	// MaxCertificates is the most certificates, and the most revocation
 	// lists, carried in one message. Default 1024.
 	MaxCertificates int
@@ -410,6 +423,7 @@ func (l Limits) WithDefaults() Limits {
 	def(&l.MaxElements, 1<<20)
 	def(&l.MaxMessageOverhead, 16<<20)
 	def(&l.MaxSigners, 64)
+	def(&l.MaxCountersignatureDepth, 4)
 	def(&l.MaxCertificates, 1024)
 	def(&l.MaxAttributes, 64)
 	def(&l.MaxRecipients, 1024)
@@ -464,13 +478,14 @@ func Standard() *Policy {
 			Reason: "SHA-1 collisions are practical", Reference: refSHA1},
 		MD5:       {New: Rejected, Existing: Rejected, Reason: "MD5 collisions are practical", Reference: refMD5},
 		AES128CBC: cbc, AES192CBC: cbc, AES256CBC: cbc,
+		RSAOAEPSHA1:  {New: Flagged, Existing: Flagged, Reason: "SHA-1 is legacy, kept for readers that know no other RSAES-OAEP", Reference: refSHA1},
 		TripleDESCBC: legacy, RC2CBC: legacy,
 		DSA:  {New: Rejected, Existing: Flagged, Reason: "DSA is withdrawn for new signatures", Reference: "FIPS 186-5"},
 		P224: {New: Flagged, Existing: Accepted, Reason: "below 128-bit security", Reference: "NIST SP 800-57 Part 1"},
 	}}
 	for _, a := range []Algorithm{SHA224, SHA256, SHA384, SHA512, SHA3_256, SHA3_384, SHA3_512, SHAKE256,
 		RSA, P256, P384, P521, Ed25519, Ed448, X25519, X448, MLKEM768, MLKEM1024, MLDSA65, MLDSA87,
-		AES128GCM, AES192GCM, AES256GCM, ChaCha20Poly1305,
+		AES128GCM, AES192GCM, AES256GCM, AES128CCM, AES192CCM, AES256CCM, ChaCha20Poly1305,
 		BrainpoolP256r1, BrainpoolP384r1, BrainpoolP512r1} {
 		p.Rules[a] = ok
 	}

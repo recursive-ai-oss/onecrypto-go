@@ -98,7 +98,9 @@ type DecryptResult struct {
 // CBC content is streamed, so what has been written to w is UNVERIFIED until
 // Decrypt returns a nil error: on any error, discard it. Its padding, the only
 // check it has, comes last, and even success does not show it was not altered
-// (see DecryptResult.Authenticated). GCM content is held in memory, up to
+// (see DecryptResult.Authenticated). CCM content is held in memory, up to
+// MaxContentSize, and nothing is written before its tag has been checked. GCM
+// content is held in memory, up to
 // MaxContentSize, and nothing is written before the tag has been checked,
 // unless DecryptOptions.ReleaseUnverified is set.
 //
@@ -221,9 +223,12 @@ func (d *decryption) enveloped(w io.Writer, msg io.Reader, keys []RecipientKey) 
 		return nil, err
 	}
 	defer clear(cek)
-	if c.aead {
+	switch {
+	case c.isCCM():
+		err = d.openCCM(w, r, c, cek, good)
+	case c.aead:
 		err = d.openGCM(w, r, c, cek, good)
-	} else {
+	default:
 		err = d.openCBC(w, r, c, cek, good)
 	}
 	if err != nil {
@@ -831,12 +836,8 @@ func (d *decryption) openGCM(w io.Writer, r *envelopeReader, c contentAlgorithm,
 	if len(r.mac) != c.tagLen || subtle.ConstantTimeCompare(tag[:c.tagLen], r.mac) != 1 || !good {
 		return errs.ErrDecryption
 	}
-	// Only an authenticated eContentType is compared (RFC 5083 2.1).
-	if v, ok := attributeValues(r.authAttributes, OIDAttributeContentType); ok && !isOID(v, r.contentType) {
-		return errs.ErrDecryption
-	}
-	if _, ok := attributeValues(r.authAttributes, OIDAttributeMessageDigest); ok {
-		return malformed("AuthEnvelopedData: a message digest attribute")
+	if err := checkAuthenticated(r); err != nil {
+		return err
 	}
 	for _, chunk := range held {
 		if err := m.XOR(chunk, chunk); err != nil {
@@ -845,6 +846,18 @@ func (d *decryption) openGCM(w io.Writer, r *envelopeReader, c contentAlgorithm,
 		if _, err := w.Write(chunk); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// checkAuthenticated judges the attributes of content whose tag has checked.
+func checkAuthenticated(r *envelopeReader) error {
+	// Only an authenticated eContentType is compared (RFC 5083 2.1).
+	if v, ok := attributeValues(r.authAttributes, OIDAttributeContentType); ok && !isOID(v, r.contentType) {
+		return errs.ErrDecryption
+	}
+	if _, ok := attributeValues(r.authAttributes, OIDAttributeMessageDigest); ok {
+		return malformed("AuthEnvelopedData: a message digest attribute")
 	}
 	return nil
 }

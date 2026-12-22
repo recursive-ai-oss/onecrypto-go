@@ -16,12 +16,12 @@ import (
 
 // ToBeSigned is what one signer of a [Prepared] message has to sign.
 type ToBeSigned struct {
-	// Data is the signed message: the DER signed attributes. Ed25519 signs
-	// these octets. It is nil for a signer without signed attributes.
+	// Data is the signed message: the DER signed attributes. Ed25519 and
+	// Ed448 sign these octets. It is nil for a signer without signed attributes.
 	Data []byte
 	// Hash and Digest are what RSA and ECDSA keys sign. For RSASSA-PSS the
 	// salt is as long as the digest, or as long as an id-RSASSA-PSS key
-	// demands.
+	// demands. For Ed448 Hash is zero and Digest nil.
 	Hash   crypto.Hash
 	Digest []byte
 }
@@ -36,21 +36,100 @@ type Prepared struct {
 // content is read once and not held. The signing time, the policy decision and
 // the choice between an attached and a detached message are made now.
 //
-// Ed25519 without signed attributes signs the content itself and cannot be
-// prepared.
+// Ed25519 and Ed448 without signed attributes sign the content itself and
+// cannot be prepared.
 func Prepare(content io.Reader, signers []Signer, opts *SignOptions) (*Prepared, error) {
 	p, err := newPlan(signers, opts, false)
 	if err != nil {
 		return nil, err
 	}
 	if p.needsContent() {
-		return nil, unsupported("two-phase signing with Ed25519 without signed attributes")
+		return nil, unsupported("two-phase signing with EdDSA without signed attributes")
 	}
 	if err := p.read(io.Discard, content); err != nil {
 		return nil, err
 	}
 	p.random = nil
 	return &Prepared{*p}, nil
+}
+
+// PrepareDigest is [Prepare] for content of which only the digest is at hand.
+// The message is detached, whatever SignOptions.Detached says.
+//
+// h names the algorithm of digest. It is used by every signer whose Digest is
+// zero, and no signer may ask for another. For Ed448 signers, h is zero, as
+// [Signer.DigestAlgorithm] reports, and digest is SHAKE256 with 64 octets of
+// output. A digest of the wrong length gives an error matching
+// onecrypto.ErrFormat. Signers without signed attributes are refused.
+//
+// Nothing can check that digest is the digest of the content meant: whoever
+// supplies it decides what is signed.
+func PrepareDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOptions) (*Prepared, error) {
+	p, err := planDigest(h, digest, signers, opts, false)
+	if err != nil {
+		return nil, err
+	}
+	p.random = nil
+	return &Prepared{*p}, nil
+}
+
+// SignDigest signs the digest of content that is not at hand and returns a
+// detached SignedData in DER. See [PrepareDigest] for the meaning of h and
+// digest; every signer must have a Key.
+func SignDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOptions) ([]byte, error) {
+	p, err := planDigest(h, digest, signers, opts, true)
+	if err != nil {
+		return nil, err
+	}
+	signatures, err := p.sign(signers, nil)
+	if err != nil {
+		return nil, err
+	}
+	return p.encode(signatures, nil)
+}
+
+// planDigest is newPlan for a detached message with a known content digest.
+func planDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOptions, needKeys bool) (*plan, error) {
+	var o SignOptions
+	if opts != nil {
+		o = *opts
+	}
+	o.Detached = true
+	if h == hashSHAKE256 {
+		return nil, unsupported("digest algorithm")
+	}
+	signers = slices.Clone(signers)
+	for i := range signers {
+		if signers[i].Digest == 0 {
+			signers[i].Digest = h
+		}
+	}
+	p, err := newPlan(signers, &o, needKeys)
+	if err != nil {
+		return nil, err
+	}
+	want := h
+	if h == 0 {
+		want = hashSHAKE256
+	}
+	for _, s := range p.signers {
+		switch {
+		case s.scheme.hash != want:
+			return nil, malformed("call: a signer uses another digest algorithm than that of the digest")
+		case s.bare:
+			return nil, malformed("call: signing a digest needs signed attributes")
+		}
+	}
+	if len(digest) != hashSize(want) {
+		return nil, malformed("call: the digest does not have the length of its algorithm")
+	}
+	p.digests = map[crypto.Hash][]byte{want: bytes.Clone(digest)}
+	for _, s := range p.signers {
+		if s.signedAttributes, err = p.attributes(s, p.contentType, digest); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
 }
 
 // ToBeSigned returns what each signer has to sign, in the order of the
@@ -67,7 +146,8 @@ func (p *Prepared) ToBeSigned() []ToBeSigned {
 
 // Complete writes the message with the given signatures, one for each signer
 // in the order of [Prepared.ToBeSigned]: PKCS #1 v1.5 or PSS signatures for
-// RSA, the DER Ecdsa-Sig-Value for ECDSA, the 64 octets for Ed25519. Each is
+// RSA, the DER Ecdsa-Sig-Value for ECDSA, the 64 octets for Ed25519, the 114
+// for Ed448. Each is
 // checked against its certificate before anything is written, and one that
 // does not verify returns an error matching onecrypto.ErrTampered.
 //
@@ -77,18 +157,11 @@ func (p *Prepared) ToBeSigned() []ToBeSigned {
 // content differs, Complete returns an error matching onecrypto.ErrTampered
 // and leaves an unfinished message that no reader accepts.
 func (p *Prepared) Complete(w io.Writer, content io.Reader, signatures [][]byte) error {
-	switch {
-	case len(p.plan.signers) == 0:
-		return malformed("call: nothing has been prepared")
-	case len(signatures) != len(p.plan.signers):
-		return malformed("call: one signature for each signer is needed")
-	case p.plan.detached != (content == nil):
-		return malformed("call: content is given exactly when the message is not detached")
+	if err := p.checkSignatures(signatures); err != nil {
+		return err
 	}
-	for i, s := range p.plan.signers {
-		if !s.check(s.toBeSigned(nil, p.plan.digests), signatures[i]) {
-			return errs.New(errs.ErrTampered, "cms: a signature does not verify with its certificate")
-		}
+	if p.plan.detached != (content == nil) {
+		return malformed("call: content is given exactly when the message is not detached")
 	}
 	if content == nil {
 		msg, err := p.plan.encode(signatures, nil)
@@ -99,17 +172,63 @@ func (p *Prepared) Complete(w io.Writer, content io.Reader, signatures [][]byte)
 		return err
 	}
 	return p.plan.stream(w, func(dst io.Writer) ([][]byte, error) {
-		digests, err := p.plan.hash(dst, content)
-		if err != nil {
+		if err := p.sameContent(dst, content); err != nil {
 			return nil, err
-		}
-		for h, sum := range p.plan.digests {
-			if !bytes.Equal(digests[h], sum) {
-				return nil, errs.New(errs.ErrTampered, "cms: the content is not the content that was prepared")
-			}
 		}
 		return signatures, nil
 	})
+}
+
+// CompleteBytes is [Prepared.Complete] with the message in DER, and returns
+// it. content is nil for a detached message. For a message that carries its
+// content it must be the content that was prepared; nil then means empty
+// content.
+func (p *Prepared) CompleteBytes(content []byte, signatures [][]byte) ([]byte, error) {
+	if err := p.checkSignatures(signatures); err != nil {
+		return nil, err
+	}
+	if p.plan.detached {
+		if content != nil {
+			return nil, malformed("call: a detached message is completed without content")
+		}
+		return p.plan.encode(signatures, nil)
+	}
+	if content == nil {
+		content = []byte{}
+	}
+	if err := p.sameContent(io.Discard, bytes.NewReader(content)); err != nil {
+		return nil, err
+	}
+	return p.plan.encode(signatures, content)
+}
+
+func (p *Prepared) checkSignatures(signatures [][]byte) error {
+	switch {
+	case len(p.plan.signers) == 0:
+		return malformed("call: nothing has been prepared")
+	case len(signatures) != len(p.plan.signers):
+		return malformed("call: one signature for each signer is needed")
+	}
+	for i, s := range p.plan.signers {
+		if !s.check(s.toBeSigned(nil, p.plan.digests), signatures[i]) {
+			return errs.New(errs.ErrTampered, "cms: a signature does not verify with its certificate")
+		}
+	}
+	return nil
+}
+
+// sameContent copies content to dst and requires it to be what was prepared.
+func (p *Prepared) sameContent(dst io.Writer, content io.Reader) error {
+	digests, err := p.plan.hash(dst, content)
+	if err != nil {
+		return err
+	}
+	for h, sum := range p.plan.digests {
+		if !bytes.Equal(digests[h], sum) {
+			return errs.New(errs.ErrTampered, "cms: the content is not the content that was prepared")
+		}
+	}
+	return nil
 }
 
 // The serialized state of a Prepared, in DER:
@@ -145,14 +264,18 @@ func (p *Prepared) MarshalBinary() ([]byte, error) {
 		sequenceOf(b, p.plan.certificates)
 		sequenceOf(b, p.plan.crls)
 		b.Sequence(func(b *der.Builder) {
-			for _, d := range digestOIDs {
-				if sum, ok := p.plan.digests[d.hash]; ok {
+			write := func(h crypto.Hash) {
+				if sum, ok := p.plan.digests[h]; ok {
 					b.Sequence(func(b *der.Builder) {
-						digestAlgorithm(b, d.hash)
+						digestAlgorithm(b, h)
 						b.OctetString(sum)
 					})
 				}
 			}
+			for _, d := range digestOIDs {
+				write(d.hash)
+			}
+			write(hashSHAKE256)
 		})
 		b.Sequence(func(b *der.Builder) {
 			for _, s := range p.plan.signers {
@@ -254,7 +377,7 @@ func parsePrepared(data []byte) (*plan, error) {
 			return nil, err
 		}
 		hash, ok := digestElement(pair[0])
-		if !ok || !pair[1].IsUniversal(der.TagOctetString) || len(pair[1].Content) != hash.Size() {
+		if !ok || !pair[1].IsUniversal(der.TagOctetString) || len(pair[1].Content) != hashSize(hash) {
 			return nil, bad
 		}
 		p.digests[hash] = bytes.Clone(pair[1].Content)
@@ -282,8 +405,8 @@ func digestElement(e der.Element) (crypto.Hash, bool) {
 	if err != nil {
 		return 0, false
 	}
-	h, ok := digestHash(a)
-	return h, ok && writableDigest(h)
+	h, ok := signerDigestHash(a)
+	return h, ok && (h == hashSHAKE256 || writableDigest(h))
 }
 
 func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) {
@@ -298,8 +421,13 @@ func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) 
 	}
 	s := Signer{Certificate: cert}
 	var ok bool
-	if s.Digest, ok = digestElement(f[1]); !ok {
+	hash, ok := digestElement(f[1])
+	if !ok {
 		return nil, bad
+	}
+	// Signer.Digest stays zero for Ed448, which has no choice of digest.
+	if hash != hashSHAKE256 {
+		s.Digest = hash
 	}
 	if !f[2].IsUniversal(der.TagBoolean) || !f[3].IsUniversal(der.TagBoolean) || !f[4].IsUniversal(der.TagOctetString) {
 		return nil, bad
@@ -321,6 +449,9 @@ func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) 
 	if err != nil {
 		return nil, err
 	}
+	if scheme.hash != hash {
+		return nil, bad
+	}
 	sp := &signerPlan{key: key, scheme: scheme, bySubjectID: s.SubjectKeyID, bare: len(f[4].Content) == 0}
 	if sp.certificate, err = pkix.FromX509(cert); err != nil {
 		return nil, err
@@ -340,7 +471,7 @@ func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) 
 		return nil, bad
 	}
 	if sp.bare {
-		if scheme.kind == kindEd25519 || !p.contentType.Equal(OIDData) {
+		if scheme.kind.pure() || !p.contentType.Equal(OIDData) {
 			return nil, bad
 		}
 		return sp, nil

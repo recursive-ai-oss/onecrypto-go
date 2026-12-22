@@ -20,13 +20,15 @@ import (
 	"recursiveai.org/go/onecrypto/internal/gcm"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
+	"recursiveai.org/go/onecrypto/x448"
 )
 
 // Recipient is one recipient of a new message. Set exactly one of
 // Certificate, KEK and Password.
 type Recipient struct {
 	// Certificate of an RSA key (RSAES-OAEP key transport), or of an ECDH key on
-	// P-256, P-384 or P-521 or an X25519 key (ephemeral-static key agreement).
+	// P-256, P-384 or P-521 or an X25519 or X448 key (ephemeral-static key
+	// agreement).
 	// PKCS #1 v1.5 key transport is never written.
 	//
 	// The certificate is not validated: whether it is trusted, current and not
@@ -46,7 +48,9 @@ type Recipient struct {
 	// Iterations is the PBKDF2 iteration count. Zero means
 	// DefaultPasswordIterations; less than 1000 is refused.
 	Iterations int
-	// OAEPHash is the hash of RSAES-OAEP. Zero means SHA-256.
+	// OAEPHash is the hash of RSAES-OAEP. Zero means SHA-256. SHA-1 is written
+	// only when set here, for old readers; the policy judges it as
+	// policy.RSAOAEPSHA1, which policy.Strict rejects.
 	OAEPHash crypto.Hash
 	// SubjectKeyID identifies the certificate by subject key identifier.
 	SubjectKeyID bool
@@ -60,7 +64,8 @@ const DefaultPasswordIterations = 600_000
 // value.
 type EncryptOptions struct {
 	// Cipher encrypts the content. Empty means AES-256-GCM, which makes an
-	// AuthEnvelopedData; an AES-CBC cipher makes an EnvelopedData, which does
+	// AuthEnvelopedData, as AES-CCM does; CCM holds the content in memory, up
+	// to MaxContentSize. an AES-CBC cipher makes an EnvelopedData, which does
 	// not detect alteration.
 	Cipher policy.Algorithm
 	// ContentType is the type of the content. Empty means id-data.
@@ -148,7 +153,10 @@ func (e *encryption) setCipher(name policy.Algorithm) error {
 			return err
 		}
 		size := aes.BlockSize
-		if c.aead {
+		switch {
+		case c.isCCM():
+			size = ccmNonceSize
+		case c.aead:
 			size = 12 // RFC 5084 3.2
 		}
 		e.iv, err = e.read(size)
@@ -301,7 +309,7 @@ func (e *encryption) certificateRecipient(b *der.Builder, r *Recipient, key []by
 			b.BigInt(r.Certificate.SerialNumber)
 		})
 	}
-	var agreement *ecdh.PublicKey
+	var agreement crypto.PublicKey
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
 		if err := usable(x509.KeyUsageKeyEncipherment | x509.KeyUsageDataEncipherment); err != nil {
@@ -313,6 +321,8 @@ func (e *encryption) certificateRecipient(b *der.Builder, r *Recipient, key []by
 			return 0, errs.Wrap(errs.ErrUnsupported, "cms: recipient curve", err)
 		}
 	case *ecdh.PublicKey:
+		agreement = k
+	case *x448.PublicKey:
 		agreement = k
 	default:
 		return 0, unsupported("recipient key type")
@@ -333,7 +343,13 @@ func (e *encryption) transportRecipient(b *der.Builder, r *Recipient, pub *rsa.P
 	default:
 		return 0, unsupported("RSAES-OAEP hash")
 	}
-	if err := e.allow(hashAlgorithm(h)); err != nil {
+	// SHA-1 is written only when asked for by name, and judged as what it is
+	// here.
+	judged := hashAlgorithm(h)
+	if h == crypto.SHA1 {
+		judged = policy.RSAOAEPSHA1
+	}
+	if err := e.allow(judged); err != nil {
 		return 0, err
 	}
 	encrypted, err := rsa.EncryptOAEP(h.New(), e.random, pub, key, nil)
@@ -365,6 +381,11 @@ func (e *encryption) transportRecipient(b *der.Builder, r *Recipient, pub *rsa.P
 		b.Sequence(func(b *der.Builder) {
 			b.OID(oidRSAESOAEP)
 			b.Sequence(func(b *der.Builder) {
+				// SHA-1 is the default of both fields, and DER leaves
+				// defaults out (RFC 4055 4.1).
+				if h == crypto.SHA1 {
+					return
+				}
 				b.Explicit(0, hash)
 				b.Explicit(1, func(b *der.Builder) {
 					b.Sequence(func(b *der.Builder) {
@@ -392,23 +413,54 @@ func wrapFor(n int, padded bool) (keyWrap, bool) {
 // kekSize is the size of the key-encryption key made for a content key.
 func kekSize(key []byte) int { return min(len(key), 32) }
 
-func (e *encryption) agreementRecipient(b *der.Builder, r *Recipient, pub *ecdh.PublicKey, key []byte, issuerAndSerial func(*der.Builder)) error {
+func (e *encryption) agreementRecipient(b *der.Builder, r *Recipient, pub crypto.PublicKey, key []byte, issuerAndSerial func(*der.Builder)) error {
 	// The KDF of each curve: ANSI X9.63 with the hash of its strength for the
-	// NIST curves (RFC 5753), HKDF for X25519 (RFC 8418).
+	// NIST curves (RFC 5753), HKDF for X25519 and X448 (RFC 8418).
 	var h crypto.Hash
 	var kdf asn1.ObjectIdentifier
 	originator, montgomery := oidECPublicKey, false
-	switch pub.Curve() {
-	case ecdh.P256():
-		h = crypto.SHA256
-	case ecdh.P384():
-		h = crypto.SHA384
-	case ecdh.P521():
-		h = crypto.SHA512
-	case ecdh.X25519():
-		h, originator, montgomery = crypto.SHA256, oidX25519, true
+	// agree makes the ephemeral key pair and the shared secret.
+	var agree func() (ephemeral, secret []byte, err error)
+	switch pub := pub.(type) {
+	case *ecdh.PublicKey:
+		switch pub.Curve() {
+		case ecdh.P256():
+			h = crypto.SHA256
+		case ecdh.P384():
+			h = crypto.SHA384
+		case ecdh.P521():
+			h = crypto.SHA512
+		case ecdh.X25519():
+			h, originator, montgomery = crypto.SHA256, oidX25519, true
+		default:
+			return unsupported("recipient curve")
+		}
+		agree = func() ([]byte, []byte, error) {
+			ephemeral, err := pub.Curve().GenerateKey(e.random)
+			if err != nil {
+				return nil, nil, err
+			}
+			secret, err := ephemeral.ECDH(pub)
+			if err != nil {
+				return nil, nil, errs.Wrap(errs.ErrFormat, "cms: the recipient key cannot be used", err)
+			}
+			return ephemeral.PublicKey().Bytes(), secret, nil
+		}
+	case *x448.PublicKey:
+		h, originator, montgomery = crypto.SHA512, oidX448, true
+		agree = func() ([]byte, []byte, error) {
+			ephemeral, err := x448.GenerateKey(e.random)
+			if err != nil {
+				return nil, nil, err
+			}
+			secret, err := ephemeral.ECDH(pub)
+			if err != nil {
+				return nil, nil, errs.Wrap(errs.ErrFormat, "cms: the recipient key cannot be used", err)
+			}
+			return ephemeral.PublicKey().Bytes(), secret, nil
+		}
 	default:
-		return unsupported("recipient curve")
+		return unsupported("recipient key type")
 	}
 	for _, s := range kdfSchemes {
 		if s.hash == h && s.hkdf == montgomery {
@@ -437,13 +489,9 @@ func (e *encryption) agreementRecipient(b *der.Builder, r *Recipient, pub *ecdh.
 	if err != nil {
 		return err
 	}
-	ephemeral, err := pub.Curve().GenerateKey(e.random)
+	ephemeral, secret, err := agree()
 	if err != nil {
 		return err
-	}
-	secret, err := ephemeral.ECDH(pub)
-	if err != nil {
-		return errs.Wrap(errs.ErrFormat, "cms: the recipient key cannot be used", err)
 	}
 	defer clear(secret)
 	info, err := sharedInfo(wrapID, nil, w.keyLen)
@@ -465,7 +513,7 @@ func (e *encryption) agreementRecipient(b *der.Builder, r *Recipient, pub *ecdh.
 		b.Explicit(0, func(b *der.Builder) {
 			b.Constructed(der.ClassContext, 1, func(b *der.Builder) {
 				b.Sequence(func(b *der.Builder) { b.OID(originator) })
-				b.BitString(ephemeral.PublicKey().Bytes())
+				b.BitString(ephemeral)
 			})
 		})
 		b.Sequence(func(b *der.Builder) {
@@ -582,6 +630,9 @@ func (e *encryption) passwordRecipient(b *der.Builder, r *Recipient, key []byte)
 // encryptContent encrypts content to dst and returns the tag of an
 // authenticating cipher.
 func (e *encryption) encryptContent(dst io.Writer, content io.Reader) (tag []byte, err error) {
+	if e.cipher.isCCM() {
+		return e.sealCCM(dst, content)
+	}
 	block, err := aes.NewCipher(e.key)
 	if err != nil {
 		return nil, err
@@ -798,7 +849,7 @@ func (e *encryption) whole(content []byte) ([]byte, error) {
 
 // Encrypt encrypts content to every recipient and writes an AuthEnvelopedData
 // or, with an AES-CBC cipher, an EnvelopedData to w, with indefinite lengths
-// (BER). The content is not held in memory. A content key and a nonce or
+// (BER). The content is not held in memory, except with AES-CCM. A content key and a nonce or
 // initialization vector are made for each message.
 //
 // Nothing is written when a recipient, an option or the policy is at fault. An

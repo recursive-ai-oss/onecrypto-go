@@ -11,15 +11,15 @@
 // # Decrypting
 //
 // Once a recipient matched a key, a wrong key and altered data give one and the
-// same error, onecrypto.ErrDecryption. Only AuthEnvelopedData (AES-GCM) shows
-// that content was not altered; EnvelopedData (CBC) does not. Triple DES and
+// same error, onecrypto.ErrDecryption. Only AuthEnvelopedData (AES-GCM and
+// AES-CCM) shows that content was not altered; EnvelopedData (CBC) does not. Triple DES and
 // RC2 are read only when asked for, and never written.
 //
 // # Signing
 //
 // [Sign], [SignBytes], [Prepare] and [Countersign] write RSA (PKCS #1 v1.5 and
-// PSS), ECDSA and Ed25519 signatures with SHA-2 or SHA-3 digests, never SHA-1
-// or MD5. Every signature carries the content type, the message digest, the
+// PSS), ECDSA (NIST and Brainpool curves), Ed25519 and Ed448 signatures with
+// SHA-2, SHA-3 or (for Ed448) SHAKE256 digests, never SHA-1 or MD5. Every signature carries the content type, the message digest, the
 // signing time, the signing certificate (RFC 5035) and the algorithms (RFC
 // 6211) as signed attributes, unless the signer or the options say otherwise.
 //

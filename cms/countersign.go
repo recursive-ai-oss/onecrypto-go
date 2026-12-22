@@ -1,9 +1,7 @@
 package cms
 
 import (
-	"bytes"
 	"crypto"
-	"slices"
 
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/policy"
@@ -51,7 +49,7 @@ func Countersign(msg []byte, index int, signer Signer, opts *SignOptions) ([]byt
 	}
 
 	target := sd.Signers[index].Signature
-	h := s.scheme.hash.New()
+	h := newHash(s.scheme.hash)
 	h.Write(target)
 	digests := map[crypto.Hash][]byte{s.scheme.hash: h.Sum(nil)}
 	if !s.bare {
@@ -69,114 +67,9 @@ func Countersign(msg []byte, index int, signer Signer, opts *SignOptions) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	return addCountersignature(msg, index, counter, certificates, crls, limits)
-}
-
-// addCountersignature rebuilds a message that ParseSignedData accepted.
-// Everything it does not add to keeps its received octets.
-func addCountersignature(msg []byte, index int, counter []byte, certificates, crls [][]byte, limits policy.Limits) ([]byte, error) {
-	_, inner, err := parseContentInfo(msg, limits)
-	if err != nil {
-		return nil, err
-	}
-	f, err := inner.Children()
-	if err != nil {
-		return nil, err
-	}
-	signers, err := f[len(f)-1].Children()
-	if err != nil {
-		return nil, err
-	}
-	target, err := signers[index].Children()
-	if err != nil {
-		return nil, err
-	}
-
-	var unsigned []der.Element
-	if last := target[len(target)-1]; last.IsContext(1) {
-		if unsigned, err = last.Children(); err != nil {
-			return nil, err
-		}
-		if len(unsigned) >= limits.MaxAttributes {
-			return nil, limited("attribute count")
-		}
-		target = target[:len(target)-1]
-	}
-	var replaced der.Builder
-	replaced.Sequence(func(b *der.Builder) {
-		for _, e := range target {
-			b.Raw(e.Raw)
-		}
-		b.SetOf(der.ClassContext, 1, func(b *der.Builder) {
-			for _, e := range unsigned {
-				b.Raw(e.Raw)
-			}
-			attributeSet(b, Attribute{Type: OIDAttributeCountersignature, Values: [][]byte{counter}})
-		})
-	})
-	changed, err := replaced.Bytes()
-	if err != nil {
-		return nil, err
-	}
-
-	// merged returns the members of the [tag] field, if there is one, with
-	// more added.
-	rest := f[3 : len(f)-1]
-	merged := func(tag uint32, more [][]byte) ([][]byte, error) {
-		var out [][]byte
-		for _, e := range rest {
-			if e.IsContext(tag) {
-				items, err := e.Children()
-				if err != nil {
-					return nil, err
-				}
-				for _, i := range items {
-					out = append(out, i.Raw)
-				}
-			}
-		}
-		for _, m := range more {
-			if !slices.ContainsFunc(out, func(o []byte) bool { return bytes.Equal(o, m) }) {
-				out = append(out, m)
-			}
-		}
-		return out, nil
-	}
-	var lists [2][][]byte
-	for tag, more := range [][][]byte{certificates, crls} {
-		if lists[tag], err = merged(uint32(tag), more); err != nil {
-			return nil, err
-		}
-	}
-
-	var b der.Builder
-	b.Sequence(func(b *der.Builder) {
-		b.OID(OIDSignedData)
-		b.Explicit(0, func(b *der.Builder) {
-			b.Sequence(func(b *der.Builder) {
-				for _, e := range f[:3] {
-					b.Raw(e.Raw)
-				}
-				for tag, list := range lists {
-					if len(list) > 0 {
-						b.SetOf(der.ClassContext, uint32(tag), func(b *der.Builder) {
-							for _, i := range list {
-								b.Raw(i)
-							}
-						})
-					}
-				}
-				b.Set(func(b *der.Builder) {
-					for i, e := range signers {
-						if i == index {
-							b.Raw(changed)
-						} else {
-							b.Raw(e.Raw)
-						}
-					}
-				})
-			})
-		})
-	})
-	return b.Bytes()
+	return amend(msg, amendment{
+		signer:       index,
+		attributes:   []Attribute{{Type: OIDAttributeCountersignature, Values: [][]byte{counter}}},
+		certificates: certificates, crls: crls,
+	}, limits)
 }

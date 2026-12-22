@@ -3,7 +3,6 @@ package cms
 import (
 	"crypto"
 	"errors"
-	"hash"
 	"io"
 	"slices"
 
@@ -13,13 +12,13 @@ import (
 // hashSet hashes one stream with several algorithms.
 type hashSet struct {
 	kinds []crypto.Hash
-	state []hash.Hash
+	state []summer
 }
 
 func (s *hashSet) add(h crypto.Hash) {
 	if !slices.Contains(s.kinds, h) {
 		s.kinds = append(s.kinds, h)
-		s.state = append(s.state, h.New())
+		s.state = append(s.state, newHash(h))
 	}
 }
 
@@ -175,7 +174,7 @@ func Verify(dst io.Writer, msg io.Reader, opts *VerifyOptions) (*Result, error) 
 	}
 	var hashes hashSet
 	for _, a := range sd.DigestAlgorithms {
-		if h, ok := digestHash(a); ok {
+		if h, ok := signerDigestHash(a); ok {
 			hashes.add(h)
 		}
 	}
