@@ -3,6 +3,7 @@ package openpgp
 // Session keys as recipients receive them (RFC 9580 5.1 and 5.3).
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/aes"
 	"crypto/rand"
@@ -12,6 +13,7 @@ import (
 	"crypto/subtle"
 	"hash"
 	"slices"
+	"sync"
 
 	"recursiveai.org/go/onecrypto/internal/keyapi"
 	"recursiveai.org/go/onecrypto/keywrap"
@@ -21,7 +23,8 @@ import (
 )
 
 // candidate is a session key that may be the message's. When ok is false the
-// key is not meaningful, and nothing observable may depend on why.
+// key is not meaningful, and nothing observable may depend on why, or on ok
+// itself: it is replaced by the stand-in of the same trial.
 type candidate struct {
 	cipher    packet.CipherAlgorithm
 	key       []byte
@@ -35,14 +38,45 @@ type privateOps struct {
 	rsa       *rsa.PrivateKey
 	decrypter crypto.Decrypter
 	agreer    keyapi.KeyAgreer
+	// seed derives the stand-in session keys.
+	seed []byte
+}
+
+// processSeed serves where no private key is at hand to derive from.
+var processSeed = sync.OnceValue(func() []byte {
+	b := make([]byte, sha256.Size)
+	rand.Read(b)
+	return b
+})
+
+// standIn is the session key used when a trial yields none. It depends only on
+// the private key and the encrypted key, so that a message that does not open
+// behaves the same however often it is sent, as one that does would. A random
+// one would tell a sender of crafted RSA values which of them are well padded
+// (RFC 9580 13.5).
+func standIn(seed, recipient, encrypted []byte, c packet.CipherAlgorithm) (candidate, error) {
+	if c == 0 {
+		c = packet.AES256
+	}
+	info := []byte("openpgp stand-in session key")
+	info = append(info, byte(len(recipient)))
+	info = append(info, recipient...)
+	info = append(info, encrypted...)
+	key, err := hkdfKey(sha256.New, seed, nil, info, keySize(c))
+	return candidate{cipher: c, key: key}, err
 }
 
 func opsFor(priv any) (privateOps, error) {
 	if k, ok := priv.(*rsa.PrivateKey); ok {
-		return privateOps{rsa: k}, nil
+		// From the private key, so that every process that holds it answers
+		// alike.
+		d := k.D.FillBytes(make([]byte, k.Size()))
+		defer clear(d)
+		seed := sha256.Sum256(d)
+		return privateOps{rsa: k, seed: seed[:]}, nil
 	}
 	a, err := keyapi.Agreer(priv)
-	return privateOps{agreer: a}, err
+	return privateOps{agreer: a, seed: processSeed()}, err
 }
 
 // sessionValue splits what a public key encrypted: a cipher octet in version
@@ -64,7 +98,7 @@ func sessionValue(m []byte, withCipher bool, keyLen int) (c candidate) {
 }
 
 // rsaSession decrypts a PKCS#1 v1.5 session key. Bad padding is not told apart
-// from a bad value: the result is then random (RFC 9580 13.5).
+// from a bad value: neither yields a key (RFC 9580 13.5).
 func rsaSession(ops privateOps, ciphertext []byte, withCipher bool, keyLen int) candidate {
 	var out candidate
 	if ops.rsa == nil {
@@ -82,10 +116,10 @@ func rsaSession(ops privateOps, ciphertext []byte, withCipher bool, keyLen int) 
 		lengths = []int{16 + 3, 24 + 3, 32 + 3}
 	}
 	for _, n := range lengths {
-		m := make([]byte, n)
-		rand.Read(m)
+		// What bad padding leaves behind: no cipher and no checksum fits it.
+		m := bytes.Repeat([]byte{0xff}, n)
 		// The error is for a ciphertext no padding could make valid, and
-		// leaves m random.
+		// leaves m as it is.
 		_ = rsa.DecryptPKCS1v15SessionKey(rand.Reader, ops.rsa, ciphertext, m)
 		if c := sessionValue(m, withCipher, keyLen); c.ok {
 			out = c

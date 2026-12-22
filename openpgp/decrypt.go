@@ -3,7 +3,7 @@ package openpgp
 import (
 	"bufio"
 	"bytes"
-	"crypto/rand"
+	"crypto/cipher"
 	"errors"
 	"io"
 	"slices"
@@ -170,10 +170,11 @@ func readDataHeader(tag packet.Tag, r io.Reader) (*dataHeader, error) {
 	return h, nil
 }
 
-// sessionKeys returns the session keys that may be the message's. More than
-// one means they have to be told apart by the data. When a key or passphrase
-// was tried and nothing came of it, the answer is a random key, so that the
-// message fails later in the one way a wrong or altered one does.
+// sessionKeys returns the session keys that may be the message's: one for
+// each key or passphrase tried on each packet, the real one or its stand-in.
+// More than one means they have to be told apart by the data, which is the
+// only thing the choice may depend on. A message that opens with none of them
+// fails later in the one way an altered one does.
 func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate, error) {
 	var dataCipher packet.CipherAlgorithm
 	if h.chunked() {
@@ -182,19 +183,21 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 	if k := d.opts.SessionKey; k != nil {
 		return givenKey(k, dataCipher)
 	}
-	var good []candidate
-	var recipient *Key
+	var list []candidate
 	var locked, first error
-	tried := false
-	add := func(c candidate) {
-		tried = true
-		if c.ok && (dataCipher == 0 || c.cipher == dataCipher) && len(c.key) == keySize(c.cipher) {
-			if !slices.ContainsFunc(good, func(g candidate) bool { return g.cipher == c.cipher && bytes.Equal(g.key, c.key) }) {
-				good = append(good, c)
+	add := func(c candidate, seed, recipient, encrypted []byte) error {
+		if !c.ok || dataCipher != 0 && c.cipher != dataCipher || len(c.key) != keySize(c.cipher) || len(c.key) == 0 {
+			s, err := standIn(seed, recipient, encrypted, dataCipher)
+			if err != nil {
+				return err
 			}
-		} else if recipient == nil {
-			recipient = c.recipient
+			s.recipient = c.recipient
+			c = s
 		}
+		if !slices.ContainsFunc(list, func(g candidate) bool { return g.cipher == c.cipher && bytes.Equal(g.key, c.key) }) {
+			list = append(list, c)
+		}
+		return nil
 	}
 	note := func(err error) {
 		if first == nil {
@@ -236,8 +239,7 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 				return nil
 			}
 			c.recipient = k
-			add(c)
-			return nil
+			return add(c, o.seed, k.Fingerprint(), p.Fields)
 		}
 		for _, x := range d.opts.External {
 			if x.Key == nil {
@@ -282,20 +284,18 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 				}
 				continue
 			}
-			add(c)
+			encrypted, err := p.AppendBody(nil)
+			if err != nil {
+				return nil, err
+			}
+			if err := add(c, processSeed(), nil, encrypted); err != nil {
+				return nil, err
+			}
 		}
 	}
 	switch {
-	case len(good) > 0:
-		return good, nil
-	case tried:
-		c := candidate{cipher: dataCipher, recipient: recipient}
-		if c.cipher == 0 {
-			c.cipher = packet.AES256
-		}
-		c.key = make([]byte, keySize(c.cipher))
-		rand.Read(c.key)
-		return []candidate{c}, nil
+	case len(list) > 0:
+		return list, nil
 	case locked != nil:
 		return nil, locked
 	case first != nil:
@@ -389,7 +389,7 @@ func open(h *dataHeader, c candidate, src io.Reader) (io.Reader, error) {
 // message. It only chooses among several keys that could each be the one.
 func plausible(h *dataHeader, c candidate, start []byte) bool {
 	var first [1]byte
-	if h.chunked() || h.version == 0 {
+	if h.chunked() {
 		r, err := open(h, c, bytes.NewReader(start))
 		if err != nil {
 			return false
@@ -398,14 +398,28 @@ func plausible(h *dataHeader, c candidate, start []byte) bool {
 			return false
 		}
 	} else {
-		// The Modification Detection Code cannot be checked on a part.
+		// Neither the Modification Detection Code nor anything else can be
+		// checked on a part. The two repeated octets of the prefix weed out
+		// wrong keys here, where the answer is not reported as an error.
 		n := c.cipher.BlockSize()
-		stream, err := cfbDecrypter(c.cipher, c.key, make([]byte, n))
+		var stream cipher.Stream
+		var err error
+		if h.version == 1 {
+			stream, err = cfbDecrypter(c.cipher, c.key, make([]byte, n))
+		} else {
+			var block legacy.Cipher
+			if block, err = legacyBlock(c.cipher, c.key); err == nil {
+				stream = legacy.NewOpenPGPCFBDecrypter(block)
+			}
+		}
 		if err != nil || len(start) < n+3 {
 			return false
 		}
 		plain := make([]byte, n+3)
 		stream.XORKeyStream(plain, start[:n+3])
+		if plain[n] != plain[n-2] || plain[n+1] != plain[n-1] {
+			return false
+		}
 		first[0] = plain[n+2]
 	}
 	if first[0]&0x80 == 0 {

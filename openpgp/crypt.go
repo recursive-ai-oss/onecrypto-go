@@ -55,7 +55,11 @@ func DecryptBytes(msg []byte, keys Keyring, opts *DecryptOptions) ([]byte, *Decr
 // DecryptSessionKey recovers the session key of a message without decrypting
 // its content, which therefore is not checked. So that the answer tells an
 // attacker nothing, a session key packet that does not open with its recipient's
-// key yields a random session key and no error.
+// key yields a stand-in session key and no error: the same one every time for
+// the same key and packet.
+//
+// A DecryptionKey's Decrypter must likewise not answer a badly padded value with
+// bytes that change from call to call; returning an error is enough.
 func DecryptSessionKey(msg io.Reader, keys Keyring, opts *DecryptOptions) (*SessionKey, error) {
 	d := newDecryption(keys, opts)
 	in, err := binaryInput(msg)
