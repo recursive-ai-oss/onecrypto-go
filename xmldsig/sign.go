@@ -47,6 +47,12 @@ type Signer struct {
 	PSS bool
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (Signer) String() string { return "xmldsig.Signer" }
+
+// GoString does the same for %#v.
+func (v Signer) GoString() string { return v.String() }
+
 // Transform is a transform to apply to a reference.
 type Transform struct {
 	// Algorithm is EnvelopedSignature, XPathFilter2, Base64, a

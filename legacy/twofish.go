@@ -21,6 +21,12 @@ type Twofish struct {
 	s []uint32   // the S-box key words, in the order h takes them
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (Twofish) String() string { return "legacy.Twofish" }
+
+// GoString does the same for %#v.
+func (v Twofish) GoString() string { return v.String() }
+
 var _ Cipher = (*Twofish)(nil)
 
 // NewTwofish expands a key of 16, 24 or 32 bytes. Any other length is a

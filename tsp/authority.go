@@ -50,6 +50,12 @@ type Authority struct {
 	AlgorithmPolicy *policy.Policy
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (Authority) String() string { return "tsp.Authority" }
+
+// GoString does the same for %#v.
+func (v Authority) GoString() string { return v.String() }
+
 // Respond answers one request as at now; zero means the present. The response
 // is always one to send, a rejection for a request that cannot be granted.
 // The error says, for the host's log, what went wrong on this side.

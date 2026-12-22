@@ -48,6 +48,12 @@ type eax struct {
 	k1, k2             block // CMAC subkeys
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (eax) String() string { return "EAX" }
+
+// GoString does the same for %#v.
+func (v eax) GoString() string { return v.String() }
+
 // New returns EAX over b with a 16-byte nonce, the length OpenPGP uses, and a
 // 16-byte tag. b must have 16-byte blocks and be safe for concurrent use if the
 // result is to be.
@@ -137,7 +143,7 @@ func (e *eax) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
 		panic("eax: incorrect nonce length")
 	}
 	ret, out := alias.Grow(dst, len(plaintext)+e.tagSize)
-	if alias.InexactOverlap(out, plaintext) {
+	if alias.InexactOverlap(out, plaintext) || alias.AnyOverlap(out, additionalData) {
 		panic("eax: invalid buffer overlap")
 	}
 	s := new(state)
@@ -162,7 +168,7 @@ func (e *eax) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, error
 	e.tag(s, body, additionalData)
 	ok := subtle.ConstantTimeCompare(s.c[:e.tagSize], ciphertext[len(body):]) == 1
 	ret, out := alias.Grow(dst, len(body))
-	if alias.InexactOverlap(out, ciphertext) {
+	if alias.InexactOverlap(out, ciphertext) || alias.AnyOverlap(out, additionalData) {
 		panic("eax: invalid buffer overlap")
 	}
 	if !ok {

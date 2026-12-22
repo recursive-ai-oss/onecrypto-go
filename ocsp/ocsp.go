@@ -60,6 +60,12 @@ type RequestOptions struct {
 	Signature *pkix.SignatureOptions
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (RequestOptions) String() string { return "ocsp.RequestOptions" }
+
+// GoString does the same for %#v.
+func (v RequestOptions) GoString() string { return v.String() }
+
 // CreateRequest asks about certificates that issuer issued. It does not check
 // that it did.
 func CreateRequest(issuer *pkix.Certificate, certificates []*pkix.Certificate, o *RequestOptions) ([]byte, error) {

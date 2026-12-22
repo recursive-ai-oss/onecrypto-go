@@ -20,6 +20,12 @@ type RC2 struct {
 	k [64]uint16
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (RC2) String() string { return "legacy.RC2" }
+
+// GoString does the same for %#v.
+func (v RC2) GoString() string { return v.String() }
+
 var _ Cipher = (*RC2)(nil)
 
 // NewRC2 expands a key of 1 to 128 bytes whose strength is limited to

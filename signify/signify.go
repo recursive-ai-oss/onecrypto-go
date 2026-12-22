@@ -58,6 +58,12 @@ type PrivateKey struct {
 	Signer crypto.Signer
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (PrivateKey) String() string { return "signify.PrivateKey" }
+
+// GoString does the same for %#v.
+func (v PrivateKey) GoString() string { return v.String() }
+
 // split reads the comment line and the base64 line of a signify file and
 // returns what follows them.
 func split(data []byte, size int, what string) (comment string, blob, rest []byte, err error) {

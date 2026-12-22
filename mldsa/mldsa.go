@@ -158,6 +158,12 @@ type PrivateKey struct {
 	s1, s2, t0 []poly // in the NTT domain
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (PrivateKey) String() string { return "ML-DSA private key" }
+
+// GoString does the same for %#v.
+func (v PrivateKey) GoString() string { return v.String() }
+
 // GenerateKey makes a new key from crypto/rand.
 func GenerateKey(params *Parameters) (*PrivateKey, error) {
 	var seed [SeedSize]byte
@@ -322,7 +328,8 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 
 // Sign signs message with sk. opts may be nil or crypto.Hash(0) for a hedged
 // signature of the message with an empty context, or an [*Options]; any other
-// hash is refused, so that a digest is never signed as if it were the message.
+// hash is refused, so that a digest is never signed as if it were the message,
+// and so are the options of another package, whose context would be lost.
 // The rand argument is not used: randomness comes from crypto/rand.
 func (sk *PrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
 	var o Options
@@ -332,10 +339,13 @@ func (sk *PrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) 
 		if opts != nil {
 			o = *opts
 		}
-	default:
-		if opts.HashFunc() != 0 {
+	case crypto.Hash:
+		if opts != 0 {
 			return nil, errs.New(errs.ErrUnsupported, "mldsa: the message must not be hashed; use Options.PreHash for HashML-DSA")
 		}
+	default:
+		// Accepting them would silently drop a context they carry.
+		return nil, errs.New(errs.ErrUnsupported, "mldsa: the options must be nil, crypto.Hash(0) or *Options")
 	}
 	mu, err := sk.pub.mu(message, &o)
 	if err != nil {

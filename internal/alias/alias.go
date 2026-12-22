@@ -9,6 +9,15 @@ func InexactOverlap(x, y []byte) bool {
 	if len(x) == 0 || len(y) == 0 || &x[0] == &y[0] {
 		return false
 	}
+	return AnyOverlap(x, y)
+}
+
+// AnyOverlap reports whether x and y share memory. An AEAD's output must not
+// share any with the additional data, which it may read after writing.
+func AnyOverlap(x, y []byte) bool {
+	if len(x) == 0 || len(y) == 0 {
+		return false
+	}
 	a, b := reflect.ValueOf(x).Pointer(), reflect.ValueOf(y).Pointer()
 	return a < b+uintptr(len(y)) && b < a+uintptr(len(x))
 }

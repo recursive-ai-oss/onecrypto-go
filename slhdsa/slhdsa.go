@@ -226,7 +226,11 @@ func options(opts crypto.SignerOpts) (Options, error) {
 		}
 		return *opts, nil
 	}
-	h := opts.HashFunc()
+	h, ok := opts.(crypto.Hash)
+	if !ok {
+		// Accepting other options would silently drop a context they carry.
+		return Options{}, errs.New(errs.ErrUnsupported, "slhdsa: the options must be nil, a crypto.Hash or *Options")
+	}
 	if h == 0 {
 		return Options{}, nil
 	}
@@ -454,7 +458,8 @@ func (k PrivateKey) String() string { return k.set.String() + " private key" }
 func (k PrivateKey) GoString() string { return k.String() }
 
 // Sign signs message. opts may be nil or crypto.Hash(0) for pure SLH-DSA, a
-// crypto.Hash for HashSLH-DSA over that hash's digest, or an [*Options].
+// crypto.Hash for HashSLH-DSA over that hash's digest, or an [*Options]. The
+// options of another package are refused rather than losing their context.
 //
 // Unless Options.Deterministic is set, n bytes of randomness are read from
 // random, or from crypto/rand if random is nil.

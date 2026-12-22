@@ -187,7 +187,7 @@ func (c *ccm) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
 		panic("ccm: message too large for the nonce length")
 	}
 	ret, out := alias.Grow(dst, len(plaintext)+c.tagSize)
-	if alias.InexactOverlap(out, plaintext) {
+	if alias.InexactOverlap(out, plaintext) || alias.AnyOverlap(out, additionalData) {
 		panic("ccm: invalid buffer overlap")
 	}
 	s := new(state)
@@ -211,7 +211,7 @@ func (c *ccm) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, error
 	var tag block
 	copy(tag[:], ciphertext[len(body):])
 	ret, out := alias.Grow(dst, len(body))
-	if alias.InexactOverlap(out, ciphertext) {
+	if alias.InexactOverlap(out, ciphertext) || alias.AnyOverlap(out, additionalData) {
 		panic("ccm: invalid buffer overlap")
 	}
 	s := new(state)

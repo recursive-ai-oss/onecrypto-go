@@ -191,6 +191,12 @@ type Responder struct {
 	Signature *pkix.SignatureOptions
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (Responder) String() string { return "ocsp.Responder" }
+
+// GoString does the same for %#v.
+func (v Responder) GoString() string { return v.String() }
+
 // Respond answers one request as at now; zero means the present. The response
 // is always one to send, an error response for a request that cannot be
 // served. The error says, for the host's log, what went wrong on this side.

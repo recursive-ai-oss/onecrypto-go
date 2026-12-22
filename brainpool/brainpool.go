@@ -149,6 +149,12 @@ type PrivateKey struct {
 	d   []byte
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (PrivateKey) String() string { return "Brainpool private key" }
+
+// GoString does the same for %#v.
+func (v PrivateKey) GoString() string { return v.String() }
+
 func newPrivateKey(curve *Curve, d []byte) *PrivateKey {
 	c := curve.c()
 	q := c.BaseMult(d)

@@ -39,6 +39,12 @@ var errOpen = errs.New(errs.ErrTampered, "chacha20poly1305: message authenticati
 
 type aead struct{ key [KeySize]byte }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (aead) String() string { return "ChaCha20-Poly1305" }
+
+// GoString does the same for %#v.
+func (v aead) GoString() string { return v.String() }
+
 // New returns ChaCha20-Poly1305 with a 32-byte key, which is copied. The result
 // is safe for concurrent use.
 //
@@ -86,7 +92,7 @@ func (a *aead) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
 		panic("chacha20poly1305: message too large")
 	}
 	ret, out := alias.Grow(dst, len(plaintext)+Overhead)
-	if alias.InexactOverlap(out, plaintext) {
+	if alias.InexactOverlap(out, plaintext) || alias.AnyOverlap(out, additionalData) {
 		panic("chacha20poly1305: invalid buffer overlap")
 	}
 	body := out[:len(plaintext)]
@@ -113,7 +119,7 @@ func (a *aead) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, erro
 	tag(&s, &t, body, additionalData)
 	ok := subtle.ConstantTimeCompare(t[:], ciphertext[len(body):]) == 1
 	ret, out := alias.Grow(dst, len(body))
-	if alias.InexactOverlap(out, ciphertext) {
+	if alias.InexactOverlap(out, ciphertext) || alias.AnyOverlap(out, additionalData) {
 		panic("chacha20poly1305: invalid buffer overlap")
 	}
 	if !ok {

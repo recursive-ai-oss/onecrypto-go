@@ -144,6 +144,12 @@ type DecapsulationKey struct {
 	backend mlkembackend.Decapsulator
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (DecapsulationKey) String() string { return "ML-KEM decapsulation key" }
+
+// GoString does the same for %#v.
+func (v DecapsulationKey) GoString() string { return v.String() }
+
 // GenerateKey makes a new key from crypto/rand.
 func GenerateKey(params *Parameters) (*DecapsulationKey, error) {
 	var seed [SeedSize]byte

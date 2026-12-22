@@ -81,6 +81,12 @@ type PrivateKeyInfo struct {
 	PublicKey []byte
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (PrivateKeyInfo) String() string { return "pkcs8.PrivateKeyInfo" }
+
+// GoString does the same for %#v.
+func (v PrivateKeyInfo) GoString() string { return v.String() }
+
 // Parse reads an unencrypted PrivateKeyInfo, DER or BER. It reads a key of
 // any algorithm; [PrivateKeyInfo.Key] says whether it can be used.
 func Parse(data []byte) (*PrivateKeyInfo, error) { return Options{}.Parse(data) }
