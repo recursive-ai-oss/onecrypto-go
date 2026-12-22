@@ -1,6 +1,11 @@
 package pkix
 
-import "recursiveai.org/go/onecrypto/internal/errs"
+import (
+	"bytes"
+
+	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/internal/errs"
+)
 
 // PrepareMessage chooses how key signs message, a DER SEQUENCE such as the
 // signed part of an OCSP message, and returns the state to sign it from. The
@@ -35,4 +40,19 @@ func (p *Prepared) CompleteMessage(signature []byte) (AlgorithmIdentifier, error
 		return AlgorithmIdentifier{}, err
 	}
 	return p.algorithm, nil
+}
+
+// AlgorithmDER returns the encoding of the AlgorithmIdentifier the prepared
+// signature will stand beside.
+func (p *Prepared) AlgorithmDER() ([]byte, error) {
+	return encode("algorithm identifier", func(b *der.Builder) error {
+		writeAlgorithm(b, p.algorithm)
+		return nil
+	})
+}
+
+// AlgorithmParameters returns the encoding of the parameters of the
+// AlgorithmIdentifier, nil if it has none.
+func (p *Prepared) AlgorithmParameters() ([]byte, error) {
+	return bytes.Clone(p.algorithm.Parameters), nil
 }
