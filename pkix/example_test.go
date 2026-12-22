@@ -3,7 +3,9 @@ package pkix_test
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/asn1"
 	"fmt"
+	"recursiveai.org/go/onecrypto/policy"
 	"time"
 
 	"recursiveai.org/go/onecrypto/pkix"
@@ -75,4 +77,16 @@ func ExampleCreateAttributeCertificate() {
 	}
 	fmt.Println(a.Holder.EntityName[0].Text, a.Attributes[0].Type)
 	// Output: jane@example.org 2.5.4.72
+}
+
+func ExampleCheckSignatureAlgorithm() {
+	key, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	alg := pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 3, 101, 112}}
+	d, err := pkix.CheckSignatureAlgorithm(policy.CNSA2(), alg, key, policy.Verify, time.Time{})
+	fmt.Println(d.Verdict, err)
+	// Output: flagged <nil>
 }
