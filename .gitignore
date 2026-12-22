@@ -1,0 +1,14 @@
+# Build and test output
+/.cache/
+/out/
+*.test
+*.out
+*.prof
+*.exe
+
+# Local files
+go.work
+go.work.sum
+*.swp
+*~
+.DS_Store
