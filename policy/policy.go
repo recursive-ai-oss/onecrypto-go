@@ -43,6 +43,13 @@ const (
 	SHAKE256 Algorithm = "SHAKE256"
 )
 
+// Brainpool key types (RFC 5639).
+const (
+	BrainpoolP256r1 Algorithm = "brainpoolP256r1"
+	BrainpoolP384r1 Algorithm = "brainpoolP384r1"
+	BrainpoolP512r1 Algorithm = "brainpoolP512r1"
+)
+
 // Key types.
 const (
 	RSA       Algorithm = "RSA"
@@ -58,10 +65,6 @@ const (
 	MLKEM1024 Algorithm = "ML-KEM-1024"
 	MLDSA65   Algorithm = "ML-DSA-65"
 	MLDSA87   Algorithm = "ML-DSA-87"
-
-	BrainpoolP256r1 Algorithm = "brainpoolP256r1"
-	BrainpoolP384r1 Algorithm = "brainpoolP384r1"
-	BrainpoolP512r1 Algorithm = "brainpoolP512r1"
 )
 
 // Ciphers.
