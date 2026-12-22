@@ -6,7 +6,9 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
@@ -18,9 +20,11 @@ import (
 func unsound(s *packet.Signature, typ packet.SignatureType, n int) []*packet.Framed {
 	var out []*packet.Framed
 	for i := range n {
-		c := *s
-		c.Type, c.HashPrefix = typ, [2]byte{byte(i), byte(i >> 8)}
-		out = append(out, &packet.Framed{Packet: &c})
+		// A new value: one copied would be written with the bytes it was read
+		// from.
+		out = append(out, &packet.Framed{Packet: &packet.Signature{Version: s.Version, Type: typ, Algorithm: s.Algorithm,
+			Hash: s.Hash, Salt: s.Salt, Hashed: s.Hashed, Unhashed: s.Unhashed, MPIs: s.MPIs, Raw: s.Raw,
+			HashPrefix: [2]byte{byte(i), byte(i >> 8)}}})
 	}
 	return out
 }
@@ -125,9 +129,32 @@ func TestMergeBounds(t *testing.T) {
 	// An incoming copy over its bound is refused, not cut short.
 	clean := copyOf(nil)
 	before := octetsOf(t, clean.packets)
-	err := clean.Merge(copyOf(unsound(direct, packet.SigDirectKey, maxMergeChecks+1)))
+	err := clean.Merge(copyOf(unsound(direct, packet.SigDirectKey, maxMergeChecks+2)))
 	if !errors.Is(err, onecrypto.ErrLimit) || !bytes.Equal(before, octetsOf(t, clean.packets)) {
 		t.Error(err)
+	}
+	// But for its revocations, which junk ahead of them does not keep out.
+	served := copyOf(append(unsound(direct, packet.SigDirectKey, maxMergeChecks+2), revoked.packets[1]))
+	if err := served.AddUserID("b <b@example.org>", nil); err != nil {
+		t.Fatal(err)
+	}
+	err = clean.Merge(served)
+	if !errors.Is(err, onecrypto.ErrLimit) {
+		t.Fatal(err)
+	}
+	if !clean.Primary.State(timeOf(c.Primary.Public.Created+60), nil).Revoked {
+		t.Error("the revocation is lost")
+	}
+	if len(clean.UserIDs) != 1 || len(clean.packets) != len(c.packets)+1 {
+		t.Error("more than the revocation was added")
+	}
+	// Nor does such a copy bring its secret keys.
+	public, err := c.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := public.Merge(served); !errors.Is(err, onecrypto.ErrLimit) || public.HasSecret() {
+		t.Error("secret keys added:", err)
 	}
 }
 
@@ -144,6 +171,93 @@ func TestLocalNotExported(t *testing.T) {
 		if n := len(c.UserIDs[0].Signatures); n != want || c.HasSecret() {
 			t.Error(n, "signatures, want", want)
 		}
+	}
+}
+
+// The revocation of a local certification is local too.
+func TestLocalRevocationNotExported(t *testing.T) {
+	a := newCertificate(t, Curve25519)
+	const id = "a <a@example.org>"
+	for name, local := range map[string][]bool{"local": {true}, "exportable": {false}, "both": {true, false}} {
+		b := newCertificate(t, Curve25519)
+		for _, l := range local {
+			if err := a.Certify(b, id, &EditOptions{Certification: &Certification{Local: l}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := a.RevokeCertification(b, id, RevocationReason{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		c, err := b.Public()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, sig := range c.UserIDs[0].Signatures {
+			if sig.Type == packet.SigCertificationRevocation {
+				n++
+			}
+		}
+		want := 1
+		if name == "local" {
+			want = 0
+		}
+		if n != want {
+			t.Error(name, n, "revocations exported, want", want)
+		}
+	}
+}
+
+// Reading a certificate verifies nothing with its key; judging does, once, and
+// only for a key worth the cost.
+func TestJunkFoundWhenJudged(t *testing.T) {
+	c, err := newCertificate(t, Curve25519).Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	added := []*packet.Framed{{Packet: &packet.UserID{ID: []byte("added by anyone")}}}
+	data := octetsOf(t, c.packets, added, unsound(c.UserIDs[0].Signatures[0], packet.SigPositiveCertification, maxSelfChecks+1))
+	read := func() *Certificate {
+		ring, err := ParseCertificates(data, policy.Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ring[0]
+	}
+	got := read()
+	if got.junk.set != nil {
+		t.Fatal("signatures were verified on reading")
+	}
+	var all sync.WaitGroup
+	for range 8 {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			if !usable(got) {
+				t.Error("disabled by junk")
+			}
+		}()
+	}
+	all.Wait()
+	if len(got.junk.set) != maxSelfChecks+1 {
+		t.Error(len(got.junk.set), "marked")
+	}
+
+	// Under a policy that refuses the key, nothing is verified.
+	refused := policy.Standard()
+	refused.Rules[policy.Ed25519] = policy.Rule{New: policy.Rejected, Existing: policy.Rejected}
+	got = read()
+	if got.Primary.State(timeOf(got.Primary.Public.Created+60), refused).Valid || got.junk.set != nil {
+		t.Error("looked for junk under a refused key")
+	}
+
+	// Nor for a key as costly as a stranger cares to make it.
+	modulus := bytes.Repeat([]byte{0xff}, (maxMarkedRSABits+8)/8)
+	got = read()
+	got.Primary.Public.Algorithm = packet.RSA
+	got.Primary.Public.MPIs = []packet.MPI{{Bits: uint16(8 * len(modulus)), Bytes: modulus}, {Bits: 17, Bytes: []byte{1, 0, 1}}}
+	if got.junkAmong(policy.Standard(), time.Now()) != nil || got.junk.set != nil {
+		t.Error("looked for junk under a large RSA key")
 	}
 }
 

@@ -78,7 +78,7 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 		switch {
 		case key != nil && !key.Public.Subkey:
 			skipping = false
-			cert = &Certificate{Primary: key}
+			cert = &Certificate{Primary: key, junk: &junkMarks{}}
 			key.cert = cert
 			out = append(out, cert)
 			sigs = &key.Signatures
@@ -129,9 +129,6 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 		}
 		return nil, malformed("certificate: no key")
 	}
-	for _, c := range out {
-		c.markJunk()
-	}
 	return out, nil
 }
 
@@ -167,10 +164,8 @@ func (c *Certificate) public(local bool) (*Certificate, error) {
 	var err error
 	for _, f := range c.packets {
 		p := f.Packet
-		if s, ok := p.(*packet.Signature); ok && !local {
-			if v, ok := s.HashedSubpacket(packet.SubExportable); ok && len(v) > 0 && v[0] == 0 {
-				continue
-			}
+		if s, ok := p.(*packet.Signature); ok && !local && !exportable(s) {
+			continue
 		}
 		if s, ok := p.(*packet.SecretKey); ok {
 			p = &s.PublicKey
@@ -186,6 +181,12 @@ func (c *Certificate) public(local bool) (*Certificate, error) {
 		return nil, err
 	}
 	return r[0], nil
+}
+
+// exportable reports whether s may be given to others (RFC 9580 5.2.3.19).
+func exportable(s *packet.Signature) bool {
+	v, ok := s.HashedSubpacket(packet.SubExportable)
+	return !ok || len(v) == 0 || v[0] != 0
 }
 
 // Key returns the primary key or subkey with the fingerprint or the 8-octet

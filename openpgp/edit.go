@@ -1000,13 +1000,52 @@ func (c *Certificate) Certify(other *Certificate, userID string, opts *EditOptio
 }
 
 // RevokeCertification revokes this certificate's certifications of another's
-// user ID.
+// user ID. When all of them that other holds are local, the revocation is
+// marked as not to be exported too, so that it does not tell others what the
+// certification would not have.
 func (c *Certificate) RevokeCertification(other *Certificate, userID string, reason RevocationReason, opts *EditOptions) error {
 	r, err := revocationReason(reason)
 	if err != nil {
 		return err
 	}
-	return c.certify(other, userID, packet.SigCertificationRevocation, opts, []packet.Subpacket{r})
+	hashed := []packet.Subpacket{r}
+	if other != nil && c.certifiedOnlyLocally(other, userID) {
+		hashed = append(hashed, subpacket(packet.SubExportable, true, 0))
+	}
+	return c.certify(other, userID, packet.SigCertificationRevocation, opts, hashed)
+}
+
+// certifiedOnlyLocally reports whether the certifications this primary key put
+// on the user ID of other are all marked as not to be exported, and there is
+// one. Only those that check count; past the bound, it says no.
+func (c *Certificate) certifiedOnlyLocally(other *Certificate, userID string) bool {
+	u, err := other.userID(userID)
+	if err != nil {
+		return false
+	}
+	pub, err := publicKey(c.Primary.Public)
+	if err != nil {
+		return false
+	}
+	local, checks := false, 0
+	for _, s := range u.Signatures {
+		fps, ids := s.Issuers()
+		if !slices.Contains(certificationTypes, s.Type) ||
+			!slices.ContainsFunc(append(fps, ids...), func(id []byte) bool { return matches(c.Primary, id) }) {
+			continue
+		}
+		if checks++; checks > maxMergeChecks {
+			return false
+		}
+		if !valueHolds(pub, c.Primary.Public, other.Primary, s, nil, u) {
+			continue
+		}
+		if exportable(s) {
+			return false
+		}
+		local = true
+	}
+	return local
 }
 
 // certify puts a signature of this primary key on a user ID of other.
@@ -1105,8 +1144,14 @@ func (c *Certificate) ChangePassphrase(passphrase []byte, opts *EditOptions) err
 //
 // Each copy has its own bound of 8192 such checks. Past it, those of c are
 // kept unchecked, so that nothing it held is lost; a further Merge gets on to
-// them. When other needs more, Merge returns an error matching
-// onecrypto.ErrLimit and changes nothing.
+// them.
+//
+// The revocations of other are checked first. When other needs more checks than
+// the bound, Merge adds of it only its revocations: those in the certificate's
+// name that checked, and those of others, each with the key or user ID it
+// follows. Nothing else of other is added and nothing of c is changed, and
+// Merge returns an error matching onecrypto.ErrLimit. More revocations than the
+// bound, sound or not, can still keep a later one out.
 func (c *Certificate) Merge(other *Certificate) error {
 	if other == nil || !bytes.Equal(c.Primary.fingerprint, other.Primary.fingerprint) {
 		return errs.New(errs.ErrWrongKey, "openpgp: not a copy of the same certificate")
@@ -1123,51 +1168,102 @@ func (c *Certificate) Merge(other *Certificate) error {
 	byID := map[string]*component{}
 	for _, x := range mine {
 		byID[x.id] = x
-		x.sigs = slices.DeleteFunc(x.sigs, func(f *packet.Framed) bool { return !own.keeps(x, f) })
 	}
+	// What other would add, and to which component.
+	type addition struct {
+		to *component
+		f  *packet.Framed
+	}
+	var list []addition
+	var fresh []*component
+	secrets := map[*component]*packet.Framed{} // heads that gain secret data
+	have := map[*component]map[string]bool{}
 	for _, y := range theirs {
 		x := byID[y.id]
 		if x == nil {
-			y.sigs = slices.DeleteFunc(y.sigs, func(f *packet.Framed) bool { return !incoming.keeps(y, f) })
-			byID[y.id] = y
-			mine = addComponent(mine, y)
-			continue
-		}
-		if _, ok := x.head.Packet.(*packet.PublicKey); ok {
+			x = &component{head: y.head, id: y.id}
+			byID[y.id] = x
+			fresh = append(fresh, x)
+		} else if _, ok := x.head.Packet.(*packet.PublicKey); ok {
 			if _, ok := y.head.Packet.(*packet.SecretKey); ok {
-				x.head = y.head
+				secrets[x] = y.head
 			}
 		}
-		have := map[string]bool{}
-		for _, f := range x.sigs {
-			b, err := f.Packet.AppendBody(nil)
-			if err != nil {
-				return err
+		if have[x] == nil {
+			have[x] = map[string]bool{}
+			for _, f := range x.sigs {
+				b, err := f.Packet.AppendBody(nil)
+				if err != nil {
+					return err
+				}
+				have[x][string(b)] = true
 			}
-			have[string(b)] = true
 		}
 		for _, f := range y.sigs {
 			b, err := f.Packet.AppendBody(nil)
 			if err != nil {
 				return err
 			}
-			if !have[string(b)] {
-				have[string(b)] = true
-				if !incoming.keeps(x, f) {
-					continue
-				}
-				x.sigs = append(x.sigs, f)
+			if !have[x][string(b)] {
+				have[x][string(b)] = true
+				list = append(list, addition{x, f})
+			}
+		}
+	}
+	// Revocations first, so that nothing else uses up the bound ahead of them.
+	kept := make([]bool, len(list))
+	for _, revocations := range []bool{true, false} {
+		for i, a := range list {
+			if isRevocation(a.f) == revocations {
+				kept[i], _ = incoming.keeps(a.to, a.f)
 			}
 		}
 	}
 	if incoming.over {
+		// Only the revocations, onto c as it was.
+		for i, a := range list {
+			kept[i] = kept[i] && isRevocation(a.f)
+		}
+		if !slices.Contains(kept, true) {
+			return limited("merged self-signature count")
+		}
+	} else {
+		for x, head := range secrets {
+			x.head = head
+		}
+		for _, x := range mine {
+			x.sigs = slices.DeleteFunc(x.sigs, func(f *packet.Framed) bool {
+				ok, past := own.keeps(x, f)
+				return !ok && !past
+			})
+		}
+	}
+	for i, a := range list {
+		if kept[i] {
+			a.to.sigs = append(a.to.sigs, a.f)
+		}
+	}
+	for _, x := range fresh {
+		if !incoming.over || len(x.sigs) > 0 {
+			mine = addComponent(mine, x)
+		}
+	}
+	if err := c.replace(flatten(mine)); err != nil {
+		return err
+	}
+	if incoming.over {
 		return limited("merged self-signature count")
 	}
-	return c.replace(flatten(mine))
+	return nil
+}
+
+func isRevocation(f *packet.Framed) bool {
+	s, ok := f.Packet.(*packet.Signature)
+	return ok && (s.Type == packet.SigKeyRevocation || s.Type == packet.SigSubkeyRevocation || s.Type == packet.SigCertificationRevocation)
 }
 
 // maxMergeChecks bounds the signatures verified of one copy in a Merge, and
-// of one certificate by markJunk.
+// of one certificate by findJunk.
 const maxMergeChecks = 8192
 
 // selfFilter tells the self-signatures that check from those anyone could
@@ -1187,12 +1283,13 @@ func newSelfFilter(c *Certificate) *selfFilter {
 	return &selfFilter{judge: judge{cert: c}, pub: pub}
 }
 
-// keeps reports whether the signature packet f of the component x stays. One
-// past the bound stays, and sets over.
-func (o *selfFilter) keeps(x *component, f *packet.Framed) bool {
+// keeps reports whether the signature packet f of the component x checks or
+// needs no check. past means that the bound was reached before it could be
+// checked, and sets over.
+func (o *selfFilter) keeps(x *component, f *packet.Framed) (ok, past bool) {
 	s, ok := f.Packet.(*packet.Signature)
 	if !ok || o.pub == nil || !o.judge.selfSignature(s) {
-		return true
+		return true, false
 	}
 	var sub *Key
 	var user *UserID
@@ -1211,7 +1308,7 @@ func (o *selfFilter) keeps(x *component, f *packet.Framed) bool {
 	case *packet.UserAttribute:
 		user = &UserID{Attribute: p}
 	default:
-		return true
+		return true, false
 	}
 	var judged bool
 	switch {
@@ -1223,19 +1320,24 @@ func (o *selfFilter) keeps(x *component, f *packet.Framed) bool {
 		judged = s.Type == packet.SigDirectKey || s.Type == packet.SigKeyRevocation
 	}
 	if !judged {
-		return true
+		return true, false
 	}
 	if o.checks >= maxMergeChecks {
 		o.over = true
-		return true
+		return false, true
 	}
 	o.checks++
-	return o.checksOut(s, sub, user)
+	return o.checksOut(s, sub, user), false
 }
 
 func (o *selfFilter) checksOut(s *packet.Signature, sub *Key, user *UserID) bool {
-	primary := o.judge.cert.Primary.Public
-	if !versionsMatch(primary.Version, s.Version) || s.Algorithm != primary.Algorithm {
+	return valueHolds(o.pub, o.judge.cert.Primary.Public, o.judge.cert.Primary, s, sub, user)
+}
+
+// valueHolds reports whether the value of s checks under the signer's key over
+// the primary key and the subkey or user ID. No policy is applied.
+func valueHolds(pub crypto.PublicKey, signer *packet.PublicKey, primary *Key, s *packet.Signature, sub *Key, user *UserID) bool {
+	if !versionsMatch(signer.Version, s.Version) || s.Algorithm != signer.Algorithm {
 		return false
 	}
 	info, ok := hashFor(s.Hash)
@@ -1243,7 +1345,7 @@ func (o *selfFilter) checksOut(s *packet.Signature, sub *Key, user *UserID) bool
 	if !ok || err != nil {
 		return false
 	}
-	data, err := signedKey(o.judge.cert.Primary, s, sub, user)
+	data, err := signedKey(primary, s, sub, user)
 	if err != nil {
 		return false
 	}
@@ -1253,7 +1355,7 @@ func (o *selfFilter) checksOut(s *packet.Signature, sub *Key, user *UserID) bool
 	}
 	digest := h.Sum(nil)
 	return digest[0] == s.HashPrefix[0] && digest[1] == s.HashPrefix[1] &&
-		signatureHolds(o.pub, primary, s, info, digest) == nil
+		signatureHolds(pub, signer, s, info, digest) == nil
 }
 
 // Armored returns the certificate in ASCII armor, as a private key block when
