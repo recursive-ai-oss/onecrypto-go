@@ -8,6 +8,8 @@ var (
 	ErrNoSignatures = errs.New(errs.ErrFormat, "openpgp: no signatures, nothing was verified")
 )
 
+var errNoSigningKey = errs.New(errs.ErrPolicy, "openpgp: no key of the certificate may sign")
+
 func malformed(what string) error { return errs.New(errs.ErrFormat, "openpgp: malformed "+what) }
 
 func unsupported(what string) error {

@@ -55,6 +55,8 @@ const (
 	MLKEM1024 Algorithm = "ML-KEM-1024"
 	MLDSA65   Algorithm = "ML-DSA-65"
 	MLDSA87   Algorithm = "ML-DSA-87"
+	// DSA is read only.
+	DSA Algorithm = "DSA"
 )
 
 // Ciphers.
@@ -428,6 +430,7 @@ func Standard() *Policy {
 		MD5:       {New: Rejected, Existing: Rejected, Reason: "MD5 collisions are practical", Reference: refMD5},
 		AES128CBC: cbc, AES192CBC: cbc, AES256CBC: cbc,
 		TripleDESCBC: legacy, RC2CBC: legacy,
+		DSA:  {New: Rejected, Existing: Flagged, Reason: "DSA is withdrawn for new signatures", Reference: "FIPS 186-5"},
 		P224: {New: Flagged, Existing: Accepted, Reason: "below 128-bit security", Reference: "NIST SP 800-57 Part 1"},
 	}}
 	for _, a := range []Algorithm{SHA224, SHA256, SHA384, SHA512, SHA3_256, SHA3_384, SHA3_512, SHAKE256,
