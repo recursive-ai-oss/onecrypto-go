@@ -14,6 +14,7 @@ import (
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/pqkey"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/x448"
 )
@@ -117,7 +118,15 @@ func (o Options) parseEC(data []byte) (ecPrivateKey, error) {
 
 // Key returns the key as *rsa.PrivateKey, *ecdsa.PrivateKey,
 // ed25519.PrivateKey, *ecdh.PrivateKey (X25519), ed448.PrivateKey,
-// *x448.PrivateKey or *brainpool.PrivateKey.
+// *x448.PrivateKey, *brainpool.PrivateKey, *mldsa.PrivateKey,
+// *mlkem.DecapsulationKey, *slhdsa.PrivateKey, *composite.PrivateKey or
+// *composite.DecapsulationKey.
+//
+// The parameters of a post-quantum key have to be absent. An ML-DSA or ML-KEM
+// key that carries both a seed and an expanded key is refused unless they
+// agree. HSS, XMSS and XMSS^MT private keys are never returned: they are safe
+// to use only with a record of the signatures already made, which this format
+// does not hold. Import them with their own packages and a state store.
 //
 // An RSASSA-PSS or RSAES-OAEP key is returned as an *rsa.PrivateKey, without
 // the restriction to that scheme; [PrivateKeyInfo.Algorithm] keeps it. Keys
@@ -125,6 +134,9 @@ func (o Options) parseEC(data []byte) (ecPrivateKey, error) {
 // onecrypto.ErrUnsupported.
 func (k *PrivateKeyInfo) Key() (crypto.PrivateKey, error) {
 	alg := k.Algorithm
+	if a := pqkey.ByOID(alg.Algorithm); a != nil {
+		return k.postQuantum(a)
+	}
 	switch id := alg.Algorithm; {
 	case isRSA(id):
 		if id.Equal(oidRSA) && !alg.HasNullOrNoParameters() {
@@ -225,8 +237,10 @@ func ParsePrivateKey(data []byte) (crypto.PrivateKey, error) {
 }
 
 // Marshal encodes a private key as an unencrypted PrivateKeyInfo. It takes
-// the types [PrivateKeyInfo.Key] returns and NIST curve *ecdh.PrivateKey
-// values. Keys held in hardware or a service cannot be written.
+// the types [PrivateKeyInfo.Key] returns, NIST curve *ecdh.PrivateKey values
+// and the ML-KEM keys of crypto/mlkem. An ML-DSA or ML-KEM key is written as
+// its seed, or expanded if it has none; [MarshalForm] chooses. Keys held in
+// hardware or a service cannot be written.
 func Marshal(key crypto.PrivateKey) ([]byte, error) {
 	var (
 		alg            asn1.ObjectIdentifier
@@ -263,7 +277,10 @@ func Marshal(key crypto.PrivateKey) ([]byte, error) {
 		}
 		alg = oidEC
 	default:
-		return nil, unusable("private key type")
+		var err error
+		if alg, secret, err = marshalPostQuantum(key, FormDefault); err != nil {
+			return nil, err
+		}
 	}
 	k, err := build(alg, params, secret)
 	if err != nil {
@@ -281,7 +298,8 @@ func octetString(v []byte) []byte {
 
 // MarshalPublicKey encodes a public key as a SubjectPublicKeyInfo. It takes
 // what x509.MarshalPKIXPublicKey takes, ed448.PublicKey, *x448.PublicKey and
-// *brainpool.PublicKey.
+// *brainpool.PublicKey, and the public keys of the mldsa, mlkem, slhdsa,
+// composite, lms (HSS) and xmss packages and of crypto/mlkem.
 func MarshalPublicKey(pub crypto.PublicKey) ([]byte, error) {
 	var (
 		alg         asn1.ObjectIdentifier
@@ -301,6 +319,9 @@ func MarshalPublicKey(pub crypto.PublicKey) ([]byte, error) {
 		params, _ = curve.Bytes()
 		alg, key = oidEC, k.Bytes()
 	default:
+		if a, encoded, ok := pqkey.Encode(pub); ok {
+			return publicKeyInfo(a.OID, nil, encoded)
+		}
 		out, err := x509.MarshalPKIXPublicKey(pub)
 		if err != nil {
 			return nil, errs.Wrap(errs.ErrUnsupported, "pkcs8: cannot encode the public key", err)

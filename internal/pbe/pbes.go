@@ -16,6 +16,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/legacy"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/scrypt"
@@ -32,6 +33,8 @@ var (
 	oidPBEWithSHA1AndDES = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 10}
 	oidP12With3KeyDES    = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 1, 3}
 	oidP12With2KeyDES    = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 1, 4}
+	oidP12With128BitRC2  = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 1, 5}
+	oidP12With40BitRC2   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 1, 6}
 
 	oidHMACWithSHA1 = asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 7}
 	oidDESEDE3CBC   = asn1.ObjectIdentifier{1, 2, 840, 113549, 3, 7}
@@ -109,11 +112,15 @@ func Decrypt(m *Meter, alg pkix.AlgorithmIdentifier, ciphertext []byte, pw Passw
 	case id.Equal(oidPBEWithSHA1AndDES):
 		return decryptPBES1(m, sha1.New, alg.Parameters, ciphertext, pw.UTF8, plain)
 	case id.Equal(oidP12With3KeyDES):
-		return decryptP12(m, 24, alg.Parameters, ciphertext, pw, plain)
+		return decryptP12(m, 24, tripleDES, alg.Parameters, ciphertext, pw, plain)
 	case id.Equal(oidP12With2KeyDES):
-		return decryptP12(m, 16, alg.Parameters, ciphertext, pw, plain)
+		return decryptP12(m, 16, tripleDES, alg.Parameters, ciphertext, pw, plain)
+	case id.Equal(oidP12With128BitRC2):
+		return decryptP12(m, 16, rc2, alg.Parameters, ciphertext, pw, plain)
+	case id.Equal(oidP12With40BitRC2):
+		return decryptP12(m, 5, rc2, alg.Parameters, ciphertext, pw, plain)
 	}
-	// RC2 and RC4 schemes are not read yet; they would be added here.
+	// The RC4 schemes are not read; they would be added here.
 	return nil, unsupported("encryption scheme " + alg.Algorithm.String())
 }
 
@@ -320,7 +327,7 @@ func decryptPBES2(m *Meter, params, ciphertext, password []byte, plain func([]by
 		return nil, errs.Wrap(errs.ErrPolicy, "onecrypto: cipher not available", err)
 	}
 	if !c.gcm {
-		return decryptCBC(block, iv, ciphertext, plain)
+		return decryptCBC(cipher.NewCBCDecrypter(block, iv), ciphertext, plain)
 	}
 	var aead cipher.AEAD
 	if len(iv) == 12 {
@@ -400,7 +407,7 @@ func decryptPBES1(m *Meter, newHash func() hash.Hash, params, ciphertext, passwo
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrPolicy, "onecrypto: DES not available", err)
 	}
-	return decryptCBC(block, dk[8:16], ciphertext, plain)
+	return decryptCBC(cipher.NewCBCDecrypter(block, dk[8:16]), ciphertext, plain)
 }
 
 func orMalformed(err error) error {
@@ -430,8 +437,35 @@ func saltAndCount(m *Meter, params []byte) ([]byte, int64, error) {
 	return salt, n, m.Iterations(n)
 }
 
-// decryptP12 is the triple DES scheme of RFC 7292 C; keyLen 16 means two-key.
-func decryptP12(m *Meter, keyLen int, params, ciphertext []byte, pw Password, plain func([]byte) bool) ([]byte, error) {
+// tripleDES is CBC decryption with a key of 24 bytes, or of 16 for two-key
+// triple DES.
+func tripleDES(key, iv []byte) (cipher.BlockMode, error) {
+	var k [24]byte
+	defer clear(k[:])
+	if len(key) == 16 {
+		copy(k[copy(k[:], key):], key)
+	} else {
+		copy(k[:], key)
+	}
+	block, err := des.NewTripleDESCipher(k[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewCBCDecrypter(block, iv), nil
+}
+
+// rc2 is CBC decryption for reading old files. The schemes of RFC 7292 C limit
+// the strength of the key to its length.
+func rc2(key, iv []byte) (cipher.BlockMode, error) {
+	c, err := legacy.NewRC2(key, 8*len(key))
+	if err != nil {
+		return nil, err
+	}
+	return legacy.NewCBCDecrypter(c, iv)
+}
+
+// decryptP12 is the block cipher schemes of RFC 7292 C.
+func decryptP12(m *Meter, keyLen int, newMode func(key, iv []byte) (cipher.BlockMode, error), params, ciphertext []byte, pw Password, plain func([]byte) bool) ([]byte, error) {
 	salt, iterations, err := saltAndCount(m, params)
 	if err != nil {
 		return nil, err
@@ -444,16 +478,13 @@ func decryptP12(m *Meter, keyLen int, params, ciphertext []byte, pw Password, pl
 	}
 	for _, bmp := range candidates {
 		key := P12Derive(sha1.New, bmp, salt, P12Key, iterations, keyLen)
-		if keyLen == 16 {
-			key = append(key, key[:8]...)
-		}
 		iv := P12Derive(sha1.New, bmp, salt, P12IV, iterations, des.BlockSize)
-		block, err := des.NewTripleDESCipher(key)
+		mode, err := newMode(key, iv)
 		clear(key)
 		if err != nil {
-			return nil, errs.Wrap(errs.ErrPolicy, "onecrypto: triple DES not available", err)
+			return nil, errs.Wrap(errs.ErrPolicy, "onecrypto: cipher not available", err)
 		}
-		if out, err := decryptCBC(block, iv, ciphertext, plain); err != ErrDecrypt {
+		if out, err := decryptCBC(mode, ciphertext, plain); err != ErrDecrypt {
 			return out, err
 		}
 	}
@@ -462,13 +493,13 @@ func decryptP12(m *Meter, keyLen int, params, ciphertext []byte, pw Password, pl
 
 // decryptCBC decrypts and removes the padding of RFC 8018 6.1.1, looking at
 // the padding in constant time.
-func decryptCBC(block cipher.Block, iv, ciphertext []byte, plain func([]byte) bool) ([]byte, error) {
-	bs := block.BlockSize()
+func decryptCBC(mode cipher.BlockMode, ciphertext []byte, plain func([]byte) bool) ([]byte, error) {
+	bs := mode.BlockSize()
 	if len(ciphertext) == 0 || len(ciphertext)%bs != 0 {
 		return nil, ErrDecrypt
 	}
 	out := make([]byte, len(ciphertext))
-	cipher.NewCBCDecrypter(block, iv).CryptBlocks(out, ciphertext)
+	mode.CryptBlocks(out, ciphertext)
 	n, ok := unpad(out, bs)
 	if ok != 1 || !plain(out[:n]) {
 		clear(out)

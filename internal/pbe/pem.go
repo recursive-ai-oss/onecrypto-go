@@ -56,5 +56,5 @@ func DecryptPEM(dekInfo string, body, password []byte, plain func([]byte) bool) 
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrPolicy, "onecrypto: cipher not available", err)
 	}
-	return decryptCBC(block, iv, body, plain)
+	return decryptCBC(cipher.NewCBCDecrypter(block, iv), body, plain)
 }

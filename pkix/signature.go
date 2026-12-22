@@ -15,12 +15,17 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/brainpool"
+	"recursiveai.org/go/onecrypto/composite"
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/pqkey"
 	"recursiveai.org/go/onecrypto/internal/rsapss"
+	"recursiveai.org/go/onecrypto/lms"
 	"recursiveai.org/go/onecrypto/mldsa"
 	"recursiveai.org/go/onecrypto/policy"
+	"recursiveai.org/go/onecrypto/slhdsa"
+	"recursiveai.org/go/onecrypto/xmss"
 )
 
 var (
@@ -29,9 +34,6 @@ var (
 	oidMGF1          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 8}
 	oidRSAPSS        = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 10}
 	oidEd25519       = asn1.ObjectIdentifier{1, 3, 101, 112}
-	oidMLDSA44       = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 17}
-	oidMLDSA65       = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}
-	oidMLDSA87       = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 19}
 )
 
 type signatureKind uint8
@@ -42,9 +44,9 @@ const (
 	kindECDSA
 	kindEd25519
 	kindEd448
-	kindMLDSA44
-	kindMLDSA65
-	kindMLDSA87
+	// kindPostQuantum is the algorithms of package pqkey: the message is
+	// signed whole and the key and the signature have one identifier.
+	kindPostQuantum
 )
 
 // signatureAlgorithms lists the signature algorithms of certificates, requests,
@@ -75,10 +77,6 @@ var signatureAlgorithms = []struct {
 	{asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 12}, kindECDSA, crypto.SHA3_512},
 	{oidEd25519, kindEd25519, 0},
 	{oidEd448, kindEd448, 0},
-	// RFC 9881 2: pure ML-DSA, no parameters.
-	{oidMLDSA44, kindMLDSA44, 0},
-	{oidMLDSA65, kindMLDSA65, 0},
-	{oidMLDSA87, kindMLDSA87, 0},
 }
 
 var hashOIDs = []struct {
@@ -102,6 +100,7 @@ type scheme struct {
 	hash crypto.Hash
 	mgf  crypto.Hash
 	salt int
+	oid  asn1.ObjectIdentifier // kindPostQuantum only
 }
 
 func schemeOf(a AlgorithmIdentifier) (scheme, error) {
@@ -118,6 +117,13 @@ func schemeOf(a AlgorithmIdentifier) (scheme, error) {
 			return scheme{}, malformed("signature algorithm parameters")
 		}
 		return scheme{kind: s.kind, hash: s.hash}, nil
+	}
+	if pq := pqkey.ByOID(a.Algorithm); pq != nil && pq.Signs {
+		// RFC 9881 2, RFC 9909 3, RFC 9802 4: the parameters are absent.
+		if a.Parameters != nil {
+			return scheme{}, malformed("signature algorithm parameters")
+		}
+		return scheme{kind: kindPostQuantum, oid: pq.OID}, nil
 	}
 	return scheme{}, errs.New(errs.ErrUnsupported, "pkix: signature algorithm "+a.Algorithm.String()+" not supported")
 }
@@ -212,7 +218,7 @@ type VerifyOptions struct {
 type SignatureInfo struct {
 	// Algorithm is the signature algorithm.
 	Algorithm asn1.ObjectIdentifier
-	// Hash is 0 for Ed25519 and Ed448.
+	// Hash is 0 for Ed25519, Ed448 and the post-quantum algorithms.
 	Hash crypto.Hash
 	// Flagged holds what the policy allows but considers weak; report it.
 	Flagged []policy.Decision
@@ -279,16 +285,6 @@ func (p PublicKeyInfo) Verify(alg AlgorithmIdentifier, signed, signature []byte,
 	return info, nil
 }
 
-func mldsaKind(k *mldsa.PublicKey) signatureKind {
-	switch k.Parameters() {
-	case mldsa.MLDSA44():
-		return kindMLDSA44
-	case mldsa.MLDSA65():
-		return kindMLDSA65
-	}
-	return kindMLDSA87
-}
-
 // signingKey returns the key, if it may make signatures of the scheme.
 func (p PublicKeyInfo) signingKey(s scheme) (crypto.PublicKey, error) {
 	mismatch := errs.New(errs.ErrWrongKey, "pkix: the key does not fit the signature algorithm")
@@ -327,8 +323,9 @@ func (p PublicKeyInfo) signingKey(s scheme) (crypto.PublicKey, error) {
 		fits = s.kind == kindEd25519
 	case ed448.PublicKey:
 		fits = s.kind == kindEd448
-	case *mldsa.PublicKey:
-		fits = s.kind == mldsaKind(key.(*mldsa.PublicKey))
+	default:
+		// One identifier for both, so a key signs with its parameter set only.
+		fits = s.kind == kindPostQuantum && p.Algorithm.Algorithm.Equal(s.oid)
 	}
 	if !fits {
 		return nil, mismatch
@@ -361,6 +358,16 @@ func (s scheme) check(key crypto.PublicKey, signed, signature []byte) (bool, err
 		return ed448.Verify(k, message, signature), nil
 	case *mldsa.PublicKey:
 		return mldsa.Verify(k, message, signature, nil) == nil, nil
+	case *slhdsa.PublicKey:
+		return slhdsa.Verify(k, message, signature, nil) == nil, nil
+	case *composite.PublicKey:
+		return composite.Verify(k, message, signature, nil) == nil, nil
+	case lms.HSSPublicKey:
+		return lms.VerifyHSS(k, message, signature) == nil, nil
+	case xmss.PublicKey:
+		return xmss.Verify(k, message, signature) == nil, nil
+	case xmss.MTPublicKey:
+		return xmss.VerifyMT(k, message, signature) == nil, nil
 	}
 	return false, errs.New(errs.ErrUnsupported, "pkix: key type cannot verify")
 }

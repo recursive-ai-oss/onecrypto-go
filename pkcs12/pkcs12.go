@@ -7,8 +7,8 @@
 // integrity or privacy are not read.
 //
 // The integrity of a file is checked before anything in it is decrypted or
-// read. New files use AES, SHA-256 and random salts; triple DES is read and
-// never written.
+// read. New files use AES, SHA-256 and random salts; triple DES and RC2 are read
+// and never written.
 //
 // A [File] holds private keys and secrets: do not log it.
 package pkcs12

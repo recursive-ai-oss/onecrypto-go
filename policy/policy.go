@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/brainpool"
+	"recursiveai.org/go/onecrypto/composite"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/lms"
@@ -302,6 +303,15 @@ func (p *Policy) CheckKey(pub crypto.PublicKey, use Use, at time.Time) Decision 
 // Algorithm for a type it does not know.
 func KeyAlgorithm(pub crypto.PublicKey) Algorithm {
 	switch k := pub.(type) {
+	// The composite keys of package composite go by the names of their drafts.
+	case *composite.PublicKey:
+		if k != nil {
+			return Algorithm(k.Algorithm().String())
+		}
+	case *composite.EncapsulationKey:
+		if k != nil {
+			return Algorithm(k.Algorithm().String())
+		}
 	case *rsa.PublicKey:
 		if k != nil && k.N != nil {
 			return RSA
@@ -583,6 +593,13 @@ func Standard() *Policy {
 		DSA:  {New: Rejected, Existing: Flagged, Reason: "DSA is withdrawn for new signatures", Reference: "FIPS 186-5"},
 		P224: {New: Flagged, Existing: Accepted, Reason: "below 128-bit security", Reference: "NIST SP 800-57 Part 1"},
 	}}
+	// The composites of package composite, under the names of their drafts.
+	for _, a := range composite.SignatureAlgorithms() {
+		p.Rules[Algorithm(a.String())] = ok
+	}
+	for _, a := range composite.KEMAlgorithms() {
+		p.Rules[Algorithm(a.String())] = ok
+	}
 	for _, a := range []Algorithm{SHA224, SHA256, SHA384, SHA512, SHA3_256, SHA3_384, SHA3_512, SHAKE256,
 		RSA, P256, P384, P521, Ed25519, Ed448, X25519, X448, MLKEM768, MLKEM1024, MLDSA65, MLDSA87,
 		AES128GCM, AES192GCM, AES256GCM, AES128CCM, AES192CCM, AES256CCM, ChaCha20Poly1305,
