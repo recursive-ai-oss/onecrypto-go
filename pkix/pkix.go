@@ -34,6 +34,7 @@ import (
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/pqkey"
 	"recursiveai.org/go/onecrypto/x448"
 )
 
@@ -318,6 +319,13 @@ var (
 // ownKey reads the keys the standard library has no type for. ok is false for
 // every other key.
 func (p PublicKeyInfo) ownKey() (key crypto.PublicKey, ok bool, err error) {
+	if a := pqkey.ByOID(p.Algorithm.Algorithm); a != nil {
+		if p.Algorithm.Parameters != nil {
+			return nil, true, malformed("public key: parameters")
+		}
+		k, err := a.Public(p.PublicKey)
+		return k, true, err
+	}
 	switch a := p.Algorithm; {
 	case a.Algorithm.Equal(oidEd448), a.Algorithm.Equal(oidX448):
 		// RFC 8410 section 3: the parameters are absent.

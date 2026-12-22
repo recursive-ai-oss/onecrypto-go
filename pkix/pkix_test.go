@@ -100,6 +100,13 @@ func FuzzParseCertificate(f *testing.F) {
 	for _, b := range certFiles(f) {
 		f.Add(b)
 	}
+	for _, name := range []string{"mldsa", "mlkem", "hss", "xmss", "xmssmt"} {
+		b, err := os.ReadFile("testdata/" + name + ".cert.der")
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(b)
+	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		c, err := pkix.ParseCertificate(data)
 		if err != nil {

@@ -30,3 +30,19 @@
 | `x25519.pub.der` | `420a7806332cd3fec840780e82ee8f4d4712e548fbced7834da70691a19d4acc` |
 | `x448.key.der` | `15ba0bea6f078599f1e3fe61806b95699c4d7602748735c5b8c95834beb0861d` |
 | `x448.pub.der` | `a25e00f5accf2f72d19438fe257219333b3d0334176e0d972bf6ee19c45bc99b` |
+
+## Post-quantum
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `mldsa-seed.der` | ML-DSA-44 private key, seed form: RFC 9881 appendix C, https://www.rfc-editor.org/rfc/rfc9881.txt, sha256 20ae3b519bc69e32989fa6e625ab8746453eddf457e20ddbfd79d841a44237a2 (IETF Trust Legal Provisions) | `c823cb6a31172daa8af670a22c0f049af972bf1cb39a4a95971aa8c0c659dff4` |
+| `mldsa-expanded.der` | ML-DSA-44 private key, expanded form: RFC 9881 appendix C, https://www.rfc-editor.org/rfc/rfc9881.txt, sha256 20ae3b519bc69e32989fa6e625ab8746453eddf457e20ddbfd79d841a44237a2 (IETF Trust Legal Provisions) | `35cb529103b3a9ed502fecb438a671ff11bb05fb4afa99301d06240883a74106` |
+| `mldsa-both.der` | ML-DSA-44 private key, both form: RFC 9881 appendix C, https://www.rfc-editor.org/rfc/rfc9881.txt, sha256 20ae3b519bc69e32989fa6e625ab8746453eddf457e20ddbfd79d841a44237a2 (IETF Trust Legal Provisions) | `e355e29f28e537fcf3aff28354016415146d7f801a57136c241bb6e9addfaa30` |
+| `mldsa-inconsistent-1.der` | inconsistent key, example 1: RFC 9881 appendix C, https://www.rfc-editor.org/rfc/rfc9881.txt, sha256 20ae3b519bc69e32989fa6e625ab8746453eddf457e20ddbfd79d841a44237a2 (IETF Trust Legal Provisions) | `a2cf7a6f0389b4d1be8c1bd5e46da0eb5cc2bc787c3f9b2ec050f19ee0d42c01` |
+| `mldsa-inconsistent-2.der` | inconsistent key, example 2: RFC 9881 appendix C, https://www.rfc-editor.org/rfc/rfc9881.txt, sha256 20ae3b519bc69e32989fa6e625ab8746453eddf457e20ddbfd79d841a44237a2 (IETF Trust Legal Provisions) | `9f258d3fed62e43a772ae43e40b76019e73b4032ea08c548410b64d2c68f4278` |
+| `mldsa-inconsistent-3.der` | inconsistent key, example 3: RFC 9881 appendix C, https://www.rfc-editor.org/rfc/rfc9881.txt, sha256 20ae3b519bc69e32989fa6e625ab8746453eddf457e20ddbfd79d841a44237a2 (IETF Trust Legal Provisions) | `3d6f7b341a6833bce053c0e17a4c8c787cc12e0f4964a87370b26ee8e58dc6d5` |
+| `mlkem-seed.der` | ML-KEM-512 private key, seed form: RFC 9935 appendix C, https://www.rfc-editor.org/rfc/rfc9935.txt, sha256 9a369bca93a613d0b89b8f4ed119ba9ded91c00acd97ae5b9a2f9b3f02e49b4f (IETF Trust Legal Provisions) | `0fc934e3fb800359c219f4ede9fe4a1ae14018a20db779dcbaf2c8aba4fd6156` |
+| `mlkem-expanded.der` | ML-KEM-512 private key, expanded form: RFC 9935 appendix C, https://www.rfc-editor.org/rfc/rfc9935.txt, sha256 9a369bca93a613d0b89b8f4ed119ba9ded91c00acd97ae5b9a2f9b3f02e49b4f (IETF Trust Legal Provisions) | `38be7feecbbe6e6e466a0d7b5bb53e09040c3678e22fb2c0772c701c2372c858` |
+| `mlkem-both.der` | ML-KEM-512 private key, both form: RFC 9935 appendix C, https://www.rfc-editor.org/rfc/rfc9935.txt, sha256 9a369bca93a613d0b89b8f4ed119ba9ded91c00acd97ae5b9a2f9b3f02e49b4f (IETF Trust Legal Provisions) | `8426d7497a2ff1a4854b7d1ece4e8f976c721f314c3f653189f8e4b2a2bc5b0d` |
+| `mlkem-inconsistent-1.der` | inconsistent key, example 1: RFC 9935 appendix C, https://www.rfc-editor.org/rfc/rfc9935.txt, sha256 9a369bca93a613d0b89b8f4ed119ba9ded91c00acd97ae5b9a2f9b3f02e49b4f (IETF Trust Legal Provisions) | `f73ef6705d273582c71e086f8c5124a54709f7cb38c3df6893635888e06986b7` |
+| `mlkem-inconsistent-3.der` | inconsistent key, example 3: RFC 9935 appendix C, https://www.rfc-editor.org/rfc/rfc9935.txt, sha256 9a369bca93a613d0b89b8f4ed119ba9ded91c00acd97ae5b9a2f9b3f02e49b4f (IETF Trust Legal Provisions) | `d46441fb4354c3e4851bb30968ffe1af12497c683978e3fcebc197106e2f44a2` |

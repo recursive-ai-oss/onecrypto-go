@@ -16,6 +16,7 @@ import (
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/pqkey"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/x448"
 )
@@ -49,7 +50,11 @@ func NewPublicKeyInfo(pub crypto.PublicKey) (PublicKeyInfo, error) {
 		}
 		return ParsePublicKeyInfo(raw)
 	default:
-		return PublicKeyInfo{}, unsupported
+		a, encoded, ok := pqkey.Encode(pub)
+		if !ok {
+			return PublicKeyInfo{}, unsupported
+		}
+		id, key = a.OID, encoded
 	}
 	raw, err := encode("public key", func(b *der.Builder) error {
 		b.Sequence(func(b *der.Builder) {
@@ -82,7 +87,17 @@ const (
 	KeyEd448   KeyType = "ed448"
 	KeyX25519  KeyType = "x25519"
 	KeyX448    KeyType = "x448"
-	KeyUnknown KeyType = "unknown"
+	// The post-quantum families. The parameter set is in the algorithm
+	// identifier or, for the hash-based ones, in the key.
+	KeyMLDSA          KeyType = pqkey.MLDSA
+	KeyMLKEM          KeyType = pqkey.MLKEM
+	KeySLHDSA         KeyType = pqkey.SLHDSA
+	KeyCompositeMLDSA KeyType = pqkey.CompositeMLDSA
+	KeyCompositeMLKEM KeyType = pqkey.CompositeMLKEM
+	KeyHSSLMS         KeyType = pqkey.HSS
+	KeyXMSS           KeyType = pqkey.XMSS
+	KeyXMSSMT         KeyType = pqkey.XMSSMT
+	KeyUnknown        KeyType = "unknown"
 )
 
 var oidX25519 = asn1.ObjectIdentifier{1, 3, 101, 110}
@@ -109,6 +124,9 @@ func (p PublicKeyInfo) KeyType() KeyType {
 			return t.kind
 		}
 	}
+	if a := pqkey.ByOID(p.Algorithm.Algorithm); a != nil {
+		return KeyType(a.Family)
+	}
 	return KeyUnknown
 }
 
@@ -131,7 +149,8 @@ var curveBits = map[string]int{
 }
 
 // Bits returns the size of the key: the modulus of an RSA key, the field of a
-// curve, or the length of an Edwards or Montgomery key. It is 0 when unknown.
+// curve, or the length of an Edwards or Montgomery key. It is 0 when unknown and
+// for the post-quantum keys, whose strength is not a length.
 func (p PublicKeyInfo) Bits() int {
 	switch p.KeyType() {
 	case KeyRSA, KeyRSAPSS, KeyRSAOAEP:
@@ -246,9 +265,13 @@ func chooseScheme(key PublicKeyInfo, pub crypto.PublicKey, o SignatureOptions) (
 	case ed448.PublicKey:
 		s.kind = kindEd448
 	default:
-		return s, none, errs.New(errs.ErrUnsupported, "pkix: key type cannot sign")
+		a, _, ok := pqkey.Encode(pub)
+		if !ok || !a.Signs {
+			return s, none, errs.New(errs.ErrUnsupported, "pkix: key type cannot sign")
+		}
+		s.kind, s.oid = kindPostQuantum, a.OID
 	}
-	if o.PSS && s.kind != kindPSS || h != 0 && (s.kind == kindEd25519 || s.kind == kindEd448) {
+	if o.PSS && s.kind != kindPSS || h != 0 && (s.kind == kindEd25519 || s.kind == kindEd448 || s.kind == kindPostQuantum) {
 		return s, none, mismatch
 	}
 	s.hash = h
@@ -272,6 +295,9 @@ func chooseScheme(key PublicKeyInfo, pub crypto.PublicKey, o SignatureOptions) (
 			return s, none, err
 		}
 		return s, a, nil
+	}
+	if s.kind == kindPostQuantum {
+		return s, AlgorithmIdentifier{Algorithm: s.oid}, nil
 	}
 	for _, a := range signatureAlgorithms {
 		if a.kind == s.kind && a.hash == h {
@@ -368,7 +394,8 @@ type Prepared struct {
 func (p *Prepared) Message() []byte { return bytes.Clone(p.tbs) }
 
 // ToSign returns what a crypto.Signer is given: the digest of the message for
-// RSA and ECDSA, the message itself for Ed25519 and Ed448.
+// RSA and ECDSA, the message itself for Ed25519, Ed448 and the post-quantum
+// algorithms.
 func (p *Prepared) ToSign() []byte {
 	if p.scheme.hash == 0 {
 		return bytes.Clone(p.tbs)

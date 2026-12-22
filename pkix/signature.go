@@ -15,11 +15,17 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/brainpool"
+	"recursiveai.org/go/onecrypto/composite"
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/pqkey"
 	"recursiveai.org/go/onecrypto/internal/rsapss"
+	"recursiveai.org/go/onecrypto/lms"
+	"recursiveai.org/go/onecrypto/mldsa"
 	"recursiveai.org/go/onecrypto/policy"
+	"recursiveai.org/go/onecrypto/slhdsa"
+	"recursiveai.org/go/onecrypto/xmss"
 )
 
 var (
@@ -38,6 +44,9 @@ const (
 	kindECDSA
 	kindEd25519
 	kindEd448
+	// kindPostQuantum is the algorithms of package pqkey: the message is
+	// signed whole and the key and the signature have one identifier.
+	kindPostQuantum
 )
 
 // signatureAlgorithms lists the signature algorithms of certificates, requests,
@@ -91,6 +100,7 @@ type scheme struct {
 	hash crypto.Hash
 	mgf  crypto.Hash
 	salt int
+	oid  asn1.ObjectIdentifier // kindPostQuantum only
 }
 
 func schemeOf(a AlgorithmIdentifier) (scheme, error) {
@@ -107,6 +117,13 @@ func schemeOf(a AlgorithmIdentifier) (scheme, error) {
 			return scheme{}, malformed("signature algorithm parameters")
 		}
 		return scheme{kind: s.kind, hash: s.hash}, nil
+	}
+	if pq := pqkey.ByOID(a.Algorithm); pq != nil && pq.Signs {
+		// RFC 9881 2, RFC 9909 3, RFC 9802 4: the parameters are absent.
+		if a.Parameters != nil {
+			return scheme{}, malformed("signature algorithm parameters")
+		}
+		return scheme{kind: kindPostQuantum, oid: pq.OID}, nil
 	}
 	return scheme{}, errs.New(errs.ErrUnsupported, "pkix: signature algorithm "+a.Algorithm.String()+" not supported")
 }
@@ -201,7 +218,7 @@ type VerifyOptions struct {
 type SignatureInfo struct {
 	// Algorithm is the signature algorithm.
 	Algorithm asn1.ObjectIdentifier
-	// Hash is 0 for Ed25519 and Ed448.
+	// Hash is 0 for Ed25519, Ed448 and the post-quantum algorithms.
 	Hash crypto.Hash
 	// Flagged holds what the policy allows but considers weak; report it.
 	Flagged []policy.Decision
@@ -306,6 +323,9 @@ func (p PublicKeyInfo) signingKey(s scheme) (crypto.PublicKey, error) {
 		fits = s.kind == kindEd25519
 	case ed448.PublicKey:
 		fits = s.kind == kindEd448
+	default:
+		// One identifier for both, so a key signs with its parameter set only.
+		fits = s.kind == kindPostQuantum && p.Algorithm.Algorithm.Equal(s.oid)
 	}
 	if !fits {
 		return nil, mismatch
@@ -336,6 +356,18 @@ func (s scheme) check(key crypto.PublicKey, signed, signature []byte) (bool, err
 		return ed25519.Verify(k, message, signature), nil
 	case ed448.PublicKey:
 		return ed448.Verify(k, message, signature), nil
+	case *mldsa.PublicKey:
+		return mldsa.Verify(k, message, signature, nil) == nil, nil
+	case *slhdsa.PublicKey:
+		return slhdsa.Verify(k, message, signature, nil) == nil, nil
+	case *composite.PublicKey:
+		return composite.Verify(k, message, signature, nil) == nil, nil
+	case lms.HSSPublicKey:
+		return lms.VerifyHSS(k, message, signature) == nil, nil
+	case xmss.PublicKey:
+		return xmss.Verify(k, message, signature) == nil, nil
+	case xmss.MTPublicKey:
+		return xmss.VerifyMT(k, message, signature) == nil, nil
 	}
 	return false, errs.New(errs.ErrUnsupported, "pkix: key type cannot verify")
 }

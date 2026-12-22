@@ -199,6 +199,9 @@ func FuzzParse(f *testing.F) {
 	f.Add(read(f, "p256.dek.pem"))
 	f.Add(read(f, "p256.sec1.der"))
 	f.Add(read(f, "rsa.pkcs1.der"))
+	for _, name := range []string{"mldsa-seed", "mldsa-both", "mlkem-seed", "mlkem-expanded"} {
+		f.Add(read(f, name+".der"))
+	}
 	// Small costs keep each run short.
 	o := pkcs8.Options{Limits: policy.Limits{MaxContentSize: 1 << 16, MaxPBKDF2Iterations: 2048, MaxScryptWork: 1 << 14}}
 	f.Fuzz(func(t *testing.T, data []byte) {
