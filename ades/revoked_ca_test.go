@@ -134,15 +134,16 @@ func TestRevokedCAWithStuffing(t *testing.T) {
 				d, m, store = stuff(doc, frag), r.stuffCMS(t, message), r.stuffStore()
 			}
 			x, err := one(t, d, r.options(allow))
-			if err == nil || x.Indication == ades.TotalPassed {
-				t.Error("XAdES", allow, stuffed, x.Indication, x.SubIndication)
+			// The caller's list is read whatever the signature carries.
+			if err == nil || x.Indication == ades.TotalPassed || x.Revocation != ades.RevocationRevoked {
+				t.Error("XAdES", allow, stuffed, x.Indication, x.SubIndication, x.Revocation)
 			}
 			c, err := ades.VerifyCAdES(m, nil, r.options(allow))
-			if c == nil || err == nil || c.Signatures[0].Indication == ades.TotalPassed {
+			if c == nil || err == nil || c.Signatures[0].Indication == ades.TotalPassed || c.Signatures[0].Revocation != ades.RevocationRevoked {
 				t.Error("CAdES", allow, stuffed, err)
 			}
 			p, err := ades.VerifyPAdES([]ades.PDFSignature{pdfSignature(contents, []byte(invoice))}, store, r.options(allow))
-			if p == nil || err == nil || p.Signatures[0].Indication == ades.TotalPassed {
+			if p == nil || err == nil || p.Signatures[0].Indication == ades.TotalPassed || p.Signatures[0].Revocation != ades.RevocationRevoked {
 				t.Error("PAdES", allow, stuffed, err)
 			}
 		}
@@ -214,4 +215,57 @@ func stuffStamped(t *testing.T, doc []byte, fragment string) []byte {
 		t.Fatal("no unsigned properties")
 	}
 	return []byte(strings.Replace(string(doc), end, inner+end, 1))
+}
+
+// A signature that carries copies of the caller's own lists does not make them
+// count as carried: they keep the room of what the caller gives.
+func TestRevokedCAWithCopiedLists(t *testing.T) {
+	r := newRevokedCA(t)
+	leaf, err := r.inter.IssueSigner("signer@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := cms.Signer{Key: leaf.PrivateKey, Certificate: certificate(t, leaf.Certificate),
+		Chain: []*x509.Certificate{certificate(t, r.inter.Certificate)}}
+	message, err := ades.SignCAdES(context.Background(), []byte(invoice), signer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The junk comes first, ahead of the copies.
+	lists := append(append([][]byte{}, r.junkCRLs[:250]...), r.crls...)
+	message, err = cms.Augment(message, cms.Additions{Certificates: r.junkCerts, CRLs: lists}, policyLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := ades.VerifyCAdES(message, nil, r.options(true))
+	if res == nil || err == nil || res.Signatures[0].Revocation != ades.RevocationRevoked {
+		t.Error(err)
+	}
+}
+
+// A list of the caller that cannot be checked leaves the status open, although
+// an older one that can says good, and no option accepts that.
+func TestUncheckedListIsNotAccepted(t *testing.T) {
+	p := newPKI(t)
+	doc := p.sign(t, invoice, nil)
+	revoked, err := p.ca.Revoke(1, p.id.Certificate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ecdsa-with-SHA256 becomes an identifier that names nothing.
+	algorithm := []byte{0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02}
+	unknown := bytes.ReplaceAll(revoked.Raw, algorithm, append(algorithm[:len(algorithm)-1:len(algorithm)-1], 0x09))
+	if bytes.Equal(unknown, revoked.Raw) {
+		t.Fatal("no algorithm identifier")
+	}
+	o := p.trust()
+	o.AllowUnknownRevocation = true
+	if _, err := one(t, doc, o); err != nil {
+		t.Fatal(err)
+	}
+	o.CRLs = append(o.CRLs, unknown)
+	s, err := one(t, doc, o)
+	if err == nil || s.Indication != ades.Indeterminate || s.Revocation != ades.RevocationUnknown {
+		t.Error(err, s.Indication, s.SubIndication, s.Revocation)
+	}
 }

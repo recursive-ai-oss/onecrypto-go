@@ -19,6 +19,7 @@ import (
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/xmldsig"
 )
 
@@ -131,7 +132,11 @@ func (r *PAdESResult) ValidationData() (PDFStore, error) {
 		if e := r.Signatures[i].Error; e != nil {
 			return PDFStore{}, e
 		}
-		m, err := c.validationData(i)
+		// A budget of this call: a result may be read from several goroutines.
+		opts, exam := *c.opts, *c
+		opts.budget = validate.NewBudget(0, 0)
+		exam.opts, exam.val = &opts, newValidator(&opts, c.ev)
+		m, err := exam.validationData(i)
 		if err != nil {
 			return PDFStore{}, err
 		}

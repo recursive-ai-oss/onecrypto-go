@@ -11,6 +11,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/pkix/validate"
 )
 
 type cadesAugmenter struct {
@@ -116,6 +117,7 @@ func (a *cadesAugmenter) examine(value []byte) (*cadesExam, int, error) {
 		a.reset()
 	}
 	o := a.verify
+	o.budget = validate.NewBudget(0, 0)
 	a.doc.stamps = 0
 	c, err := a.doc.examine(a.doc.sd.Signers[i], &o, a.given)
 	return c, i, err

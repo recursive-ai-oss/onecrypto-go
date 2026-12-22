@@ -85,6 +85,7 @@ import (
 	"recursiveai.org/go/onecrypto/ades/trustlist"
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/xmldsig"
 )
@@ -361,6 +362,10 @@ type VerifyOptions struct {
 	// some data files are under a time-stamp alone, which anyone can add; they
 	// are still listed in ASiCResult.TimestampOnly.
 	AllowTimestampOnlyFiles bool
+
+	// budget bounds the path validations of one document together. It is made
+	// for each call.
+	budget *validate.Budget
 }
 
 func (o *VerifyOptions) skew() time.Duration {
@@ -383,6 +388,9 @@ func (o *VerifyOptions) clone() VerifyOptions {
 	}
 	if c.Time.IsZero() {
 		c.Time = time.Now()
+	}
+	if c.budget == nil {
+		c.budget = validate.NewBudget(0, 0)
 	}
 	return c
 }
