@@ -33,6 +33,34 @@
 // hold. [Indication] sums them up. Missing information is Indeterminate, never
 // TotalPassed.
 //
+// # Using a result
+//
+// A nil error says that each signature is sound and its signer trusted. It
+// does not say that any signature signs the content that matters to you:
+//
+//   - Ask [XAdESSignature.Covers] about an element, or read what was signed
+//     from the Element or Data of a reference. A file of a package is signed
+//     only when a valid entry of a Manifest or a reference of SignedInfo names
+//     it; a part that nobody lists is unsigned. Only the Manifest elements that
+//     a reference of SignedInfo signs, itself or as children of a signed
+//     Object, are looked at.
+//   - Do not read signed values again from the raw bytes, with this or another
+//     parser: content can be put inside a Signature element without breaking
+//     it. [xmldsig.Element.Contains] is not a test of what is signed.
+//   - A Resolver is given URIs chosen by whoever made the document, before any
+//     question of trust is decided. Map them only to the entries of the
+//     package, open no files or connections for them, and bound what you
+//     return, as your Transforms should bound their output.
+//   - No extended key usage is asked of the signer: any certificate under Roots
+//     with a key usage that allows signing passes, that of a TLS server
+//     included. Give Roots that are meant for document signing. Anchors taken
+//     from an operating system lose the restrictions it puts on each.
+//   - Proofs are believed as they are: give only evidence of your own, never a
+//     date from the document.
+//   - With Trusted Lists, look at Used and Expired of each list's Outcome: an
+//     expired national list is still used, so fetch lists over a channel that
+//     cannot hand you an old one.
+//
 // # What is not checked
 //
 // Time-stamps on data objects, counter-signatures, the contents of a signature
@@ -271,10 +299,14 @@ type VerifyOptions struct {
 	// Transforms implements further transforms, as in
 	// [xmldsig.VerifyOptions].
 	Transforms map[string]xmldsig.TransformFunc
-	// RequireManifests fails a signature with a signed ds:Manifest in which a
-	// reference does not check out. By default the entries are only reported,
-	// as XML Signature 1.1 section 5.1 leaves them to the application.
-	RequireManifests bool
+	// AllowBrokenManifests accepts a signature with a signed ds:Manifest in
+	// which a reference does not check out, or cannot be read for want of a
+	// Resolver or a transform. By default such a signature does not pass:
+	// package formats such as OOXML sign all their content through a Manifest.
+	// XML Signature 1.1 section 5.1 leaves the judgement to the application;
+	// with this set, look at the Valid field of each entry of
+	// Signature.Manifests.
+	AllowBrokenManifests bool
 	// Limits bounds the XML reader.
 	Limits xmldsig.Limits
 

@@ -450,7 +450,7 @@ func (c *examination) collect() error {
 func (c *examination) integrity() {
 	o := &xmldsig.VerifyOptions{
 		Policy: c.opts.Policy, Time: c.opts.Time, Resolver: c.opts.Resolver, Transforms: c.opts.Transforms,
-		AllowBrokenManifests: !c.opts.RequireManifests,
+		AllowBrokenManifests: c.opts.AllowBrokenManifests,
 	}
 	if c.signer != nil {
 		o.Keys = []crypto.PublicKey{c.signer.key}
@@ -475,24 +475,46 @@ func (c *examination) integrity() {
 		c.fail(TotalFailed, FormatFailure, s.Error)
 		return
 	}
-	external := e.Reference >= 0 && e.Reference < len(s.References) &&
-		s.References[e.Reference].URI != "" && s.References[e.Reference].URI[0] != '#'
+	if e.Rule != "manifest" {
+		var r *xmldsig.Reference
+		if e.Reference >= 0 && e.Reference < len(s.References) {
+			r = s.References[e.Reference]
+		}
+		c.failed(e.Rule, r, s.Error)
+		return
+	}
+	// Each entry that failed counts, so that one that could not be read does
+	// not hide one that does not match.
+	for _, m := range s.Manifests {
+		for _, r := range m.References {
+			var entry *xmldsig.Error
+			if errors.As(r.Error, &entry) {
+				c.failed(entry.Rule, r, r.Error)
+			}
+		}
+	}
+}
+
+// failed records what the failure of a rule of xmldsig means. r is the
+// reference concerned, nil when the failure is of the signature itself.
+func (c *examination) failed(rule string, r *xmldsig.Reference, err error) {
+	external := r != nil && r.URI != "" && r.URI[0] != '#'
 	switch {
-	case e.Rule == "policy" || e.Rule == "signature-algorithm" || e.Rule == "digest-algorithm":
-		c.fail(Indeterminate, CryptoConstraintsFailure, s.Error)
-	case e.Rule == "signer-key":
+	case rule == "policy" || rule == "signature-algorithm" || rule == "digest-algorithm":
+		c.fail(Indeterminate, CryptoConstraintsFailure, err)
+	case rule == "signer-key":
 		c.out.Integrity = NotChecked
-		c.fail(Indeterminate, NoSigningCertificateFound, s.Error)
-	case e.Rule == "dereference" && external && !errors.Is(s.Error, errs.ErrTampered) && !errors.Is(s.Error, errs.ErrLimit):
-		c.fail(Indeterminate, SignedDataNotFound, s.Error)
-	case e.Rule == "digest" || e.Rule == "manifest":
-		c.fail(TotalFailed, HashFailure, s.Error)
-	case e.Rule == "signature-value":
-		c.fail(TotalFailed, SigCryptoFailure, s.Error)
+		c.fail(Indeterminate, NoSigningCertificateFound, err)
+	case rule == "dereference" && external && !errors.Is(err, errs.ErrTampered) && !errors.Is(err, errs.ErrLimit):
+		c.fail(Indeterminate, SignedDataNotFound, err)
+	case rule == "digest":
+		c.fail(TotalFailed, HashFailure, err)
+	case rule == "signature-value":
+		c.fail(TotalFailed, SigCryptoFailure, err)
 		// Nothing shows which key, if any, made the value.
 		c.valueFailed = true
 	default:
-		c.fail(TotalFailed, FormatFailure, s.Error)
+		c.fail(TotalFailed, FormatFailure, err)
 	}
 }
 

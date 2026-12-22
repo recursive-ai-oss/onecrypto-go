@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"crypto/subtle"
 	"crypto/x509"
+	"errors"
 	"math/big"
 	"slices"
 	"strconv"
@@ -527,7 +528,7 @@ func (v *verifier) signature(index int, n *xmltree.Node) *Signature {
 			return reject(i, e)
 		}
 	}
-	if e := v.manifests(r, n); e != nil {
+	if e := v.manifests(index, r, n); e != nil {
 		return reject(-1, e)
 	}
 	r.Valid = true
@@ -562,7 +563,7 @@ func (v *verifier) reference(ref *reference, sig *xmltree.Node, out *Reference) 
 
 // manifests checks the entries of the Manifest elements that a reference of
 // SignedInfo signs, directly or as children of a signed Object.
-func (v *verifier) manifests(r *Signature, sig *xmltree.Node) *ruleError {
+func (v *verifier) manifests(index int, r *Signature, sig *xmltree.Node) *ruleError {
 	const clause = "XML Signature 1.1 section 5.1"
 	seen := map[*xmltree.Node]bool{}
 	var found []Element
@@ -582,7 +583,16 @@ func (v *verifier) manifests(r *Signature, sig *xmltree.Node) *ruleError {
 			}
 		}
 	}
+	// The failure reported for the signature is the gravest one: a Manifest
+	// that is not well formed, then an entry that does not match, then one that
+	// could not be checked.
 	var failed *ruleError
+	rank := 0
+	worse := func(e *ruleError, r int) {
+		if r > rank {
+			failed, rank = e, r
+		}
+	}
 	for _, m := range found {
 		id, _ := attribute(m.node, "Id")
 		out := &Manifest{Element: m, ID: id}
@@ -591,9 +601,12 @@ func (v *verifier) manifests(r *Signature, sig *xmltree.Node) *ruleError {
 		if e == nil && len(kids) == 0 {
 			e = broken("structure", clause, "empty Manifest")
 		}
+		if e != nil {
+			worse(e, 3)
+		}
 		for _, k := range kids {
 			if !isDS(k, "Reference") {
-				e = broken("structure", clause, "unexpected element in Manifest")
+				worse(broken("structure", clause, "unexpected element in Manifest"), 3)
 				break
 			}
 			if v.entries++; v.entries > v.limits.MaxManifestReferences {
@@ -619,14 +632,13 @@ func (v *verifier) manifests(r *Signature, sig *xmltree.Node) *ruleError {
 				}
 			}
 			if pe != nil {
-				entry.Error = errs.Wrap(errs.ErrTampered, "xmldsig: manifest entry: "+pe.rule, pe.err)
-				if e == nil {
-					e = pe
+				entry.Error = &Error{index, -1, pe.rule, pe.clause, pe.err}
+				r := 1
+				if errors.Is(pe.err, errs.ErrTampered) {
+					r = 2
 				}
+				worse(&ruleError{"manifest", clause, pe.err}, r)
 			}
-		}
-		if failed == nil {
-			failed = e
 		}
 		// Running out of budget is not a fault of one entry.
 		if v.p.budget < 0 {
@@ -635,9 +647,6 @@ func (v *verifier) manifests(r *Signature, sig *xmltree.Node) *ruleError {
 	}
 	if v.opts.AllowBrokenManifests {
 		return nil
-	}
-	if failed != nil {
-		failed = &ruleError{"manifest", clause, failed.err}
 	}
 	return failed
 }
