@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -298,21 +299,40 @@ func partName(h textproto.MIMEHeader, n int) string {
 	return "part-" + strconv.Itoa(n)
 }
 
-// pdf lists the signatures of a PDF file (ISO 32000-1 12.8): the CMS messages
-// in the Contents strings of its signature dictionaries. It does not decode
-// object streams or encrypted files.
+// pdf lists the signatures of a PDF file. It does not decode object streams
+// or encrypted files.
 func (s *scanner) pdf(it *Item) {
 	if bytes.Contains(it.Data, []byte("/Encrypt")) {
 		s.issue(it.Location, Encrypted, "an encrypted PDF is not read")
 	}
-	if !bytes.Contains(it.Data, []byte("/ByteRange")) {
-		return
+	for _, found := range pdfSignatures(it.Data, s.o.MaxMembers) {
+		if !s.count(it.Location) {
+			return
+		}
+		if err := s.cms(it, found.message, 0); err != nil {
+			s.problem(it.Location, err)
+		}
 	}
-	rest := it.Data
-	for {
+}
+
+type pdfSignature struct {
+	message []byte
+	// covered is what the signature signs, nil if its byte range is unusable.
+	covered []byte
+}
+
+// pdfSignatures finds the CMS messages in the Contents strings of signature
+// dictionaries (ISO 32000-1 12.8), at most max of them.
+func pdfSignatures(data []byte, max int) []pdfSignature {
+	if !bytes.Contains(data, []byte("/ByteRange")) {
+		return nil
+	}
+	var out []pdfSignature
+	rest := data
+	for len(out) < max {
 		i := bytes.Index(rest, []byte("/Contents"))
 		if i < 0 {
-			return
+			break
 		}
 		rest = bytes.TrimLeft(rest[i+len("/Contents"):], " \t\r\n")
 		// A page's Contents is a reference, and "<<" opens a dictionary.
@@ -321,24 +341,57 @@ func (s *scanner) pdf(it *Item) {
 		}
 		end := bytes.IndexByte(rest, '>')
 		if end < 0 {
-			return
+			break
 		}
 		value := make([]byte, hex.DecodedLen(end-1))
 		_, err := hex.Decode(value, rest[1:end])
+		// Where the string starts and ends in the file, which the byte
+		// range must leave out and nothing else.
+		from := len(data) - len(rest)
+		to := from + end + 1
 		rest = rest[end:]
 		if err != nil || len(value) == 0 || value[0] != 0x30 {
 			continue
 		}
-		if !s.count(it.Location) {
-			return
-		}
 		// The string is padded with zeros after the message.
-		e, _, err := parseFirst(value)
-		if err == nil {
-			err = s.cms(it, e, 0)
-		}
+		e, _, err := der.Parse(value)
 		if err != nil {
-			s.problem(it.Location, err)
+			continue
+		}
+		out = append(out, pdfSignature{message: e.Raw, covered: byteRange(data, from, to)})
+	}
+	return out
+}
+
+// byteRange returns the signed octets when a ByteRange covers the file up to
+// the signature string at from and on from to.
+func byteRange(data []byte, from, to int) []byte {
+	want := [3]int{0, from, to}
+	for rest := data; ; {
+		i := bytes.Index(rest, []byte("/ByteRange"))
+		if i < 0 {
+			return nil
+		}
+		rest = rest[i+len("/ByteRange"):]
+		body, ok := bytes.CutPrefix(bytes.TrimLeft(rest[:min(len(rest), 100)], " \t\r\n"), []byte("["))
+		if !ok {
+			continue
+		}
+		body, _, ok = bytes.Cut(body, []byte("]"))
+		fields := bytes.Fields(body)
+		if !ok || len(fields) != 4 {
+			continue
+		}
+		var n [4]int
+		for j, f := range fields {
+			v, err := strconv.Atoi(string(f))
+			if err != nil || v < 0 || v > len(data) {
+				v = -1
+			}
+			n[j] = v
+		}
+		if [3]int{n[0], n[1], n[2]} == want && n[3] >= 0 && n[3] <= len(data)-to {
+			return append(bytes.Clone(data[:from]), data[to:to+n[3]]...)
 		}
 	}
 }

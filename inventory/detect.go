@@ -253,9 +253,3 @@ func (s *scanner) publicKey(it *Item, data []byte) error {
 	it.Add(a)
 	return nil
 }
-
-// parseFirst returns the first element of data.
-func parseFirst(data []byte) ([]byte, []byte, error) {
-	e, rest, err := der.Parse(data)
-	return e.Raw, rest, err
-}

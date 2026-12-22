@@ -11,6 +11,7 @@ import (
 	"recursiveai.org/go/onecrypto/composite"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/mldsa"
+	ourmlkem "recursiveai.org/go/onecrypto/mlkem"
 )
 
 // The default post-quantum hybrids, under the names of their drafts.
@@ -39,6 +40,8 @@ func (p *Policy) NewSigningKey() (crypto.Signer, error) {
 	case Ed25519:
 		_, k, err := ed25519.GenerateKey(rand.Reader)
 		return k, err
+	case MLDSA44:
+		return mldsa.GenerateKey(mldsa.MLDSA44())
 	case MLDSA65:
 		return mldsa.GenerateKey(mldsa.MLDSA65())
 	case MLDSA87:
@@ -54,7 +57,8 @@ func (p *Policy) NewSigningKey() (crypto.Signer, error) {
 
 // NewDecryptionKey generates a decryption key of the kind NewKEM names: an
 // *ecdh.PrivateKey, a *mlkem.DecapsulationKey768 or 1024 of the standard
-// library, or a *composite.DecapsulationKey. It fails when the policy rejects
+// library, a *mlkem.DecapsulationKey of this module for ML-KEM-512, or a
+// *composite.DecapsulationKey. It fails when the policy rejects
 // that algorithm for new data, and for any other name.
 func (p *Policy) NewDecryptionKey() (crypto.PrivateKey, error) {
 	if p == nil {
@@ -67,6 +71,8 @@ func (p *Policy) NewDecryptionKey() (crypto.PrivateKey, error) {
 	switch alg {
 	case X25519:
 		return ecdh.X25519().GenerateKey(rand.Reader)
+	case MLKEM512:
+		return ourmlkem.GenerateKey(ourmlkem.MLKEM512())
 	case MLKEM768:
 		return mlkem.GenerateKey768()
 	case MLKEM1024:
