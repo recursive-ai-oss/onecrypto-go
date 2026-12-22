@@ -142,12 +142,6 @@ func (a *ArmorReader) line() ([]byte, error) {
 	return trimLine(line), nil
 }
 
-// readLine reads a line of at most max octets and trims its end.
-func readLine(r *bufio.Reader, max int) ([]byte, error) {
-	line, err := readRawLine(r, max)
-	return trimLine(line), err
-}
-
 func trimLine(line []byte) []byte { return bytes.TrimRight(line, " \t\r\n") }
 
 // readRawLine reads a line of at most max octets, with its ending.
