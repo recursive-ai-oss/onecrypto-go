@@ -34,6 +34,12 @@ type Signer struct {
 type SignOptions struct {
 	// Armor writes ASCII armor. Cleartext signatures are always armored.
 	Armor bool
+	// Revokers are certificates of designated revokers of the signers'
+	// certificates. See [Key.State].
+	Revokers Keyring
+	// LibrePGP allows signing with version 5 keys, whose signatures only
+	// implementations of LibrePGP read.
+	LibrePGP bool
 	// Text makes a signature of canonical text, in which every line ends in
 	// CR LF, instead of one of the octets.
 	Text bool
@@ -55,6 +61,10 @@ type SignOptions struct {
 type VerifyOptions struct {
 	// Certificates are the signers the caller accepts.
 	Certificates Keyring
+	// Revokers are certificates of designated revokers that are not to be
+	// trusted as signers. Those among Certificates serve as well. See
+	// [Key.State].
+	Revokers Keyring
 	// AllSigners requires every signature to be valid. By default one valid
 	// signature is enough, provided none is Invalid, so that a signature of
 	// an unknown key or algorithm next to a good one does no harm.
@@ -121,6 +131,9 @@ type Signature struct {
 	Created time.Time
 	// Warnings lists weak algorithms that were accepted.
 	Warnings []policy.Decision
+	// UncheckedRevocation is KeyState.UncheckedRevocation for the signing
+	// key.
+	UncheckedRevocation bool
 	// Err is a *SignatureError saying why Status is not StatusValid.
 	Err error
 }
@@ -251,6 +264,24 @@ type DecryptResult struct {
 	SessionKey *SessionKey
 }
 
+// MessageFormat is the form of encrypted data.
+type MessageFormat uint8
+
+// The message formats.
+const (
+	// FormatAuto is FormatSEIPD2 when every recipient reads it, and
+	// FormatSEIPD1 otherwise.
+	FormatAuto MessageFormat = iota
+	// FormatSEIPD1 is CFB with a Modification Detection Code (RFC 9580
+	// 5.13.1).
+	FormatSEIPD1
+	// FormatSEIPD2 is AEAD encryption (RFC 9580 5.13.2).
+	FormatSEIPD2
+	// FormatLibrePGP is the OCB Encrypted Data packet of LibrePGP, which only
+	// its implementations read. It is never chosen by itself.
+	FormatLibrePGP
+)
+
 // EncryptOptions configures encryption. The zero value is usable.
 type EncryptOptions struct {
 	// Passwords add password recipients.
@@ -261,14 +292,30 @@ type EncryptOptions struct {
 	HideRecipients bool
 	// Signers sign inside the encryption.
 	Signers []Signer
-	// Sign configures those signatures.
+	// Sign configures those signatures. Its FileName, ModTime and Text apply to
+	// the literal data with or without signers.
 	Sign SignOptions
 	// Armor writes ASCII armor.
 	Armor bool
 	// Cipher and AEAD override what the recipients' preferences select.
-	Cipher      packet.CipherAlgorithm
-	AEAD        packet.AEADAlgorithm
+	Cipher packet.CipherAlgorithm
+	AEAD   packet.AEADAlgorithm
+	// Compression compresses inside the encryption: ZIP or ZLIB. The length
+	// of compressed data says something about its content, so leave it off
+	// where a sender of part of the content can watch the sizes.
 	Compression packet.CompressionAlgorithm
+	// Format selects the form of the encrypted data.
+	Format MessageFormat
+	// Revokers are certificates of designated revokers of the recipients'
+	// certificates, beside the recipients themselves. See [Key.State].
+	Revokers Keyring
+	// S2KCount is the coded count of the iterated hashing of passwords in
+	// version 1 and LibrePGP messages (RFC 9580 3.7.1.3). Zero means 255, the
+	// most; below 96 is refused.
+	S2KCount uint8
+	// OnSessionKey, when set, is given the session key of the message after it
+	// has been written. It is as secret as the message.
+	OnSessionKey func(SessionKey)
 	// Time selects the recipients' keys. Zero means now.
 	Time   time.Time
 	Policy *policy.Policy
@@ -290,6 +337,10 @@ const (
 	RSA4096
 	NISTP256
 	NISTP384
+	NISTP521
+	// Curve25519Legacy is EdDSA and ECDH over Curve25519 as version 4 keys
+	// used them before RFC 9580, for software that reads nothing newer.
+	Curve25519Legacy
 )
 
 // GenerateOptions configures key generation.
@@ -306,6 +357,14 @@ type GenerateOptions struct {
 	// Time is the creation time. Zero means now.
 	Time   time.Time
 	Policy *policy.Policy
+	// SigningOnly leaves out the encryption subkey.
+	SigningOnly bool
+	// PrimaryKey is a key held elsewhere to make a certificate for, in place
+	// of generating keys; Type, Passphrase and SigningOnly are then ignored.
+	PrimaryKey crypto.Signer
+	// Usage is what the primary key may do besides certifying. A generated
+	// one also signs.
+	Usage Usage
 	// Rand replaces crypto/rand, for tests only.
 	Rand io.Reader
 }
@@ -318,6 +377,20 @@ type EditOptions struct {
 	PrivateKey crypto.Signer
 	Time       time.Time
 	Policy     *policy.Policy
+	// LibrePGP allows signing with a version 5 primary key.
+	LibrePGP bool
+	// Primary makes the user ID that AddUserID adds the primary one.
+	Primary bool
+	// Expires is when the subkey that AddSubkey makes expires. Zero means
+	// never.
+	Expires time.Time
+	// NewPassphrase protects the subkey that AddSubkey makes. When nil and
+	// the certificate is protected, Passphrase is asked for the primary key's.
+	NewPassphrase []byte
+	// NoNewSubkey keeps Refresh from adding an encryption subkey.
+	NoNewSubkey bool
+	// Certification says how Certify signs.
+	Certification *Certification
 	// Rand replaces crypto/rand, for tests only.
 	Rand io.Reader
 }

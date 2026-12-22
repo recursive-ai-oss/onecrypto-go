@@ -597,7 +597,9 @@ func (v *verifier) judge(p *pending, literal []byte, tried *int) *Signature {
 		return set(StatusRejected, errs.ErrPolicy, "the signature has expired")
 	}
 	j := key.cert.judge(out.Created, v.now, v.opts.Policy)
+	j.revokers = append(slices.Clip(v.opts.Certificates), v.opts.Revokers...)
 	state := j.state(key)
+	out.UncheckedRevocation = state.UncheckedRevocation
 	if !state.Valid {
 		return set(StatusKeyNotValid, errs.ErrPolicy, "signing key: "+state.Reason)
 	}

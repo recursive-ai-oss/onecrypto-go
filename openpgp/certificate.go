@@ -115,6 +115,10 @@ type KeyState struct {
 	// Revoked reports a revocation in force at that instant. A hard
 	// revocation (a compromised key, or no reason given) holds at any time.
 	Revoked bool
+	// UncheckedRevocation reports a revocation in the name of a designated
+	// revoker whose certificate was not given, so that it could be neither
+	// honoured nor dismissed. Obtain that certificate and judge again.
+	UncheckedRevocation bool
 	// Reason says why the key is not valid.
 	Reason string
 	// Signature is the self-signature or binding the answer comes from.

@@ -16,8 +16,4 @@ func unsupported(what string) error {
 	return errs.New(errs.ErrUnsupported, "openpgp: "+what+" not supported")
 }
 
-func notImplemented(what string) error {
-	return errs.New(errs.ErrUnsupported, "openpgp: "+what+" is not implemented yet")
-}
-
 func limited(what string) error { return errs.New(errs.ErrLimit, "openpgp: "+what+" limit exceeded") }
