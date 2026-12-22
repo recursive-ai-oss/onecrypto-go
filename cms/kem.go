@@ -11,6 +11,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/pqkey"
+	"recursiveai.org/go/onecrypto/mlkem"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -172,11 +173,15 @@ func (d *decryption) encapsulated(m matched, ri *RecipientInfo, keyLen int) ([]b
 }
 
 // kemRecipient writes an OtherRecipientInfo holding a KEMRecipientInfo, with
-// HKDF-SHA-256 and AES-256 key wrap, which are strong enough for every KEM
-// here (RFC 9936 2.2).
+// HKDF and AES-256 key wrap. The hash is SHA-256, as strong as each parameter
+// set (RFC 9936 2.2), but for ML-KEM-1024 SHA-384, which CNSA 2.0 requires.
 func (e *encryption) kemRecipient(b *der.Builder, r *Recipient, a *pqkey.Algorithm, shared, ciphertext, key, ski []byte, issuerAndSerial func(*der.Builder)) error {
 	defer clear(shared)
-	if err := e.allow(hashAlgorithm(crypto.SHA256)); err != nil {
+	kdf := kemKDFs[0]
+	if a.Params == mlkem.MLKEM1024() {
+		kdf = kemKDFs[1]
+	}
+	if err := e.allow(hashAlgorithm(kdf.hash)); err != nil {
 		return err
 	}
 	w, ok := wrapFor(32, false)
@@ -189,7 +194,7 @@ func (e *encryption) kemRecipient(b *der.Builder, r *Recipient, a *pqkey.Algorit
 	if err != nil {
 		return err
 	}
-	kek, err := kemKEK(crypto.SHA256, shared, wrap, nil, w.keyLen)
+	kek, err := kemKEK(kdf.hash, shared, wrap, nil, w.keyLen)
 	if err != nil {
 		return err
 	}
@@ -209,7 +214,7 @@ func (e *encryption) kemRecipient(b *der.Builder, r *Recipient, a *pqkey.Algorit
 			}
 			b.Sequence(func(b *der.Builder) { b.OID(a.OID) })
 			b.OctetString(ciphertext)
-			b.Sequence(func(b *der.Builder) { b.OID(kemKDFs[0].oid) })
+			b.Sequence(func(b *der.Builder) { b.OID(kdf.oid) })
 			b.Int64(int64(w.keyLen))
 			b.Raw(wrap)
 			b.OctetString(wrapped)
