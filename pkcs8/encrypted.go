@@ -95,9 +95,9 @@ func IsEncrypted(data []byte) bool {
 }
 
 // Decrypt reads an EncryptedPrivateKeyInfo, DER or BER. It reads PBES2 with
-// PBKDF2 or scrypt and AES-CBC, AES-GCM or triple DES, the triple DES schemes
-// of PKCS #12 and the DES schemes of PKCS #5 version 1.5. The RC2 and RC4
-// schemes are not read.
+// PBKDF2 or scrypt and AES-CBC, AES-GCM or triple DES, the triple DES and RC2
+// schemes of PKCS #12 and the DES schemes of PKCS #5 version 1.5. The RC4
+// schemes are not read. RC2 and DES are for reading old files only.
 //
 // A nil password means that there is none, which fails; an empty one is a
 // password. A wrong password and altered data give the same error, which
