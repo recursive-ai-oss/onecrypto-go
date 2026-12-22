@@ -34,6 +34,7 @@ import (
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/mldsa"
 	"recursiveai.org/go/onecrypto/x448"
 )
 
@@ -290,7 +291,7 @@ func publicKeyOf(e der.Element) (PublicKeyInfo, error) {
 
 // Key returns the key as *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey,
 // *ecdh.PublicKey (X25519), or for the keys the standard library has no type
-// for, ed448.PublicKey, *x448.PublicKey or *brainpool.PublicKey.
+// for, ed448.PublicKey, *x448.PublicKey, *brainpool.PublicKey or *mldsa.PublicKey.
 //
 // Other keys return an error matching onecrypto.ErrUnsupported, as do
 // encodings the standard library rejects, such as points that are not on their
@@ -319,6 +320,23 @@ var (
 // every other key.
 func (p PublicKeyInfo) ownKey() (key crypto.PublicKey, ok bool, err error) {
 	switch a := p.Algorithm; {
+	case a.Algorithm.Equal(oidMLDSA44), a.Algorithm.Equal(oidMLDSA65), a.Algorithm.Equal(oidMLDSA87):
+		// RFC 9881 4: the parameters are absent.
+		if a.Parameters != nil {
+			return nil, true, malformed("public key: parameters")
+		}
+		params := mldsa.MLDSA87()
+		switch {
+		case a.Algorithm.Equal(oidMLDSA44):
+			params = mldsa.MLDSA44()
+		case a.Algorithm.Equal(oidMLDSA65):
+			params = mldsa.MLDSA65()
+		}
+		k, err := mldsa.NewPublicKey(params, p.PublicKey)
+		if err != nil {
+			return nil, true, err
+		}
+		return k, true, nil
 	case a.Algorithm.Equal(oidEd448), a.Algorithm.Equal(oidX448):
 		// RFC 8410 section 3: the parameters are absent.
 		if a.Parameters != nil {

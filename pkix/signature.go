@@ -19,6 +19,7 @@ import (
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/rsapss"
+	"recursiveai.org/go/onecrypto/mldsa"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -28,6 +29,9 @@ var (
 	oidMGF1          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 8}
 	oidRSAPSS        = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 10}
 	oidEd25519       = asn1.ObjectIdentifier{1, 3, 101, 112}
+	oidMLDSA44       = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 17}
+	oidMLDSA65       = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}
+	oidMLDSA87       = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 19}
 )
 
 type signatureKind uint8
@@ -38,6 +42,9 @@ const (
 	kindECDSA
 	kindEd25519
 	kindEd448
+	kindMLDSA44
+	kindMLDSA65
+	kindMLDSA87
 )
 
 // signatureAlgorithms lists the signature algorithms of certificates, requests,
@@ -68,6 +75,10 @@ var signatureAlgorithms = []struct {
 	{asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 12}, kindECDSA, crypto.SHA3_512},
 	{oidEd25519, kindEd25519, 0},
 	{oidEd448, kindEd448, 0},
+	// RFC 9881 2: pure ML-DSA, no parameters.
+	{oidMLDSA44, kindMLDSA44, 0},
+	{oidMLDSA65, kindMLDSA65, 0},
+	{oidMLDSA87, kindMLDSA87, 0},
 }
 
 var hashOIDs = []struct {
@@ -268,6 +279,16 @@ func (p PublicKeyInfo) Verify(alg AlgorithmIdentifier, signed, signature []byte,
 	return info, nil
 }
 
+func mldsaKind(k *mldsa.PublicKey) signatureKind {
+	switch k.Parameters() {
+	case mldsa.MLDSA44():
+		return kindMLDSA44
+	case mldsa.MLDSA65():
+		return kindMLDSA65
+	}
+	return kindMLDSA87
+}
+
 // signingKey returns the key, if it may make signatures of the scheme.
 func (p PublicKeyInfo) signingKey(s scheme) (crypto.PublicKey, error) {
 	mismatch := errs.New(errs.ErrWrongKey, "pkix: the key does not fit the signature algorithm")
@@ -306,6 +327,8 @@ func (p PublicKeyInfo) signingKey(s scheme) (crypto.PublicKey, error) {
 		fits = s.kind == kindEd25519
 	case ed448.PublicKey:
 		fits = s.kind == kindEd448
+	case *mldsa.PublicKey:
+		fits = s.kind == mldsaKind(key.(*mldsa.PublicKey))
 	}
 	if !fits {
 		return nil, mismatch
@@ -336,6 +359,8 @@ func (s scheme) check(key crypto.PublicKey, signed, signature []byte) (bool, err
 		return ed25519.Verify(k, message, signature), nil
 	case ed448.PublicKey:
 		return ed448.Verify(k, message, signature), nil
+	case *mldsa.PublicKey:
+		return mldsa.Verify(k, message, signature, nil) == nil, nil
 	}
 	return false, errs.New(errs.ErrUnsupported, "pkix: key type cannot verify")
 }

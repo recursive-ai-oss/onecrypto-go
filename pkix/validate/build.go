@@ -1,0 +1,479 @@
+package validate
+
+import (
+	"bytes"
+	"cmp"
+	"crypto"
+	"crypto/sha256"
+	"errors"
+	"slices"
+	"time"
+
+	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/policy"
+)
+
+// node is a certificate, or a bare anchor, with what path building asks of it.
+type node struct {
+	cert *pkix.Certificate // nil for a name-and-key anchor
+	name pkix.Name
+	key  pkix.PublicKeyInfo
+	id   string // hash of the certificate
+	// nameKey indexes the subject; identity is the subject and key, which a
+	// path holds only once.
+	nameKey, identity string
+	info              *certInfo // read on first use
+}
+
+func certNode(c *pkix.Certificate) *node {
+	sum := sha256.Sum256(c.Raw)
+	return finishNode(&node{cert: c, name: c.Subject, key: c.PublicKey, id: string(sum[:])})
+}
+
+func finishNode(n *node) *node {
+	n.nameKey = n.name.MatchKey()
+	sum := sha256.Sum256(n.key.PublicKey)
+	n.identity = n.nameKey + string(sum[:])
+	return n
+}
+
+// certificate returns something that carries the node's name and key.
+func (n *node) certificate() *pkix.Certificate {
+	if n.cert != nil {
+		return n.cert
+	}
+	return &pkix.Certificate{Subject: n.name, PublicKey: n.key}
+}
+
+type sigKey struct{ signed, key, alg string }
+
+// sigResult is one checked signature: whether it is right, and what the
+// caller's policy says about it.
+type sigResult struct {
+	ok      bool
+	flagged []policy.Decision
+	err     error // nil when right and allowed
+}
+
+// engine holds what a validation and the validations nested in it share.
+type engine struct {
+	o        Options
+	limits   Limits
+	anchors  []*node
+	byName   map[string][]*node // intermediates by subject
+	anchorBy map[string][]*node
+	sigs     map[sigKey]sigResult
+	issuers  map[*node][]*node // ordered candidates from the pool
+
+	steps, signatures, signers, paths int
+	limitHit                          bool
+
+	// For revocation.
+	crls      map[*pkix.CRL]*crlIndex
+	signerOK  map[string]bool
+	inUse     map[string]bool // identities of signers being validated
+	assumed   int
+	ownerName map[*node]string
+}
+
+// permissive accepts every signature this module can check. It separates
+// whether a signature is right from whether the caller's policy allows it.
+var permissive = func() *policy.Policy {
+	p := policy.Standard()
+	p.AllowExistingMD5()
+	r := p.Rules[policy.SHA1]
+	r.ExistingRejectedFrom = time.Time{}
+	p.Rules[policy.SHA1] = r
+	p.MinRSABitsExisting = 512
+	return p
+}()
+
+func newEngine(o Options) *engine {
+	e := &engine{
+		o: o, limits: o.Limits.withDefaults(),
+		byName: map[string][]*node{}, anchorBy: map[string][]*node{},
+		sigs: map[sigKey]sigResult{}, issuers: map[*node][]*node{},
+		crls: map[*pkix.CRL]*crlIndex{}, signerOK: map[string]bool{}, inUse: map[string]bool{},
+	}
+	if e.o.DataTime.IsZero() {
+		e.o.DataTime = e.o.Time
+	}
+	if e.o.OCSPMaxAge <= 0 {
+		e.o.OCSPMaxAge = 7 * 24 * time.Hour
+	}
+	for _, a := range o.Anchors {
+		var n *node
+		switch {
+		case a.Certificate != nil:
+			n = certNode(a.Certificate)
+		case len(a.PublicKey.Raw) > 0:
+			n = finishNode(&node{name: a.Name, key: a.PublicKey, id: "anchor" + string(a.Name.Raw) + string(a.PublicKey.Raw)})
+		default:
+			continue
+		}
+		e.anchors = append(e.anchors, n)
+		e.anchorBy[n.nameKey] = append(e.anchorBy[n.nameKey], n)
+	}
+	seen := map[string]bool{}
+	for _, c := range o.Intermediates {
+		if c == nil {
+			continue
+		}
+		n := certNode(c)
+		if !seen[n.id] {
+			seen[n.id] = true
+			e.byName[n.nameKey] = append(e.byName[n.nameKey], n)
+		}
+	}
+	return e
+}
+
+func (e *engine) limit() {
+	e.limitHit = true
+}
+
+// verify checks the signature of signed under key, once per pair.
+func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIdentifier, signed, signature []byte, at time.Time) sigResult {
+	k := sigKey{id, string(key.Raw), string(alg.Algorithm.String()) + string(alg.Parameters)}
+	if r, ok := e.sigs[k]; ok {
+		return r
+	}
+	if e.signatures >= e.limits.MaxSignatures {
+		e.limit()
+		return sigResult{err: errs.New(errs.ErrLimit, "validate: too many signatures to check")}
+	}
+	e.signatures++
+	p := e.o.Policy
+	if p == nil {
+		p = policy.Standard()
+	}
+	info, err := key.Verify(alg, signed, signature, &pkix.VerifyOptions{Policy: p, At: at})
+	r := sigResult{ok: err == nil, err: err, flagged: info.Flagged}
+	if err == nil && info.Hash == crypto.SHA1 && sunset(p, at) {
+		r.err = errs.New(errs.ErrPolicy, "validate: SHA-1 signature after its cut-off for certificates")
+	}
+	if errors.Is(err, errs.ErrPolicy) {
+		_, err := key.Verify(alg, signed, signature, &pkix.VerifyOptions{Policy: permissive, At: at})
+		r.ok = err == nil
+		if err != nil {
+			r.err = err
+		}
+	}
+	e.sigs[k] = r
+	return r
+}
+
+// sunset reports whether SHA-1 certificate signatures have ended at at under
+// p. The CA/Browser Forum ended them with 2016, well before the general
+// cut-off of a policy that has one.
+func sunset(p *policy.Policy, at time.Time) bool {
+	r := p.Rules[policy.SHA1]
+	return !r.ExistingRejectedFrom.IsZero() && !at.Before(time.Date(2017, 1, 1, 0, 0, 0, 0, time.UTC))
+}
+
+// signedBy reports whether issuer's key made the signature on child, whatever
+// the policy thinks of it. A signature this module cannot check counts as
+// possible, so that the path is built and reports why it fails.
+func (e *engine) signedBy(child, issuer *node) bool {
+	r := e.certSignature(child, issuer)
+	return r.ok || errors.Is(r.err, errs.ErrUnsupported)
+}
+
+func (e *engine) certSignature(child, issuer *node) sigResult {
+	c := child.cert
+	return e.verify(child.id, issuer.key, c.SignatureAlgorithm, c.RawTBS, c.Signature, e.o.Time)
+}
+
+// candidates returns the intermediates named as the issuer of n, the most
+// promising first (RFC 4158).
+func (e *engine) candidates(n *node) []*node {
+	if c, ok := e.issuers[n]; ok {
+		return c
+	}
+	list := slices.Clone(e.byName[n.cert.Issuer.MatchKey()])
+	var want []byte
+	if a, err := n.cert.Extensions.AuthorityKeyID(); err == nil && a != nil {
+		want = a.KeyID
+	}
+	rank := func(c *node) int {
+		r := 0
+		info := c.read()
+		if want != nil && !bytes.Equal(info.skid, want) {
+			r += 4
+		}
+		if !info.mayIssue() {
+			r += 8
+		}
+		if e.o.Time.Before(c.cert.NotBefore) || e.o.Time.After(c.cert.NotAfter) {
+			r += 2
+		}
+		return r
+	}
+	ranks := make(map[*node]int, len(list))
+	for _, c := range list {
+		ranks[c] = rank(c)
+	}
+	slices.SortStableFunc(list, func(a, b *node) int {
+		if d := cmp.Compare(ranks[a], ranks[b]); d != 0 {
+			return d
+		}
+		if d := b.cert.NotAfter.Compare(a.cert.NotAfter); d != 0 {
+			return d
+		}
+		return bytes.Compare(a.cert.Raw, b.cert.Raw)
+	})
+	e.issuers[n] = list
+	return list
+}
+
+// search is one depth-first search for a path.
+type search struct {
+	e       *engine
+	req     request
+	best    *attempt
+	unchain []*node
+	refused []Rejected
+	seen    map[*node]bool
+}
+
+// request is what one validation asks: the caller's own, or that of a signer
+// of revocation data.
+type request struct {
+	anchors []*node
+	// nested drops the requirements that are about the caller's target.
+	nested bool
+	depth  int
+}
+
+func (s *search) reject(c *node, why string) {
+	if len(s.refused) < 64 && c.cert != nil && !s.seen[c] {
+		s.seen[c] = true
+		s.refused = append(s.refused, Rejected{c.cert, why})
+	}
+}
+
+func (s *search) evaluate(path []*node) (done bool) {
+	e := s.e
+	if e.paths >= e.limits.MaxPaths*(1+s.req.depth) {
+		e.limit()
+		return true
+	}
+	e.paths++
+	a := e.check(path, s.req)
+	if s.best == nil || a.better(s.best) {
+		s.best = a
+	}
+	return a.verdict() == Valid
+}
+
+// extend grows path by an issuer of its last certificate and reports whether
+// the search is over.
+func (s *search) extend(path []*node) bool {
+	e := s.e
+	last := path[len(path)-1]
+	if e.steps >= e.limits.MaxSearchSteps {
+		e.limit()
+		return true
+	}
+	e.steps++
+
+	found, tried := false, 0
+	issuerName := last.cert.Issuer.MatchKey()
+	var anchors []*node
+	for _, a := range s.req.anchors {
+		if a.nameKey == issuerName {
+			anchors = append(anchors, a)
+		}
+	}
+	for _, a := range anchors {
+		if tried >= e.limits.MaxCandidates {
+			e.limit()
+			break
+		}
+		tried++
+		if !e.signedBy(last, a) {
+			if a.cert != nil {
+				s.reject(a, "its key does not verify the signature")
+			}
+			continue
+		}
+		found = true
+		if len(path)+1 > e.limits.MaxPathLength {
+			e.limit()
+			continue
+		}
+		if s.evaluate(append(slices.Clip(path), a)) {
+			return true
+		}
+	}
+	for _, c := range e.candidates(last) {
+		if slices.ContainsFunc(path, func(p *node) bool { return p.identity == c.identity }) ||
+			slices.ContainsFunc(s.req.anchors, func(a *node) bool { return a.id == c.id }) {
+			continue
+		}
+		if tried >= e.limits.MaxCandidates {
+			e.limit()
+			break
+		}
+		tried++
+		if !e.signedBy(last, c) {
+			s.reject(c, "its key does not verify the signature")
+			continue
+		}
+		found = true
+		if len(path)+2 > e.limits.MaxPathLength {
+			e.limit()
+			continue
+		}
+		if s.extend(append(slices.Clip(path), c)) {
+			return true
+		}
+	}
+	if !found && len(s.unchain) < 64 && !slices.Contains(s.unchain, last) {
+		s.unchain = append(s.unchain, last)
+	}
+	return false
+}
+
+// build looks for a path from target to one of the request's anchors.
+func (e *engine) build(target *node, req request) *search {
+	s := &search{e: e, req: req, seen: map[*node]bool{}}
+	for _, a := range req.anchors {
+		if a.id == target.id {
+			// RFC 5280 6.1: a target that is itself trusted.
+			if s.evaluate([]*node{a}) {
+				return s
+			}
+		}
+	}
+	s.extend([]*node{target})
+	return s
+}
+
+func (e *engine) run(c *pkix.Certificate) *Report {
+	s := e.build(certNode(c), request{anchors: e.anchors})
+	r := &Report{Time: e.o.Time, Rejected: s.refused, LimitReached: e.limitHit}
+	for _, n := range s.unchain {
+		r.Unchained = append(r.Unchained, n.cert)
+		access, err := n.cert.Extensions.AuthorityInfoAccess()
+		if err != nil {
+			continue
+		}
+		for _, a := range access {
+			if a.Method.String() == "1.3.6.1.5.5.7.48.2" && a.Location.Kind == pkix.URIName && len(r.IssuerLocations) < 64 &&
+				!slices.Contains(r.IssuerLocations, a.Location.Text) {
+				r.IssuerLocations = append(r.IssuerLocations, a.Location.Text)
+			}
+		}
+	}
+	if a := s.best; a != nil {
+		a.fill(r)
+	} else {
+		r.Findings = []Finding{{RulePathBuilding, Failed, -1, "no path to a trust anchor", "RFC 4158"}}
+		r.ChainVerdict = Invalid
+	}
+	if e.limitHit && r.Verdict != Valid {
+		// "Not found" is not proof that none exists (RFC 4158 3).
+		r.Findings = append(r.Findings, Finding{RuleLimit, Undecided, -1, "a work limit stopped the search", "RFC 4158 3"})
+		r.Verdict = Indeterminate
+		if r.ChainVerdict != Valid {
+			r.ChainVerdict = Indeterminate
+		}
+	}
+	return r
+}
+
+// attempt is one complete path with what was found about it.
+type attempt struct {
+	path       []*node
+	findings   []Finding
+	revocation []Revocation
+	policies   *policyResult
+}
+
+func (a *attempt) add(rule Rule, outcome Outcome, position int, reference, reason string) {
+	for _, f := range a.findings {
+		if f.Rule == rule && f.Position == position && f.Reason == reason {
+			return
+		}
+	}
+	if len(a.findings) < 256 {
+		a.findings = append(a.findings, Finding{rule, outcome, position, reason, reference})
+	}
+}
+
+func (a *attempt) fail(rule Rule, position int, reference, reason string) {
+	a.add(rule, Failed, position, reference, reason)
+}
+
+func usageRule(r Rule, position int) bool {
+	switch r {
+	case RuleHostName, RuleProfile, RuleExtKeyUsage:
+		return true
+	case RuleKeyUsage:
+		return position == 0
+	}
+	return false
+}
+
+func (a *attempt) verdictOf(keep func(Finding) bool) Verdict {
+	v := Valid
+	for _, f := range a.findings {
+		if !keep(f) {
+			continue
+		}
+		switch f.Outcome {
+		case Failed:
+			return Invalid
+		case Undecided:
+			v = Indeterminate
+		}
+	}
+	return v
+}
+
+func (a *attempt) verdict() Verdict { return a.verdictOf(func(Finding) bool { return true }) }
+
+func (a *attempt) better(b *attempt) bool {
+	if x, y := a.verdict(), b.verdict(); x != y {
+		return x > y
+	}
+	count := func(t *attempt) (n int) {
+		for _, f := range t.findings {
+			if f.Outcome != Warned {
+				n++
+			}
+		}
+		return n
+	}
+	return count(a) < count(b)
+}
+
+func (a *attempt) fill(r *Report) {
+	r.Findings = a.findings
+	r.Verdict = a.verdict()
+	r.ChainVerdict = a.verdictOf(func(f Finding) bool { return f.Rule != RuleRevocation && !usageRule(f.Rule, f.Position) })
+	r.UsageVerdict = a.verdictOf(func(f Finding) bool { return usageRule(f.Rule, f.Position) })
+	r.Revocation = Good
+	for i, n := range a.path {
+		anchor := i == len(a.path)-1
+		c := Certificate{Certificate: n.cert, Anchor: anchor}
+		if !anchor {
+			c.Revocation = a.revocation[i]
+			switch {
+			case c.Revocation.Status == Revoked:
+				r.Revocation = Revoked
+			case c.Revocation.Status == Unknown && r.Revocation == Good:
+				r.Revocation = Unknown
+			}
+		}
+		r.Chain = append(r.Chain, c)
+	}
+	if len(a.path) == 1 {
+		r.Revocation = Unknown
+	}
+	if a.policies != nil {
+		r.Policies, r.ExplicitPolicy = a.policies.authorities, a.policies.explicit
+	}
+}
