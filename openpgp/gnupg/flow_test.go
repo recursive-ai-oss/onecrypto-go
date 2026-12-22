@@ -134,14 +134,16 @@ func TestDirectKeyVouchesForNoName(t *testing.T) {
 			t.Error(name, "member", a, err)
 		}
 	}
-	// A trust signature over a name vouches for it only within its own scope.
+	// The scope limits what the target certifies, not the certification that
+	// carries it: a trust signature over a name vouches for it (RFC 9580
+	// 5.2.3.22).
 	signed := root.vouch(t, ca.c, president, delegation...)
 	n, err := gnupg.NewNetwork(openpgp.Keyring{root.c, signed}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a, err := n.Authenticate([][]byte{root.c.Fingerprint()}, ca.c.Fingerprint(), president, 0)
-	if err != nil || a.Amount != 0 {
-		t.Error("outside the scope", a, err)
+	if err != nil || !a.Authenticated {
+		t.Error("the certified name", a, err)
 	}
 }
