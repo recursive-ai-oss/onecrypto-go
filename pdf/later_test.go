@@ -304,16 +304,17 @@ func TestSharedSwitch(t *testing.T) {
 		"info":     {"", "/Info 5 0 R"},
 		"dss":      {"/DSS 5 0 R", ""},
 	} {
-		doc := objects(holder.trailer,
-			"<< /Type /Catalog /Pages 2 0 R /OCProperties 5 0 R "+holder.catalog+" >>",
-			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Properties << /L 6 0 R >> >> >>",
-			stream("", pageText),
-			"<< /OCGs [6 0 R] /D << /Order [6 0 R] >> >>",
-			"<< /Type /OCG /Name (l) >>")
-		signed := p.sign(t, doc, ades.LevelB, func(o *pdf.SignOptions) { o.Certify = 1 })
-		t.Log(name)
-		refused(t, p, update(signed, "", map[int]string{5: "<< /OCGs [6 0 R] /D << /Order [6 0 R] /OFF [6 0 R] >> >>"}), "")
+		t.Run(name, func(t *testing.T) {
+			doc := objects(holder.trailer,
+				"<< /Type /Catalog /Pages 2 0 R /OCProperties 5 0 R "+holder.catalog+" >>",
+				"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+				"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Properties << /L 6 0 R >> >> >>",
+				stream("", pageText),
+				"<< /OCGs [6 0 R] /D << /Order [6 0 R] >> >>",
+				"<< /Type /OCG /Name (l) >>")
+			signed := p.sign(t, doc, ades.LevelB, func(o *pdf.SignOptions) { o.Certify = 1 })
+			refused(t, p, update(signed, "", map[int]string{5: "<< /OCGs [6 0 R] /D << /Order [6 0 R] /OFF [6 0 R] >> >>"}), "")
+		})
 	}
 }
 
