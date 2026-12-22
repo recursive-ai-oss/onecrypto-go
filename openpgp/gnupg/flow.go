@@ -1,10 +1,20 @@
 package gnupg
 
+import "slices"
+
 // fullAmount is the trust amount at which a binding is authenticated.
 const fullAmount = 120
 
 // unlimited is the delegation allowance of a root.
 const unlimited = 256
+
+// CertificationPath is one chain of certifications from a root to a binding.
+type CertificationPath struct {
+	// Amount is the trust this chain carries of the total.
+	Amount int
+	// Certifications lead from the root's to the one about the binding.
+	Certifications []Edge
+}
 
 // Authentication is the flow model's answer about one binding.
 type Authentication struct {
@@ -13,6 +23,12 @@ type Authentication struct {
 	// Amount is the whole trust that flows from the roots to the binding; 120
 	// is full trust, and independent paths add up.
 	Amount int
+	// Paths are the chains that add up to Amount. A root's own user IDs
+	// need none.
+	Paths []CertificationPath
+	// Reason says in words why the binding is not authenticated; it is empty
+	// when it is.
+	Reason string
 }
 
 // Authenticate asks how far the roots vouch that userID belongs to the key with
@@ -27,22 +43,33 @@ func (n *Network) Authenticate(roots [][]byte, target []byte, userID string, req
 	if required <= 0 {
 		required = fullAmount
 	}
-	answer := func(amount int) (Authentication, error) {
-		return Authentication{Authenticated: amount >= required, Amount: amount}, nil
+	var paths []CertificationPath
+	answer := func(amount int, why string) (Authentication, error) {
+		if amount >= required {
+			why = ""
+		}
+		return Authentication{Authenticated: amount >= required, Amount: amount, Paths: paths, Reason: why}, nil
 	}
 	if len(roots) > n.limits.Roots {
 		return Authentication{}, limited("root")
 	}
 	to := n.nodes[string(target)]
-	if to == nil || !to.bound(userID) {
-		return answer(0)
+	switch {
+	case to == nil:
+		return answer(0, "the certificate is not among those given")
+	case to.revoked:
+		return answer(0, "the certificate is revoked")
+	case to.expired:
+		return answer(0, "the certificate is expired or not valid at this time")
+	case !to.bound(userID):
+		return answer(0, "the certificate does not bind this user ID itself")
 	}
 	var starts []string
 	for _, r := range roots {
 		if x := n.nodes[string(r)]; x != nil && x.valid() {
 			// A root vouches for its own user IDs.
 			if x == to {
-				return answer(fullAmount)
+				return answer(fullAmount, "the certificate is a root")
 			}
 			starts = append(starts, string(r))
 		}
@@ -56,8 +83,20 @@ func (n *Network) Authenticate(roots [][]byte, target []byte, userID string, req
 			return Authentication{}, err
 		}
 		if amount == 0 {
-			return answer(total)
+			switch {
+			case len(starts) == 0:
+				return answer(total, "no root is among the certificates and valid")
+			case total == 0:
+				return answer(total, "no chain of certifications leads from a root to it")
+			}
+			return answer(total, "the certifications carry less trust than required")
 		}
+		// path lists the chain from its end.
+		chain := CertificationPath{Amount: amount}
+		for _, e := range slices.Backward(path) {
+			chain.Certifications = append(chain.Certifications, *e)
+		}
+		paths = append(paths, chain)
 		for _, e := range path {
 			used[[2]string{e.Issuer, e.Target}] += amount
 		}
