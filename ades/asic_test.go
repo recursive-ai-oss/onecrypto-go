@@ -60,13 +60,20 @@ func TestASiCSignatures(t *testing.T) {
 			if err := sign(a); err != nil {
 				t.Fatal(kind, err)
 			}
-			res, err := verifyContainer(t, a, p.trust())
+			// Nobody signs a container of time-stamps, which has to be accepted
+			// on purpose.
+			trust := func() *ades.VerifyOptions {
+				o := p.trust()
+				o.AllowTimestampOnlyFiles = kind == "time-stamp"
+				return o
+			}
+			res, err := verifyContainer(t, a, trust())
 			if err != nil || len(res.Uncovered) != 0 || len(res.Signatures) != 1 || len(res.Signatures[0].Covered) != len(files) {
 				t.Fatal(kind, len(files), err, res.Uncovered)
 			}
 
 			setFile(a, "added.txt", []byte("added"))
-			res, err = verifyContainer(t, a, p.trust())
+			res, err = verifyContainer(t, a, trust())
 			want := []string{"added.txt"}
 			if len(files) == 1 && kind != "XAdES" {
 				// Two files in ASiC-S: nothing says which is signed.
@@ -75,7 +82,7 @@ func TestASiCSignatures(t *testing.T) {
 			if err == nil || !slices.Equal(res.Uncovered, want) {
 				t.Error(kind, len(files), "added file:", err, res.Uncovered)
 			}
-			o := p.trust()
+			o := trust()
 			o.AllowUncoveredFiles = true
 			res, err = verifyContainer(t, a, o)
 			// An ASiC-S container holds one file, whatever is allowed.
@@ -85,7 +92,7 @@ func TestASiCSignatures(t *testing.T) {
 
 			a.Files = slices.DeleteFunc(a.Files, func(f ades.ASiCFile) bool { return f.Name == "added.txt" })
 			setFile(a, "a.txt", []byte("changed"))
-			res, err = verifyContainer(t, a, p.trust())
+			res, err = verifyContainer(t, a, trust())
 			if !errors.Is(err, onecrypto.ErrTampered) || res.Indication != ades.TotalFailed || slices.Contains(res.Signatures[0].Covered, "a.txt") {
 				t.Error(kind, len(files), "changed file:", err, res.Signatures[0].Covered)
 			}

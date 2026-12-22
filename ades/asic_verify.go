@@ -41,8 +41,8 @@ type ASiCResult struct {
 	Type ASiCType
 	// Indication is TotalPassed only when every signature passed, nothing is
 	// wrong with the container and every data file is covered, or uncovered
-	// ones were allowed. Where there are signatures, a file that only a
-	// time-stamp covers is not covered in this sense, unless allowed.
+	// ones were allowed. A file that only a time-stamp covers is not covered
+	// in this sense, unless allowed.
 	Indication Indication
 	Signatures []*ASiCSignature
 	// ArchiveTimestamps are those of the archive manifests, the latest first.
@@ -50,9 +50,8 @@ type ASiCResult struct {
 	ArchiveTimestamps []*Timestamp
 	// Uncovered names the data files no signature or token vouches for.
 	Uncovered []string
-	// TimestampOnly names, in a container that has signature files, the data
-	// files that no signature covers but a time-stamp does: nobody has signed
-	// them. It is empty in a container of time-stamps alone.
+	// TimestampOnly names the data files that no signature covers but a
+	// time-stamp does: nobody has signed them.
 	TimestampOnly []string
 	Findings      []ASiCFinding
 }
@@ -69,6 +68,9 @@ type containerWork struct {
 	res        *ASiCResult
 	// files is the entries of a by name.
 	files map[string][]byte
+	// unsigned is set when there are signature or time-stamp files and none
+	// of them is a signature.
+	unsigned bool
 	// proven is the time each entry is proven to have existed at by an
 	// archive time-stamp.
 	proven map[string]time.Time
@@ -91,8 +93,17 @@ func (w *containerWork) file(name string) ([]byte, bool) {
 // VerifyASiC verifies the signatures and time-stamps of a container and what
 // they cover. opts.Container bounds what is read.
 //
-// The error is nil only when the result is TotalPassed. A file that cannot be
+// The error is nil only when the result is TotalPassed. A container whose
+// time-stamps have no signature beside them is not: the result is returned with
+// an error matching [ErrNoSignatures], whatever the outcomes of the time-stamps,
+// unless VerifyOptions.AllowTimestampOnlyFiles is set. A file that cannot be
 // read as a container is an error without a result, as for [ReadASiC].
+//
+// A XAdES signature covers a data file that it references as it is or through
+// canonicalization alone. In the latter case what canonicalization drops, such
+// as the XML declaration, comments where the method leaves them out, and with
+// the exclusive method namespace declarations that no name uses, can be changed
+// without the signature noticing.
 func VerifyASiC(data []byte, opts *VerifyOptions) (*ASiCResult, error) {
 	o := opts.clone()
 	given, err := callerEvidence(&o)
@@ -142,12 +153,13 @@ func VerifyASiC(data []byte, opts *VerifyOptions) (*ASiCResult, error) {
 	return w.res, w.verdict()
 }
 
-// coverage lists the data files that nothing covers and, where there are
-// signatures, those that only time-stamps do.
+// coverage lists the data files that nothing covers and those that only
+// time-stamps do.
 func (w *containerWork) coverage(evidenceFiles []ASiCEvidence) {
 	signed := slices.ContainsFunc(evidenceFiles, func(e ASiCEvidence) bool {
 		return e.Kind == EvidenceCAdES || e.Kind == EvidenceXAdES
 	})
+	w.unsigned = !signed && len(evidenceFiles) > 0
 	// covered holds true for a file that a signature covers.
 	covered := map[string]bool{}
 	for _, s := range w.res.Signatures {
@@ -159,7 +171,7 @@ func (w *containerWork) coverage(evidenceFiles []ASiCEvidence) {
 		switch bySignature, ok := covered[f.Name]; {
 		case !ok:
 			w.res.Uncovered = append(w.res.Uncovered, f.Name)
-		case signed && !bySignature:
+		case !bySignature:
 			w.res.TimestampOnly = append(w.res.TimestampOnly, f.Name)
 		}
 	}
@@ -191,8 +203,9 @@ func (w *containerWork) verdict() error {
 				lower(Indeterminate, refused("the container holds files that nothing covers"))
 			}
 		case FindingTimestampOnly:
-			// Whoever accepts files nothing covers accepts these too.
-			if !w.opts.AllowTimestampOnlyFiles && !w.opts.AllowUncoveredFiles {
+			// Beside signatures, whoever accepts files nothing covers accepts
+			// these too. Without any, the container is judged below.
+			if !w.unsigned && !w.opts.AllowTimestampOnlyFiles && !w.opts.AllowUncoveredFiles {
 				lower(Indeterminate, refused("the container holds files that are time-stamped but not signed"))
 			}
 		case FindingNoSignature:
@@ -208,6 +221,14 @@ func (w *containerWork) verdict() error {
 	for _, s := range r.Signatures {
 		if s.Indication != TotalPassed {
 			lower(s.Indication, s.Error)
+		}
+	}
+	// Stripping the signatures from a time-stamped container leaves this.
+	if w.unsigned && !w.opts.AllowTimestampOnlyFiles {
+		lower(Indeterminate, ErrNoSignatures)
+		if !errors.Is(reason, ErrNoSignatures) {
+			// A time-stamp that failed still says so to errors.Is.
+			reason = errors.Join(ErrNoSignatures, reason)
 		}
 	}
 	if r.Indication == TotalPassed {
@@ -598,6 +619,20 @@ func (w *containerWork) xades(s *ASiCSignature, data []byte, lower func(Indicati
 	return nil
 }
 
+// canonicalizationOnly reports whether the transforms of a reference, if any,
+// are all canonicalization methods, which keep the whole of the document.
+func canonicalizationOnly(transforms []string) bool {
+	for _, t := range transforms {
+		switch t {
+		case xmldsig.C14N10, xmldsig.C14N10WithComments, xmldsig.C14N11, xmldsig.C14N11WithComments,
+			xmldsig.ExclusiveC14N, xmldsig.ExclusiveWithComments:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // signedFiles returns the data files a sound signature covers whole.
 func signedFiles(s *xmldsig.Signature) []string {
 	references := slices.Clone(s.References)
@@ -606,8 +641,8 @@ func signedFiles(s *xmldsig.Signature) []string {
 	}
 	var out []string
 	for _, r := range references {
-		// A transform could leave part of the file out of the digest.
-		if !r.Valid || !r.External || len(r.Transforms) != 0 || strings.HasPrefix(r.URI, "#") {
+		// Another transform could leave part of the file out of the digest.
+		if !r.Valid || !r.External || !canonicalizationOnly(r.Transforms) || strings.HasPrefix(r.URI, "#") {
 			continue
 		}
 		if name, err := entryName(r.URI); err == nil && isDataName(name) {

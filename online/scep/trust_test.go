@@ -104,6 +104,21 @@ func TestAnotherDeviceIsNotTheAuthority(t *testing.T) {
 	}
 }
 
+// Anyone on the path can list a certificate of its own, so the error does not
+// suggest pinning one that the pinned CA did not issue.
+func TestNoPinSuggestedForAStranger(t *testing.T) {
+	csr, key := request(t)
+	p := newPKI(t)
+	stranger := make_(t, "RA", &keys()[2].PublicKey, nil, keys()[2], -time.Hour, time.Hour)
+	server := &authority{t: t, ca: p.ca, list: []*pkix.Certificate{stranger, p.ca},
+		second: stranger, secondKey: keys()[2], secondSigns: true}
+	_, err := pinnedTo(server).Enroll(context.Background(), csr, key)
+	if !errors.Is(err, onecrypto.ErrTampered) || !strings.Contains(err.Error(), "did not issue it") ||
+		strings.Contains(err.Error(), "RAFingerprints") {
+		t.Fatal(err)
+	}
+}
+
 func TestPinSetAfterCACertificates(t *testing.T) {
 	csr, key := request(t)
 	p := newPKI(t)

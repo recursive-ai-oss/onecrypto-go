@@ -355,12 +355,16 @@ type VerifyOptions struct {
 	// Container bounds what is read of an ASiC container.
 	Container ASiCLimits
 	// AllowUncoveredFiles accepts a container that holds data files no
-	// signature or time-stamp covers; they are still listed.
-	// It accepts what AllowTimestampOnlyFiles does, too.
+	// signature or time-stamp covers; they are still listed. Beside signatures
+	// it also accepts what AllowTimestampOnlyFiles does; a container without a
+	// signature it does not.
 	AllowUncoveredFiles bool
-	// AllowTimestampOnlyFiles accepts a container with signatures in which
-	// some data files are under a time-stamp alone, which anyone can add; they
-	// are still listed in ASiCResult.TimestampOnly.
+	// AllowTimestampOnlyFiles accepts data files that are under a time-stamp
+	// alone, which anyone can make: beside signatures, and in a container that
+	// has no signature at all. Such a container is what is left when the
+	// signatures are stripped from a signed and time-stamped one, so set this
+	// only where nobody having signed is acceptable. The files are still listed
+	// in ASiCResult.TimestampOnly.
 	AllowTimestampOnlyFiles bool
 
 	// budget bounds the path validations of one document together. It is made
@@ -418,8 +422,9 @@ func (e *VerifyError) Error() string {
 func (e *VerifyError) Unwrap() error { return e.Err }
 
 var (
-	// ErrNoSignatures is returned for a document without a signature. Nothing
-	// was verified. It matches onecrypto.ErrFormat.
+	// ErrNoSignatures is returned for a document without a signature: nobody
+	// is shown to have signed it, whatever its time-stamps say. It matches
+	// onecrypto.ErrFormat.
 	ErrNoSignatures = errs.New(errs.ErrFormat, "ades: the document has no signature, nothing was verified")
 	// ErrValidationData is returned when a level cannot be reached because a
 	// certificate or revocation data is missing. It matches

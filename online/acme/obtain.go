@@ -281,7 +281,7 @@ type Request struct {
 	Identifiers []Identifier
 	// Key is the key of the certificate. It must not be the account key (RFC
 	// 8555 11.1).
-	Key crypto.Signer
+	Key crypto.Signer `json:"-"`
 	// CSR, when set, is the DER certificate request to send, for a key that
 	// crypto/x509 writes no requests for, such as a post-quantum one. It takes
 	// the place of Key, which may then be nil. It must ask for the Identifiers,

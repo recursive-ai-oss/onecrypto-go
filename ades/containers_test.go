@@ -15,6 +15,7 @@ import (
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/ades"
 	"recursiveai.org/go/onecrypto/cms"
+	"recursiveai.org/go/onecrypto/xmldsig"
 )
 
 // A signature over something else, moved into a container, signs none of its
@@ -47,6 +48,51 @@ func TestASiCSignatureOfAnotherDocument(t *testing.T) {
 	}
 }
 
+// A XAdES reference covers its data file as it is or canonicalized, and not
+// through a transform that turns it into something else.
+func TestASiCXAdESTransforms(t *testing.T) {
+	p := newPKI(t)
+	for _, c := range []struct {
+		name, data string
+		transforms []string
+		covers     bool
+	}{
+		{"inclusive", "<a><b>1</b></a>", []string{xmldsig.C14N10}, true},
+		{"1.1 with comments", "<a><!--c--></a>", []string{xmldsig.C14N11WithComments}, true},
+		{"exclusive, twice", "<a/>", []string{xmldsig.ExclusiveC14N, xmldsig.ExclusiveC14N}, true},
+		{"base64", "aGVsbG8=", []string{xmldsig.Base64}, false},
+	} {
+		files := []ades.ASiCFile{{Name: "data.xml", Data: []byte(c.data)}}
+		a := newContainer(t, files)
+		a.Type = ades.ASiCExtended
+		var transforms []xmldsig.Transform
+		for _, algorithm := range c.transforms {
+			transforms = append(transforms, xmldsig.Transform{Algorithm: algorithm})
+		}
+		o := p.options(ades.LevelB)
+		o.Validation = nil
+		o.Form = ades.Enveloped
+		o.References = []xmldsig.SignReference{{URI: "data.xml", Transforms: transforms}}
+		o.Resolver = func(string) (xmldsig.External, error) {
+			return xmldsig.External{Data: []byte(c.data)}, nil
+		}
+		root := []byte(`<asic:XAdESSignatures xmlns:asic="http://uri.etsi.org/02918/v1.2.1#"></asic:XAdESSignatures>`)
+		signed, err := ades.SignXAdES(context.Background(), root, p.signer, o)
+		if err != nil {
+			t.Fatal(c.name, err)
+		}
+		setFile(a, "META-INF/signatures001.xml", signed)
+		res, err := verifyContainer(t, a, p.trust())
+		if c.covers {
+			if err != nil || !slices.Equal(res.Signatures[0].Covered, []string{"data.xml"}) {
+				t.Error(c.name, err)
+			}
+		} else if !errors.Is(err, onecrypto.ErrFormat) || !slices.Contains(res.Findings, ades.FindingNoDataObject) {
+			t.Error(c.name, err, res.Findings)
+		}
+	}
+}
+
 // Beside signatures, a time-stamp does not stand in for one.
 func TestASiCFileOnlyTimestamped(t *testing.T) {
 	p := newPKI(t)
@@ -75,12 +121,38 @@ func TestASiCFileOnlyTimestamped(t *testing.T) {
 		}
 	}
 
-	alone := newContainer(t, twoFiles)
-	if err := alone.Timestamp(ctx, nil, stamp); err != nil {
+}
+
+// A container of time-stamps alone is what stripping the signatures leaves.
+func TestASiCOnlyTimestamps(t *testing.T) {
+	p := newPKI(t)
+	a := newContainer(t, twoFiles)
+	if err := a.Timestamp(context.Background(), nil, &ades.AugmentOptions{Timestamper: p.tsa}); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := verifyContainer(t, alone, p.trust()); err != nil || len(res.TimestampOnly) != 0 {
-		t.Error("time-stamps alone:", err, res.TimestampOnly)
+	for name, allow := range map[string]func(*ades.VerifyOptions){
+		"default":   func(*ades.VerifyOptions) {},
+		"uncovered": func(o *ades.VerifyOptions) { o.AllowUncoveredFiles = true },
+	} {
+		o := p.trust()
+		allow(o)
+		res, err := verifyContainer(t, a, o)
+		if !errors.Is(err, ades.ErrNoSignatures) || res.Indication != ades.Indeterminate || len(res.TimestampOnly) != 2 ||
+			res.Signatures[0].Indication != ades.TotalPassed {
+			t.Error(name, err, res.Indication, res.TimestampOnly)
+		}
+	}
+	o := p.trust()
+	o.AllowTimestampOnlyFiles = true
+	if res, err := verifyContainer(t, a, o); err != nil || len(res.TimestampOnly) != 2 {
+		t.Error("allowed:", err, res.TimestampOnly)
+	}
+
+	// A time-stamp that fails is reported as that, too.
+	setFile(a, "a.txt", []byte("changed"))
+	res, err := verifyContainer(t, a, p.trust())
+	if !errors.Is(err, ades.ErrNoSignatures) || !errors.Is(err, onecrypto.ErrTampered) || res.Indication != ades.TotalFailed {
+		t.Error("changed:", err, res.Indication)
 	}
 }
 

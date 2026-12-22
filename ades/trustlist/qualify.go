@@ -86,6 +86,10 @@ const (
 // the certificate's use. What the certificate says of itself (its
 // qcStatements) is then amended by the service's qualifiers. Qualify does not
 // check revocation or validity: a signature is validated apart.
+//
+// When a limit stops the search for a path, what was not found is
+// Indeterminate, never NotQualified: certificates from anywhere can be among
+// the intermediates and take up the search.
 func (s *Set) Qualify(cert *pkix.Certificate, at time.Time, intermediates []*pkix.Certificate) Qualification {
 	not := func(note string) Qualification {
 		return Qualification{ESignature: NotQualified, ESeal: NotQualified, Web: NotQualified, Notes: []string{note}}
@@ -113,7 +117,12 @@ func (s *Set) Qualify(cert *pkix.Certificate, at time.Time, intermediates []*pki
 		Anchors: anchors, Intermediates: intermediates, Time: cert.NotBefore.Add(time.Second),
 		LenientStructure: true, IgnoreAnchorValidity: true,
 	})
+	// An answer that could be lower only because the search was cut short.
+	cutShort := Qualification{Notes: []string{"a limit stopped the search for a certification service"}}
 	if report.ChainVerdict != validate.Valid || len(report.Chain) < 2 {
+		if report.LimitReached {
+			return cutShort
+		}
 		return not("the certificate does not chain to a listed certification service")
 	}
 	issuer := report.Chain[len(report.Chain)-1].Certificate
@@ -156,6 +165,10 @@ func (s *Set) Qualify(cert *pkix.Certificate, at time.Time, intermediates []*pki
 		return Qualification{ServiceStatus: out.ServiceStatus, Notes: []string{"too many services are listed for the issuer"}}
 	}
 	if len(found) == 0 {
+		// Another path might have led to a service that was granted.
+		if report.LimitReached {
+			return cutShort
+		}
 		return out
 	}
 	// Services that disagree leave the question open.

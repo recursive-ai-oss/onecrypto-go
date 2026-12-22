@@ -87,6 +87,11 @@ type XAdESOptions struct {
 	ClaimedRoles    []string
 	// SignaturePolicy, when set, is written as an explicit policy identifier.
 	SignaturePolicy *SignaturePolicy
+	// SignaturePolicyImplied writes that a policy follows from the signed
+	// data or its context, without naming one (EN 319 132-1 section 5.2.9);
+	// Office signatures carry this ([MS-OFFCRYPTO] 2.5.2.6). Setting it
+	// together with SignaturePolicy is an error.
+	SignaturePolicyImplied bool
 
 	Resolver   xmldsig.Resolver
 	Transforms map[string]xmldsig.TransformFunc
@@ -276,6 +281,9 @@ func prepare(data []byte, plan signingPlan) (*xmldsig.Prepared, error) {
 	if leaf == nil || leaf.key == nil {
 		return nil, errs.New(errs.ErrWrongKey, "ades: the signer needs a certificate")
 	}
+	if o.SignaturePolicyImplied && o.SignaturePolicy != nil {
+		return nil, formatError("SignaturePolicy and SignaturePolicyImplied are both set: a signature has one or the other")
+	}
 	if o.Policy == nil {
 		o.Policy = policy.Standard()
 	}
@@ -407,6 +415,12 @@ func prepare(data []byte, plan signingPlan) (*xmldsig.Prepared, error) {
 			w.close("xades:SigPolicyQualifiers")
 		}
 		w.close("xades:SignaturePolicyId")
+		w.close("xades:SignaturePolicyIdentifier")
+	}
+	if o.SignaturePolicyImplied {
+		w.open("xades:SignaturePolicyIdentifier")
+		w.open("xades:SignaturePolicyImplied")
+		w.close("xades:SignaturePolicyImplied")
 		w.close("xades:SignaturePolicyIdentifier")
 	}
 	if len(o.ClaimedRoles) > 0 {

@@ -21,7 +21,7 @@ type TSA struct {
 	// does not apply to it.
 	URL string
 	// Header holds further request headers, such as credentials.
-	Header http.Header
+	Header http.Header `json:"-"`
 }
 
 // Exchange posts a DER TimeStampReq and returns the answer, unverified. A

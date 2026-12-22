@@ -373,3 +373,65 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+// Whoever handles a signed file can add certificates that take up the search
+// for a path. That leaves the question open: it does not answer it.
+func TestQualifyLimitReached(t *testing.T) {
+	w := newWorld(t)
+	fail := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ca := func(subject string, id []byte, key *ecdsa.PrivateKey, parent *pkix.Identity, years int) *pkix.Certificate {
+		name, err := pkix.ParseNameString(subject)
+		fail(err)
+		public, err := pkix.NewPublicKeyInfo(key.Public())
+		fail(err)
+		constraints, err := pkix.BasicConstraints{CA: true}.Extension()
+		fail(err)
+		extensions := pkix.Extensions{constraints}
+		if id != nil {
+			x, err := pkix.SubjectKeyIDExtension(id)
+			fail(err)
+			extensions = append(extensions, x)
+		}
+		template := &pkix.CertificateTemplate{Subject: name, PublicKey: public, Extensions: extensions,
+			NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: time.Now().AddDate(years, 0, 0)}
+		var c *pkix.Certificate
+		if parent != nil {
+			c, err = pkix.CreateCertificate(template, parent.Certificate, parent.PrivateKey, nil)
+		} else {
+			c, err = pkix.CreateCertificate(template, nil, key, nil)
+		}
+		fail(err)
+		return c
+	}
+	key := func() *ecdsa.PrivateKey {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		fail(err)
+		return k
+	}
+	intermediateKey, junkKey := key(), key()
+	intermediate := &pkix.Identity{Certificate: ca("CN=Issuing CA", nil, intermediateKey, w.ca, 2), PrivateKey: intermediateKey}
+	signer := qualified(t, intermediate).Certificate
+	set, err := w.load(t, w.top(t, "2030-01-01T00:00:00Z"), w.list(t, member(state(w.ca.Certificate, "granted", granted, ""))))
+	fail(err)
+	if q := set.Qualify(signer, time.Now(), []*pkix.Certificate{intermediate.Certificate}); q.ESignature != trustlist.Qualified {
+		t.Fatal("without junk:", q.ESignature, q.Notes)
+	}
+	// As many namesakes of the issuing CA as are tried, each with its key
+	// identifier and a later end, so that they are tried first.
+	id, ok := intermediate.Certificate.SubjectKeyID()
+	if !ok {
+		t.Fatal("no subject key identifier")
+	}
+	intermediates := []*pkix.Certificate{intermediate.Certificate}
+	for i := range 64 {
+		intermediates = append(intermediates, ca("CN=Issuing CA", id, junkKey, nil, 3+i))
+	}
+	q := set.Qualify(signer, time.Now(), intermediates)
+	if q.ESignature != trustlist.Indeterminate || q.ESeal != trustlist.Indeterminate || q.Web != trustlist.Indeterminate {
+		t.Error(q.ESignature, q.ESeal, q.Web, q.Notes)
+	}
+}
