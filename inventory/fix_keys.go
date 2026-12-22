@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"io"
 
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/openpgp"
@@ -57,6 +56,7 @@ func (f *fixer) reencryptCMS(data []byte) error {
 			return &FixError{UnsupportedInput, err}
 		}
 		o.Cipher, o.ContentType = policy.AES256CBC, ed.ContentType
+		f.say("the content is in CBC mode, which carries no check: nothing shows whether the old message was altered")
 	}
 	if len(f.q.Recipients) == 0 {
 		return refuse(MissingInput, "no new recipient named")
@@ -65,7 +65,7 @@ func (f *fixer) reencryptCMS(data []byte) error {
 		return refuse(MissingInput, "opening the message takes a key and its certificate")
 	}
 	var recipients []cms.Recipient
-	safe := false
+	safe, classical := false, false
 	for _, name := range f.q.Recipients {
 		raw, err := f.read(name)
 		if err != nil {
@@ -83,6 +83,8 @@ func (f *fixer) reencryptCMS(data []byte) error {
 		switch policy.Classify(keyUse(lossless.PublicKey).AlgorithmInfo) {
 		case policy.PostQuantum, policy.Hybrid:
 			safe = true
+		default:
+			classical = true
 		}
 		recipients = append(recipients, cms.Recipient{Certificate: cert})
 	}
@@ -118,22 +120,24 @@ func (f *fixer) reencryptCMS(data []byte) error {
 	if label != "" {
 		out = pem.EncodeToMemory(&pem.Block{Type: label, Bytes: out})
 	}
+	if classical {
+		f.say("a recipient without a post-quantum key can still open the message: it stays exposed through that key")
+	}
 	f.say("encrypted to the new recipients only; attributes outside the content are not carried over")
 	f.add(sameSuffix, out, false)
 	return nil
 }
 
-// capped is a buffer that refuses to grow past a fix's input bound.
-type capped struct{ bytes.Buffer }
+// capped is a buffer that refuses to grow past a fix's input bound. The
+// buffer is not embedded, so that nothing fills it around Write.
+type capped struct{ b bytes.Buffer }
 
 func (c *capped) Write(p []byte) (int, error) {
-	if c.Len()+len(p) > maxInput {
+	if c.b.Len()+len(p) > maxInput {
 		return 0, errors.New("the message is too large to fix")
 	}
-	return c.Buffer.Write(p)
+	return c.b.Write(p)
 }
-
-var _ io.Writer = (*capped)(nil)
 
 func (f *fixer) reencryptPGP(data []byte, armored bool) error {
 	if len(f.q.Recipients) == 0 {
@@ -158,7 +162,7 @@ func (f *fixer) reencryptPGP(data []byte, armored bool) error {
 		to = append(to, ring...)
 	}
 	var plain capped
-	defer func() { clear(plain.Bytes()) }()
+	defer func() { clear(plain.b.Bytes()) }()
 	result, err := openpgp.Decrypt(&plain, bytes.NewReader(data), keys,
 		&openpgp.DecryptOptions{Passphrase: f.passphraseFunc(), Policy: f.policy})
 	if err != nil {
@@ -169,7 +173,7 @@ func (f *fixer) reencryptPGP(data []byte, armored bool) error {
 		return refuse(UnsupportedInput, "the message is signed, and re-encrypting it would drop the signature")
 	}
 	var out bytes.Buffer
-	err = openpgp.Encrypt(&out, bytes.NewReader(plain.Bytes()), to, &openpgp.EncryptOptions{Armor: armored, Time: f.q.Time,
+	err = openpgp.Encrypt(&out, bytes.NewReader(plain.b.Bytes()), to, &openpgp.EncryptOptions{Armor: armored, Time: f.q.Time,
 		Policy: f.policy, Sign: openpgp.SignOptions{FileName: result.FileName, ModTime: result.ModTime, Text: result.Format != 'b'}})
 	if err != nil {
 		return failed(UnsupportedTarget, err)
@@ -206,7 +210,11 @@ func (f *fixer) rotate(data []byte) error {
 	if err := f.policy.Check(policy.Ed25519, policy.Sign, f.q.Time).Err(); err != nil {
 		return &FixError{UnsupportedTarget, err}
 	}
-	private, err := sshkey.MarshalPrivateKey(key, comment, f.passphrase(protected), nil)
+	passphrase, err := f.passphrase(protected)
+	if err != nil {
+		return err
+	}
+	private, err := sshkey.MarshalPrivateKey(key, comment, passphrase, nil)
 	if err != nil {
 		return failed(UnsupportedTarget, err)
 	}

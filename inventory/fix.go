@@ -60,13 +60,17 @@ type Request struct {
 	// Content is what a detached signature signs.
 	Content string
 	// VerifyCertificates hold the signers an OpenPGP signature is checked
-	// against.
+	// against. Where a CA issues a certificate for the names of an old one,
+	// they also hold other issuers whose certificates may be taken over.
 	VerifyCertificates []string
 	// Replace drops the old signatures instead of keeping them.
 	Replace bool
 	// Force, when not empty, is the reason to go on although the original
-	// does not verify, or a CA certificate was not issued by this CA. It is
-	// recorded in the result.
+	// does not verify, or although a CA is to sign the names of a
+	// certificate that neither it nor one of VerifyCertificates issued,
+	// where that is otherwise refused: for a certificate with power over
+	// others, a message's signer, and everything FixAll reissues. It is
+	// recorded in the result. It does not widen what is carried over.
 	Force string
 	// Key opens an encrypted message, with KeyCertificate for CMS.
 	Key, KeyCertificate string
@@ -84,12 +88,16 @@ type Request struct {
 
 	// Limits bounds the parsing of the files read.
 	Limits policy.Limits
+
+	// listed says that FixAll chose Path, not the caller.
+	listed bool
 }
 
 // Failure says why a fix was refused.
 type Failure string
 
-// The failures.
+// The failures. Where the library that opens a message keeps one error for a
+// wrong key and altered data, the failure is WrongKey.
 const (
 	UnsupportedInput  Failure = "unsupported-input"
 	UnsupportedTarget Failure = "unsupported-target"
@@ -150,8 +158,10 @@ type output struct {
 }
 
 type fixer struct {
-	q       Request
-	policy  *policy.Policy
+	q      Request
+	policy *policy.Policy
+	// locked says that the file being fixed holds a protected private key.
+	locked  bool
 	outputs []output
 	report  []string
 }
@@ -165,6 +175,17 @@ func (f *fixer) add(suffix string, data []byte, private bool) {
 // Fix runs one fix. It reads the files the request names, and, with Apply,
 // writes new ones: never over an existing file, private keys readable by
 // their owner only, and none at all when something fails.
+//
+// Certificates and messages read are not trusted. A certificate that a CA of
+// the caller issues takes over only the extensions that describe its subject
+// (alternative names, key usages, basic and name constraints, policies and
+// their constraints, TLS features, S/MIME capabilities); another critical
+// extension refuses the fix, and another one is left out and reported.
+//
+// A CA reissues a certificate with power over others, a message's signer, or
+// anything [FixAll] found only when that CA or one of VerifyCertificates
+// issued it, or Force is given. Another certificate the caller names is
+// reissued whoever issued it, and the report says so: check its names.
 func Fix(ctx context.Context, q Request) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -300,7 +321,7 @@ func (f *fixer) privateKey(data []byte) (crypto.PrivateKey, bool, error) {
 	var protected bool
 	switch {
 	case b != nil:
-		protected = b.Type == "ENCRYPTED PRIVATE KEY" || b.Headers["DEK-Info"] != ""
+		protected = hasProtectedKey(data)
 		info, err = o.ParsePEM(data, f.q.Password)
 	case pkcs8.IsEncrypted(data):
 		protected = true
@@ -321,17 +342,42 @@ func (f *fixer) privateKey(data []byte) (crypto.PrivateKey, bool, error) {
 	return k, protected, nil
 }
 
+// hasProtectedKey reports whether any private key in data is encrypted. A
+// file may hold other blocks, or other keys, before the protected one.
+func hasProtectedKey(data []byte) bool {
+	if pkcs8.IsEncrypted(data) {
+		return true
+	}
+	for rest := data; ; {
+		var b *pem.Block
+		if b, rest = pem.Decode(rest); b == nil {
+			return false
+		}
+		switch {
+		case b.Type == "ENCRYPTED PRIVATE KEY", b.Headers["DEK-Info"] != "",
+			strings.Contains(b.Headers["Proc-Type"], "ENCRYPTED"):
+			return true
+		case b.Type == "OPENSSH PRIVATE KEY":
+			if h, err := sshkey.Inspect(pem.EncodeToMemory(b)); err == nil && h.Cipher != "none" {
+				return true
+			}
+		}
+	}
+}
+
 // passphrase is what protects a new key that replaces one which was, or was
 // not, protected.
-func (f *fixer) passphrase(wasProtected bool) []byte {
+func (f *fixer) passphrase(wasProtected bool) ([]byte, error) {
 	switch {
 	case len(f.q.NewPassphrase) > 0:
-		return f.q.NewPassphrase
+		return f.q.NewPassphrase, nil
 	case !wasProtected || f.q.AllowUnencryptedKey:
-		return nil
+		return nil, nil
+	case len(f.q.Password) == 0:
+		return nil, refuse(MissingInput, "the old key is protected: give a new passphrase, or allow an unencrypted key")
 	}
 	f.say("the new private key is protected with the password of the old one")
-	return f.q.Password
+	return f.q.Password, nil
 }
 
 // addKey writes a new private key as PKCS #8.
@@ -341,7 +387,11 @@ func (f *fixer) addKey(suffix string, key crypto.PrivateKey, wasProtected bool) 
 		return failed(UnsupportedTarget, err)
 	}
 	label := "PRIVATE KEY"
-	if p := f.passphrase(wasProtected); len(p) > 0 {
+	p, err := f.passphrase(wasProtected)
+	if err != nil {
+		return err
+	}
+	if len(p) > 0 {
 		if encoded, err = pkcs8.Encrypt(encoded, p, nil); err != nil {
 			return failed(UnsupportedTarget, err)
 		}
@@ -456,14 +506,23 @@ type Outcome struct {
 // FixAll runs a fix for each file and verb among the findings, with the keys
 // and options of template; its Verb, Path, Target and Out are ignored. A
 // finding it cannot serve is refused in its Outcome and the rest still run.
-// The files of template's CA are not themselves fixed.
+// The files of template's CA are not themselves fixed. Since nobody picked the
+// files one by one, the CA reissues only certificates that it or one of
+// VerifyCertificates issued.
 func FixAll(ctx context.Context, findings []Finding, template Request) []Outcome {
 	var out []Outcome
 	done := map[string]bool{}
+	isCA := func(location string) bool {
+		for _, name := range []string{template.CACertificate, template.CAKey} {
+			if name != "" && filepath.Clean(name) == filepath.Clean(filepath.FromSlash(location)) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, finding := range findings {
 		key := string(finding.Verb) + "\x00" + finding.Location
-		if finding.Verb == Reconfigure || done[key] || finding.Location == filepath.ToSlash(template.CACertificate) ||
-			finding.Location == filepath.ToSlash(template.CAKey) {
+		if finding.Verb == Reconfigure || done[key] || isCA(finding.Location) {
 			continue
 		}
 		done[key] = true
@@ -473,6 +532,7 @@ func FixAll(ctx context.Context, findings []Finding, template Request) []Outcome
 		} else {
 			q := template
 			q.Verb, q.Path, q.Target, q.Out = finding.Verb, filepath.FromSlash(finding.Location), "", ""
+			q.listed = true
 			o.Result, o.Err = Fix(ctx, q)
 		}
 		out = append(out, o)

@@ -149,19 +149,24 @@ func (f *fixer) cmsSigner(sd *cms.SignedData) (cms.Signer, *identity, error) {
 	if old == nil {
 		return none, nil, refuse(MissingInput, "the message lacks the old signer's certificate: name a signer")
 	}
-	extensions, err := f.carried(old.Extensions, false)
+	var ca *pkix.Certificate
+	var caKey crypto.Signer
+	var err error
+	if f.q.CACertificate != "" || f.q.CAKey != "" {
+		if ca, caKey, err = f.loadCA(); err != nil {
+			return none, nil, err
+		}
+		// The message's certificate is only as good as whoever sent it.
+		if err := f.vouched(ca, old, true); err != nil {
+			return none, nil, err
+		}
+	}
+	extensions, err := f.carried(old.Extensions, false, ca != nil)
 	if err != nil {
 		return none, nil, err
 	}
 	if bc, err := extensions.BasicConstraints(); err != nil || bc != nil && bc.CA {
 		return none, nil, refuse(UnsupportedInput, "the old signer is a CA certificate: name a signer")
-	}
-	var ca *pkix.Certificate
-	var caKey crypto.Signer
-	if f.q.CACertificate != "" || f.q.CAKey != "" {
-		if ca, caKey, err = f.loadCA(); err != nil {
-			return none, nil, err
-		}
 	}
 	key, public, err := f.newKey(false)
 	if err != nil {
