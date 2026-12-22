@@ -324,6 +324,10 @@ const (
 	RSA4096
 	NISTP256
 	NISTP384
+	NISTP521
+	// Curve25519Legacy is EdDSA and ECDH over Curve25519 as version 4 keys
+	// used them before RFC 9580, for software that reads nothing newer.
+	Curve25519Legacy
 )
 
 // GenerateOptions configures key generation.
@@ -340,6 +344,14 @@ type GenerateOptions struct {
 	// Time is the creation time. Zero means now.
 	Time   time.Time
 	Policy *policy.Policy
+	// SigningOnly leaves out the encryption subkey.
+	SigningOnly bool
+	// PrimaryKey is a key held elsewhere to make a certificate for, in place
+	// of generating keys; Type, Passphrase and SigningOnly are then ignored.
+	PrimaryKey crypto.Signer
+	// Usage is what the primary key may do besides certifying. A generated
+	// one also signs.
+	Usage Usage
 	// Rand replaces crypto/rand, for tests only.
 	Rand io.Reader
 }
@@ -352,6 +364,20 @@ type EditOptions struct {
 	PrivateKey crypto.Signer
 	Time       time.Time
 	Policy     *policy.Policy
+	// LibrePGP allows signing with a version 5 primary key.
+	LibrePGP bool
+	// Primary makes the user ID that AddUserID adds the primary one.
+	Primary bool
+	// Expires is when the subkey that AddSubkey makes expires. Zero means
+	// never.
+	Expires time.Time
+	// NewPassphrase protects the subkey that AddSubkey makes. When nil and
+	// the certificate is protected, Passphrase is asked for the primary key's.
+	NewPassphrase []byte
+	// NoNewSubkey keeps Refresh from adding an encryption subkey.
+	NoNewSubkey bool
+	// Certification says how Certify signs.
+	Certification *Certification
 	// Rand replaces crypto/rand, for tests only.
 	Rand io.Reader
 }

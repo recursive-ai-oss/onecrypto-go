@@ -163,3 +163,12 @@ func ExamplePrepareDetached() {
 	}
 	// Output: SHA-256 32
 }
+
+func ExampleGenerate() {
+	c, err := openpgp.Generate(&openpgp.GenerateOptions{UserIDs: []string{"Ada <ada@example.org>"}, Version: 6})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(c.UserIDs[0].Email(), c.Primary.Version(), len(c.Subkeys), c.HasSecret())
+	// Output: ada@example.org 6 1 true
+}
