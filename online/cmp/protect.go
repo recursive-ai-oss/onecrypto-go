@@ -335,6 +335,30 @@ func (c *Client) verify(m *Message) error {
 	return enroll.Unverified("cmp: the reply is not signed by a trusted server certificate")
 }
 
+// mayProtect reports whether a certificate that is not itself trusted may
+// sign replies: it has no extended key usage, or one that names a certificate
+// management role (RFC 6402 2.10).
+func mayProtect(cert *pkix.Certificate) bool {
+	usages, err := cert.Extensions.ExtendedKeyUsage()
+	if err != nil {
+		return false
+	}
+	for _, u := range usages {
+		if u.Equal(oidCMCCA) || u.Equal(oidCMCRA) || u.Equal(oidAnyUsage) {
+			return true
+		}
+	}
+	_, present := cert.Extensions.Find(oidExtKeyUsage)
+	return !present
+}
+
+var (
+	oidCMCCA       = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 27}
+	oidCMCRA       = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 28}
+	oidAnyUsage    = asn1.ObjectIdentifier{2, 5, 29, 37, 0}
+	oidExtKeyUsage = asn1.ObjectIdentifier{2, 5, 29, 37}
+)
+
 // namesSender reports whether the header allows cert to be the signer: the
 // sender, when it is a name, is its subject, and the key identifier, when
 // both have one, is its own.
@@ -356,6 +380,11 @@ func (c *Client) trusts(cert *pkix.Certificate, extra []*pkix.Certificate) bool 
 		if bytes.Equal(t.Raw, cert.Raw) {
 			return true
 		}
+	}
+	// A certificate issued for something else, such as a TLS certificate of the
+	// same authority, does not speak for the server.
+	if !mayProtect(cert) {
+		return false
 	}
 	_, err := validate.Validate(cert, &validate.Options{Anchors: validate.Anchors(c.Trusted...), Intermediates: extra})
 	return err == nil

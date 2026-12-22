@@ -1,6 +1,7 @@
 package acme
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -202,11 +203,11 @@ func parseChain(data []byte) (Chain, error) {
 	var chain Chain
 	rest := data
 	for {
-		rest = []byte(strings.TrimLeft(string(rest), " \t\r\n"))
+		rest = bytes.TrimLeft(rest, " \t\r\n")
 		if len(rest) == 0 {
 			break
 		}
-		if !strings.HasPrefix(string(rest[:min(len(rest), 11)]), "-----BEGIN ") {
+		if !bytes.HasPrefix(rest, []byte("-----BEGIN ")) {
 			return nil, enroll.Malformed("acme: the chain holds more than PEM certificates")
 		}
 		block, after := pem.Decode(rest)

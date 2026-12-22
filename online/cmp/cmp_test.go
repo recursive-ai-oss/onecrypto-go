@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/asn1"
 	"errors"
 	"io"
 	"net/http"
@@ -311,6 +312,20 @@ func TestSignedReplies(t *testing.T) {
 	c.Trusted = []*pkix.Certificate{ca.Certificate}
 	if err := c.verify(m); err != nil {
 		t.Fatal(err)
+	}
+	usage, err := pkix.ExtendedKeyUsageExtension([]asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := pkix.CreateCertificate(&pkix.CertificateTemplate{Subject: name, PublicKey: info,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		Extensions: pkix.Extensions{usage}}, ca.Certificate, ca.PrivateKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ExtraCertificates = []*pkix.Certificate{server}
+	if err := c.verify(m); !errors.Is(err, onecrypto.ErrTampered) {
+		t.Fatal("a TLS certificate signed a reply:", err)
 	}
 }
 

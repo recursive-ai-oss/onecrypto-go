@@ -11,7 +11,11 @@
 // Every reply must carry the transaction identifier of the request, echo its
 // nonce and be protected: with the shared secret, or with a signature of a
 // certificate that is one of Client.Trusted or has a valid path to one.
-// Nothing is returned before that holds for every reply of the exchange,
+// A trusted authority's certificate lets any certificate it issued with the
+// digital signature usage and no unrelated extended key usage sign replies:
+// where it also issues to parties that are not trusted, put the server's own
+// certificate in Trusted instead. Revocation of the server's certificate is
+// not checked. Nothing is returned before that holds for every reply of the exchange,
 // the confirmation included. An issued certificate must hold the requested
 // key, subject and names, and must not be signed with MD5, or with SHA-1
 // unless allowed. It is not validated against a trust anchor.

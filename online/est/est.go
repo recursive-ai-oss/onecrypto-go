@@ -25,6 +25,7 @@
 package est
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"encoding/asn1"
@@ -421,7 +422,7 @@ func parseKeyReply(contentType string, body []byte) (*keyReply, error) {
 	if err != nil || media != "multipart/mixed" || params["boundary"] == "" {
 		return nil, bad
 	}
-	r := multipart.NewReader(strings.NewReader(string(body)), params["boundary"])
+	r := multipart.NewReader(bytes.NewReader(body), params["boundary"])
 	out := &keyReply{}
 	for range 2 {
 		part, err := r.NextRawPart()
