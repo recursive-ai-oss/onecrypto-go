@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"time"
@@ -20,7 +21,7 @@ import (
 )
 
 func (f *fixer) resign(data []byte) error {
-	if f.q.Timestamp != nil && (bytes.HasPrefix(data, []byte("%PDF-")) || isPGPSignature(data)) {
+	if f.q.Timestamp != nil && isPGPSignature(data) {
 		return refuse(UnsupportedInput, "only a new CMS signature is time-stamped")
 	}
 	switch {
@@ -32,34 +33,36 @@ func (f *fixer) resign(data []byte) error {
 	return f.resignCMS(data)
 }
 
-func (f *fixer) cmsVerify(msg []byte, content []byte, detached bool) (*cms.Result, error) {
+func (f *fixer) cmsVerify(msg []byte, content io.Reader, detached bool) (*cms.Result, error) {
 	o := &cms.VerifyOptions{SignatureOnly: true, Time: f.q.Time, Policy: f.policy}
 	if detached {
-		return cms.VerifyDetached(bytes.NewReader(msg), bytes.NewReader(content), o)
+		return cms.VerifyDetached(bytes.NewReader(msg), content, o)
 	}
 	_, result, err := cms.VerifyBytes(msg, o)
 	return result, err
+}
+
+// signerVouchers are the certificates that can vouch for the signer of an old
+// signature: those of VerifyCertificates, and the certificate of the CA.
+func (f *fixer) signerVouchers() ([]*pkix.Certificate, error) {
+	var ca *pkix.Certificate
+	if f.q.CACertificate != "" {
+		data, err := f.read(f.q.CACertificate)
+		if err != nil {
+			return nil, err
+		}
+		if ca, err = pkix.ParseCertificate(derOf(data, "CERTIFICATE")); err != nil {
+			return nil, &FixError{UnsupportedInput, err}
+		}
+	}
+	return f.vouchers(ca)
 }
 
 // originalSigners names every signer of the old message in the report and
 // refuses, unless forced, to sign for one the caller does not vouch for: a
 // good signature shows only that somebody holds some key, and signing the
 // content again would put the caller's name on whatever a stranger wrote.
-func (f *fixer) originalSigners(sd *cms.SignedData, result *cms.Result) error {
-	var ca *pkix.Certificate
-	if f.q.CACertificate != "" {
-		data, err := f.read(f.q.CACertificate)
-		if err != nil {
-			return err
-		}
-		if ca, err = pkix.ParseCertificate(derOf(data, "CERTIFICATE")); err != nil {
-			return &FixError{UnsupportedInput, err}
-		}
-	}
-	vouchers, err := f.vouchers(ca)
-	if err != nil {
-		return err
-	}
+func (f *fixer) originalSigners(sd *cms.SignedData, result *cms.Result, vouchers []*pkix.Certificate) error {
 	for i, s := range sd.Signers {
 		// The certificate the signature was checked with, not one that only
 		// carries the same identifier.
@@ -81,15 +84,29 @@ func (f *fixer) originalSigners(sd *cms.SignedData, result *cms.Result) error {
 			name += " (not verified)"
 		}
 		f.say("original signer: " + name)
-		if valid && c != nil && f.vouchedFor(c, vouchers) {
-			continue
+		if err := f.acceptSigner(name, c, valid, vouchers); err != nil {
+			return err
 		}
-		if f.q.Force == "" {
-			return refuse(InvalidOriginal, "nobody vouches for the original signer "+name+
-				": name it or its CA in VerifyCertificates, or force")
-		}
-		f.say("nobody vouches for this signer; forced: " + f.q.Force)
 	}
+	return nil
+}
+
+// acceptSigner refuses, unless forced, to sign for the holder of c, the
+// certificate of the original signer called name; valid says that the old
+// signature verified with it.
+func (f *fixer) acceptSigner(name string, c *pkix.Certificate, valid bool, vouchers []*pkix.Certificate) error {
+	why := "nobody vouches for it"
+	if valid && c != nil {
+		if why = f.signerUnfit(c, vouchers); why == "" {
+			f.sayValidity(c)
+			return nil
+		}
+	}
+	if f.q.Force == "" {
+		return refuse(InvalidOriginal, "the original signer "+name+" is not accepted: "+why+
+			"; name the signer's certificate in VerifyCertificates, or force")
+	}
+	f.say("this signer is not accepted (" + why + "); forced: " + f.q.Force)
 	return nil
 }
 
@@ -130,16 +147,25 @@ func (f *fixer) resignCMS(data []byte) error {
 			return err
 		}
 	}
-	result, verifyErr := f.cmsVerify(msg, content, sd.Detached)
+	result, verifyErr := f.cmsVerify(msg, bytes.NewReader(content), sd.Detached)
 	if err := f.original(verifyErr); err != nil {
 		return err
 	}
-	signer, made, err := f.cmsSigner(sd, result)
+	// The names of the certificate the signature checked against.
+	var oldSigner *pkix.Certificate
+	if result != nil && len(result.Signers) > 0 {
+		oldSigner = result.Signers[0].PKIXCertificate
+	}
+	signer, made, err := f.cmsSigner(oldSigner)
 	if err != nil {
 		return err
 	}
 	// Before anything is signed.
-	if err := f.originalSigners(sd, result); err != nil {
+	vouchers, err := f.signerVouchers()
+	if err != nil {
+		return err
+	}
+	if err := f.originalSigners(sd, result, vouchers); err != nil {
 		return err
 	}
 	signed, err := cms.SignBytes(content, []cms.Signer{signer}, &cms.SignOptions{Detached: sd.Detached,
@@ -200,8 +226,8 @@ type identity struct {
 }
 
 // cmsSigner is the signer the request names, or a new one for the subject of
-// the old message's first signer.
-func (f *fixer) cmsSigner(sd *cms.SignedData, result *cms.Result) (cms.Signer, *identity, error) {
+// old, the certificate of an old signature, which may be nil.
+func (f *fixer) cmsSigner(old *pkix.Certificate) (cms.Signer, *identity, error) {
 	var none cms.Signer
 	if f.q.SignerCertificate != "" || f.q.SignerKey != "" {
 		if f.q.SignerCertificate == "" || f.q.SignerKey == "" {
@@ -223,11 +249,6 @@ func (f *fixer) cmsSigner(sd *cms.SignedData, result *cms.Result) (cms.Signer, *
 			return none, nil, refuse(WrongKey, "the key is not that of the signer certificate")
 		}
 		return cms.Signer{Certificate: cert, Key: key}, nil, nil
-	}
-	// The names of the certificate the signature checked against.
-	var old *pkix.Certificate
-	if result != nil && len(result.Signers) > 0 {
-		old = result.Signers[0].PKIXCertificate
 	}
 	if old == nil {
 		return none, nil, refuse(MissingInput, "the message lacks the old signer's certificate: name a signer")
@@ -407,25 +428,6 @@ func (f *fixer) pgpSigners(result *openpgp.Result) {
 		}
 		f.say(fmt.Sprintf("original signer: claimed to be key %X (not verified)", claimed[0]))
 	}
-}
-
-// resignPDF checks the old signatures of a PDF file. Adding one is an
-// incremental update of the document, which this package does not write.
-func (f *fixer) resignPDF(data []byte) error {
-	found := pdfSignatures(data, 64)
-	if len(found) == 0 {
-		return refuse(UnsupportedInput, "the file has no signature that can be read")
-	}
-	for _, s := range found {
-		if s.covered == nil {
-			return refuse(InvalidOriginal, "a signature has no usable byte range")
-		}
-		_, verifyErr := f.cmsVerify(s.message, s.covered, true)
-		if err := f.original(verifyErr); err != nil {
-			return err
-		}
-	}
-	return refuse(UnsupportedInput, "signing a PDF file is not part of this package")
 }
 
 func isPGPSignature(data []byte) bool {

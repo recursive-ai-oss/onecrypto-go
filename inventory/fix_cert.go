@@ -10,6 +10,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"time"
 
 	"recursiveai.org/go/onecrypto"
 	ourmlkem "recursiveai.org/go/onecrypto/mlkem"
@@ -211,6 +212,59 @@ func (f *fixer) vouchers(ca *pkix.Certificate) ([]*pkix.Certificate, error) {
 // them that is a CA. A named certificate of anyone else says nothing about the
 // names its key may put in certificates.
 func (f *fixer) vouchedFor(c *pkix.Certificate, vouchers []*pkix.Certificate) bool {
+	return isNamed(c, vouchers) || f.issuedBy(c, vouchers)
+}
+
+func isNamed(c *pkix.Certificate, vouchers []*pkix.Certificate) bool {
+	return slices.ContainsFunc(vouchers, func(v *pkix.Certificate) bool { return bytes.Equal(v.Raw, c.Raw) })
+}
+
+// The purposes under which a CA lets a key sign documents (RFC 5280 4.2.1.12,
+// RFC 9336 3.2).
+var signingPurposes = []asn1.ObjectIdentifier{
+	{2, 5, 29, 37, 0},            // anyExtendedKeyUsage
+	{1, 3, 6, 1, 5, 5, 7, 3, 4},  // emailProtection
+	{1, 3, 6, 1, 5, 5, 7, 3, 36}, // documentSigning
+}
+
+// signerUnfit says why the holder of c is not someone whose content the caller
+// signs again, or returns "" when it is. A certificate the caller named is
+// taken as it is. One that only chains to a CA the caller named must also be
+// for signing: that CA may have certified servers and devices, whose holders
+// the caller never meant to speak for.
+func (f *fixer) signerUnfit(c *pkix.Certificate, vouchers []*pkix.Certificate) string {
+	if isNamed(c, vouchers) {
+		return ""
+	}
+	if !f.issuedBy(c, vouchers) {
+		return "nobody vouches for it"
+	}
+	usage, present, err := c.KeyUsage()
+	if err != nil || present && usage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
+		return "the key usage of its certificate does not allow signing"
+	}
+	purposes, err := c.Extensions.ExtendedKeyUsage()
+	if err != nil || len(purposes) > 0 && !slices.ContainsFunc(purposes, func(p asn1.ObjectIdentifier) bool {
+		return slices.ContainsFunc(signingPurposes, p.Equal)
+	}) {
+		return "its certificate is issued for other purposes than signing documents"
+	}
+	return ""
+}
+
+// sayValidity reports a signer's certificate that is not valid at the time of
+// the fix. An expired one is the usual reason to sign again, so it is no
+// ground to refuse.
+func (f *fixer) sayValidity(c *pkix.Certificate) {
+	switch {
+	case f.q.Time.After(c.NotAfter):
+		f.say("the certificate of this signer expired on " + c.NotAfter.UTC().Format(time.DateOnly))
+	case f.q.Time.Before(c.NotBefore):
+		f.say("the certificate of this signer is not valid before " + c.NotBefore.UTC().Format(time.DateOnly))
+	}
+}
+
+func (f *fixer) issuedBy(c *pkix.Certificate, vouchers []*pkix.Certificate) bool {
 	// Where c came from is a fact about it, not a question of which
 	// algorithms the caller accepts for new data: Standard judges it, as of
 	// when it was issued, since an expired certificate is the usual thing to
@@ -218,9 +272,6 @@ func (f *fixer) vouchedFor(c *pkix.Certificate, vouchers []*pkix.Certificate) bo
 	origin := policy.Standard()
 	origin.FIPS = f.policy.FIPS
 	for _, v := range vouchers {
-		if bytes.Equal(v.Raw, c.Raw) {
-			return true
-		}
 		usage, present, usageErr := v.KeyUsage()
 		if bc, err := v.Extensions.BasicConstraints(); err != nil || bc == nil || !bc.CA ||
 			usageErr != nil || present && usage&x509.KeyUsageCertSign == 0 {
@@ -296,6 +347,9 @@ func samePublic(info pkix.PublicKeyInfo, pub crypto.PublicKey) bool {
 
 func (f *fixer) reissue(data []byte) error {
 	f.locked = hasProtectedKey(data)
+	if f.q.ACME != nil {
+		return f.reissueACME(data)
+	}
 	if b, _ := pem.Decode(data); b != nil {
 		switch b.Type {
 		case "CERTIFICATE":

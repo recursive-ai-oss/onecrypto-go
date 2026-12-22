@@ -59,10 +59,15 @@ type Request struct {
 	SignerCertificate, SignerKey string
 	// Content is what a detached signature signs.
 	Content string
-	// VerifyCertificates say whom the caller vouches for. A message is signed
-	// again only when every signer of it is one of these certificates, or was
-	// issued by a CA among them or by CACertificate; for OpenPGP, only when
-	// every signature is made by one of these keys. Where a CA issues a
+	// VerifyCertificates say whom the caller vouches for. A CMS message or PDF
+	// file is signed again only when every signer of it is one of these
+	// certificates, or was issued by a CA among them or by CACertificate. A
+	// signer that only chains to a CA must have a certificate for signing: the
+	// key usage, when present, has digitalSignature or nonRepudiation, and the
+	// extended key usage, when present, emailProtection, anyExtendedKeyUsage or
+	// document signing. Name the signer's own certificate to accept any other.
+	// An expired certificate is reported, not refused. For OpenPGP, every
+	// signature must be made by one of these keys. Where a CA issues a
 	// certificate for the names of an old one, they also name the old
 	// certificates, or the other CAs, whose names may be taken over.
 	VerifyCertificates []string
@@ -97,6 +102,14 @@ type Request struct {
 	// fits. It is called only with Apply. A fix that cannot time-stamp what it
 	// signs refuses.
 	Timestamp func(ctx context.Context, h crypto.Hash, digest []byte) ([]byte, error)
+
+	// PDF signs PDF files, which this package does not read or write itself.
+	// Without it a PDF file is not signed again. The module
+	// recursiveai.org/go/onecrypto/pdf has what it takes.
+	PDF *PDF
+	// ACME, when set, reissues a certificate by ordering one for the same DNS
+	// names and addresses from an ACME authority, instead of CACertificate.
+	ACME *ACME
 
 	// Limits bounds the parsing of the files read.
 	Limits policy.Limits
@@ -208,10 +221,18 @@ func (f *fixer) add(suffix string, data []byte, private bool) {
 // VerifyCertificates, or Force is given. Another certificate the caller names
 // is reissued whoever issued it, and the report says so: check its names.
 //
-// A message is signed again only for signers the caller vouches for, see
-// [Request.VerifyCertificates], and the report names them. Revocation of an
-// old signer's certificate is not checked: do not vouch for an issuer whose
-// revoked certificates may still be in use.
+// A message or PDF file is signed again only for signers the caller vouches
+// for, see [Request.VerifyCertificates], and the report names them. Revocation
+// of an old signer's certificate is not checked: do not vouch for an issuer
+// whose revoked certificates may still be in use.
+//
+// A PDF file keeps its old signatures, and the new one is appended. It is also
+// refused, unless forced, when [PDF].Verify reports an error, or when forms
+// were filled in or annotations added after the last signature: the new one
+// would vouch for what no signer signed.
+//
+// With [Request.ACME], only a certificate is reissued, and it is the authority
+// that decides whether the caller controls its names.
 func Fix(ctx context.Context, q Request) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -223,6 +244,9 @@ func Fix(ctx context.Context, q Request) (*Result, error) {
 	f := &fixer{ctx: ctx, q: q, policy: q.Policy}
 	if f.policy == nil {
 		f.policy = policy.Standard()
+	}
+	if q.ACME != nil && (q.Verb != Reissue || q.CACertificate != "" || q.CAKey != "") {
+		return nil, refuse(UnsupportedInput, "an ACME authority only reissues certificates, instead of a CA of yours")
 	}
 	if _, ok := targets[q.Target]; q.Target != "" && !ok {
 		return nil, refuse(UnsupportedTarget, "there is no target "+string(q.Target))
@@ -586,6 +610,9 @@ func FixAll(ctx context.Context, findings []Finding, template Request) []Outcome
 			// run without.
 			if q.Verb != ReSign {
 				q.Timestamp = nil
+			}
+			if q.Verb != Reissue {
+				q.ACME = nil
 			}
 			o.Result, o.Err = Fix(ctx, q)
 		}

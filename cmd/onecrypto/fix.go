@@ -65,9 +65,25 @@ no file is ever overwritten and the input is never changed.
 report names the files to be fixed, which are read with your keys and
 passwords and may lie anywhere: use one you made and have looked at.
 
-A message is signed again only when you vouch for every one of its signers: a
--verify-cert that is the signer's certificate or that of the CA that issued it,
-or -ca; for OpenPGP, the signer's certificate. -force overrides this.
+A message or PDF file is signed again only when you vouch for every one of its
+signers: a -verify-cert that is the signer's certificate or that of the CA that
+issued it, or -ca; for OpenPGP, the signer's certificate. A signer known only
+through a CA needs a certificate for signing: the key usage, when present, has
+digitalSignature or nonRepudiation, and the extended key usage, when present,
+emailProtection, anyExtendedKeyUsage or document signing. Name the signer's own
+certificate with -verify-cert to accept any other. An expired certificate is
+reported, not refused. -force overrides all of this.
+
+A PDF file keeps its old signatures and gets one more; -replace does not apply.
+One that was changed after signing, or filled in or annotated after its last
+signature, needs -force. -password-file also opens an encrypted PDF file.
+
+-acme reissues a certificate by ordering one for the same DNS names and
+addresses from an ACME authority, in place of -ca. Its http-01 challenges are
+answered by writing below -acme-webroot, which -apply needs, as it needs
+-agree-tos. Without -apply nothing is sent. The key is the one -to or -policy
+choose; when the authority does not certify it and -to was not given, ECDSA
+P-256 is used and the report says so. The account key is not kept.
 
 A new private key that replaces one which is not at hand, as when a certificate
 is reissued, needs -new-passphrase-file, or -unencrypted-key to write it
@@ -89,6 +105,11 @@ func fix(ctx context.Context, env *environment, args []string) int {
 	o := newOptions(env, "fix", fixUsage)
 	var q inventory.Request
 	var verify, recipients list
+	var authority inventory.ACME
+	o.StringVar(&authority.DirectoryURL, "acme", "", "reissue through the ACME authority with this directory `URL`")
+	o.StringVar(&authority.Webroot, "acme-webroot", "", "`directory` the web server of the names serves")
+	o.StringVar(&authority.Email, "acme-email", "", "contact `address` of the ACME account")
+	o.BoolVar(&authority.AgreeToTerms, "agree-tos", false, "you have read and accept the authority's terms of service")
 	from := o.String("from", "", "fix the findings of this scan `report`")
 	o.BoolVar(&q.Apply, "apply", false, "write the new files")
 	to := o.String("to", "", "move to this `target`")
@@ -126,6 +147,14 @@ func fix(ctx context.Context, env *environment, args []string) int {
 	case *from == "" && !slices.Contains([]string{"reissue", "re-sign", "re-encrypt", "rotate"}, operands[0]):
 		return o.badUsage("the verb is reissue, re-sign, re-encrypt or rotate")
 	}
+	switch {
+	case authority.DirectoryURL == "" && (authority.Webroot != "" || authority.Email != "" || authority.AgreeToTerms):
+		return o.badUsage("-acme-webroot, -acme-email and -agree-tos go with -acme")
+	case authority.DirectoryURL != "" && *from == "" && operands[0] != "reissue":
+		return o.badUsage("-acme goes with reissue")
+	case authority.DirectoryURL != "" && (q.CACertificate != "" || q.CAKey != ""):
+		return o.badUsage("-acme takes the place of -ca")
+	}
 	if *tsaCA != "" && *tsa == "" {
 		return o.badUsage("-tsa-ca goes with -tsa")
 	}
@@ -162,6 +191,12 @@ func fix(ctx context.Context, env *environment, args []string) int {
 	for _, p := range recipients {
 		q.Recipients = append(q.Recipients, env.path(p))
 	}
+	if authority.DirectoryURL != "" {
+		authority.Webroot = env.path(authority.Webroot)
+		authority.Order = orderACME
+		q.ACME = &authority
+	}
+	q.PDF = pdfHooks(string(q.Password))
 	if *tsa != "" {
 		client := &tsp.Client{Send: (&online.TSA{URL: *tsa}).Send}
 		if *tsaCA != "" {
