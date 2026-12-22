@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"io"
+	"slices"
 
 	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/der"
@@ -393,6 +394,12 @@ type Prepared struct {
 
 // Message returns the octets the signature covers.
 func (p *Prepared) Message() []byte { return bytes.Clone(p.tbs) }
+
+// Algorithm returns the algorithm the signature will be made with, for a
+// message that has to name it inside the signed part.
+func (p *Prepared) Algorithm() AlgorithmIdentifier {
+	return AlgorithmIdentifier{Algorithm: slices.Clone(p.algorithm.Algorithm), Parameters: bytes.Clone(p.algorithm.Parameters)}
+}
 
 // ToSign returns what a crypto.Signer is given: the digest of the message for
 // RSA and ECDSA, the message itself for Ed25519, Ed448 and the post-quantum
