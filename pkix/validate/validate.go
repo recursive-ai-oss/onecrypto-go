@@ -113,11 +113,14 @@ type WebPKI struct {
 
 // Limits bounds the work of one validation, nested validations of revocation
 // signers included. A zero field means the default given beside it.
+// MaxSignatures, MaxSearchSteps, MaxSigners, MaxPaths and MaxRevocationData
+// are counted separately for work on the embedded revocation data, so that it
+// cannot spend what the caller's own data needs.
 type Limits struct {
 	MaxPathLength     int // certificates in a path, anchor included. Default 16.
 	MaxCandidates     int // issuers tried for one certificate. Default 64.
 	MaxSearchSteps    int // steps of path building. Default 20000.
-	MaxSignatures     int // signature checks. Default 1024.
+	MaxSignatures     int // signature checks; signed data counts once more for every 256 KiB. Default 1024.
 	MaxSigners        int // validations of revocation signers. Default 256.
 	MaxPaths          int // complete paths validated. Default 32.
 	MaxPolicyNodes    int // nodes of the policy graph. Default 4000.
@@ -156,13 +159,22 @@ type Options struct {
 	// means now.
 	Time time.Time
 
-	// CRLs and OCSP are the revocation data.
+	// CRLs and OCSP are the revocation data the caller supplies.
 	CRLs []*pkix.CRL
 	OCSP []*pkix.OCSPBasicResponse
+	// EmbeddedCRLs and EmbeddedOCSP are revocation data that came with what
+	// is being verified, a signed message or document, where anyone who
+	// handles it may have added to it. They are judged like CRLs and OCSP, but
+	// with work and size limits of their own, so that nothing put there can
+	// keep the caller's data from being read.
+	EmbeddedCRLs []*pkix.CRL
+	EmbeddedOCSP []*pkix.OCSPBasicResponse
 	// Revocation says which certificates need revocation data.
 	Revocation Scope
 	// AllowUnknownRevocation accepts a path although a status that Revocation
-	// requires is unknown. The report still says unknown.
+	// requires is unknown, when there was no data to settle it. It never
+	// accepts a status left unknown because supplied data was not read: see
+	// Revocation.Unread. The report still says unknown.
 	AllowUnknownRevocation bool
 	// DataTime is the instant at which revocation data must be current. Zero
 	// means Time.
@@ -364,11 +376,14 @@ type Revocation struct {
 	OCSP    []*pkix.OCSPBasicResponse
 	Signers []*pkix.Certificate
 
-	// unread says why supplied data about the certificate could not be read,
-	// and limited that a work limit was the reason. Either keeps a status
-	// that is not Revoked at Unknown.
-	unread  string
-	limited bool
+	// Unread says why supplied data about the certificate was not read, and
+	// LimitReached that a work or size limit left some of it unread. Either
+	// keeps a status that is not Revoked at Unknown, and such an unknown is
+	// not the ordinary one of having no data: the data that was passed over
+	// may have revoked the certificate, so it must never be accepted as if
+	// there had been none.
+	Unread       string
+	LimitReached bool
 	// unchecked means Good rests on a responder whose own status is not known,
 	// and compromised that a revocation found names a compromise.
 	unchecked, compromised bool

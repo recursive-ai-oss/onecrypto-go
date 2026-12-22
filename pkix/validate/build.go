@@ -71,8 +71,11 @@ type engine struct {
 	sigs     map[sigKey]sigResult
 	issuers  map[*node][]*node // ordered candidates from the pool
 
-	steps, signatures, signers, paths int
-	limitHit                          bool
+	// spent counts work, separately for the caller's data and for what is
+	// done on behalf of the embedded data; source says which is being read.
+	spent    [2]work
+	source   int
+	limitHit bool
 	// limitCount counts the times a limit stopped something, so that a
 	// caller can tell whether one stopped it.
 	limitCount int
@@ -88,6 +91,11 @@ type engine struct {
 	cycles    int
 	ownerName map[*node]string
 }
+
+// work is what a validation has spent of its limits.
+type work struct{ steps, signatures, signers, paths int }
+
+func (e *engine) work() *work { return &e.spent[e.source] }
 
 // permissive accepts every signature this module can check. It separates
 // whether a signature is right from whether the caller's policy allows it.
@@ -143,7 +151,7 @@ func newEngine(o Options) *engine {
 			e.byName[n.nameKey] = append(e.byName[n.nameKey], n)
 		}
 	}
-	for _, r := range o.OCSP {
+	for _, r := range slices.Concat(o.OCSP, o.EmbeddedOCSP) {
 		if r != nil {
 			for _, c := range r.Certificates {
 				e.want(c)
@@ -164,11 +172,13 @@ func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIde
 	if r, ok := e.sigs[k]; ok {
 		return r
 	}
-	if e.signatures >= e.limits.MaxSignatures {
+	// Signed data is hashed, so a long list costs more than one check.
+	cost := 1 + len(signed)>>18
+	if e.work().signatures > e.limits.MaxSignatures-cost {
 		e.limit()
 		return sigResult{err: errs.New(errs.ErrLimit, "validate: too many signatures to check")}
 	}
-	e.signatures++
+	e.work().signatures += cost
 	p := e.o.Policy
 	if p == nil {
 		p = policy.Standard()
@@ -280,11 +290,11 @@ func (s *search) reject(c *node, why string) {
 
 func (s *search) evaluate(path []*node) (done bool) {
 	e := s.e
-	if e.paths >= e.limits.MaxPaths*(1+s.req.depth) {
+	if e.work().paths >= e.limits.MaxPaths*(1+s.req.depth) {
 		e.limit()
 		return true
 	}
-	e.paths++
+	e.work().paths++
 	a := e.check(path, s.req)
 	if s.best == nil || a.better(s.best) {
 		s.best = a
@@ -297,11 +307,11 @@ func (s *search) evaluate(path []*node) (done bool) {
 func (s *search) extend(path []*node) bool {
 	e := s.e
 	last := path[len(path)-1]
-	if e.steps >= e.limits.MaxSearchSteps {
+	if e.work().steps >= e.limits.MaxSearchSteps {
 		e.limit()
 		return true
 	}
-	e.steps++
+	e.work().steps++
 
 	found, tried := false, 0
 	issuerName := last.cert.Issuer.MatchKey()
