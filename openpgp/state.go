@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"crypto/dsa"
 	"crypto/rsa"
+	"errors"
+	"math/big"
 	"slices"
 	"sync"
 	"time"
@@ -18,6 +20,11 @@ import (
 // so that a certificate stuffed with bad ones costs little.
 const maxSelfChecks = 32
 
+// maxFailedChecks bounds the signatures that may fail to check in one
+// judgement of the primary key, over all its lists and user IDs together. An
+// honest certificate has next to none, however many user IDs it has.
+const maxFailedChecks = 256
+
 // maxUserIDs bounds the user IDs looked at for the primary one.
 const maxUserIDs = 128
 
@@ -28,10 +35,11 @@ type junkMarks struct {
 	set  map[*packet.Signature]bool
 }
 
-// The largest RSA key whose junk is looked for: the cost of a verification
-// grows with the square of the modulus, and with the exponent.
+// The largest RSA key a judgement verifies with, and the largest exponent with
+// which junk is looked for: the cost of a verification grows with the square of
+// the modulus, and with the exponent.
 const (
-	maxMarkedRSABits     = 8192
+	maxJudgedRSABits     = 8192
 	maxMarkedRSAExponent = 1<<17 - 1
 )
 
@@ -42,10 +50,10 @@ const (
 //
 // Reading a certificate does none of this: the key is a stranger's, and so is
 // the number of signatures. It is done when a certificate is first judged, and
-// not for a key that the policy refuses or a large RSA key, whose junk then
-// counts against the judge's bound.
+// not for a key that the policy refuses or a costly RSA key, whose junk then
+// counts against the judge's bounds.
 func (c *Certificate) junkAmong(p *policy.Policy, now time.Time) map[*packet.Signature]bool {
-	if c.junk == nil || !slices.ContainsFunc(c.UserIDs, func(u *UserID) bool { return len(u.Signatures) > maxSelfChecks }) {
+	if c.junk == nil || !c.crowded() {
 		return nil
 	}
 	pub, err := publicKey(c.Primary.Public)
@@ -58,7 +66,7 @@ func (c *Certificate) junkAmong(p *policy.Policy, now time.Time) map[*packet.Sig
 			return nil
 		}
 	case *rsa.PublicKey:
-		if k.N.BitLen() > maxMarkedRSABits || k.E > maxMarkedRSAExponent || checkKey(p, pub, policy.Verify, now).Err() != nil {
+		if k.N.BitLen() > maxJudgedRSABits || k.E > maxMarkedRSAExponent || checkKey(p, pub, policy.Verify, now).Err() != nil {
 			return nil
 		}
 	default:
@@ -70,15 +78,24 @@ func (c *Certificate) junkAmong(p *policy.Policy, now time.Time) map[*packet.Sig
 	return c.junk.set
 }
 
-// findJunk fills c.junk. Only a user ID with more signatures than the judge
-// tries is looked at. Past maxMergeChecks verifications the rest stay
+// crowded reports whether the user IDs carry enough signatures for junk among
+// them to use up one of the judge's bounds.
+func (c *Certificate) crowded() bool {
+	total := 0
+	for _, u := range c.UserIDs {
+		if len(u.Signatures) > maxSelfChecks {
+			return true
+		}
+		total += len(u.Signatures)
+	}
+	return total > maxFailedChecks
+}
+
+// findJunk fills c.junk. Past maxMergeChecks verifications the rest stay
 // unmarked, and judging them fails closed. Those on keys are never marked.
 func (c *Certificate) findJunk() {
 	filter := newSelfFilter(c)
 	for _, u := range c.UserIDs {
-		if len(u.Signatures) <= maxSelfChecks {
-			continue
-		}
 		for _, s := range u.Signatures {
 			if s.Type != packet.SigCertificationRevocation && !slices.Contains(certificationTypes, s.Type) || !filter.judge.selfSignature(s) {
 				continue
@@ -175,17 +192,52 @@ type judge struct {
 	now    time.Time
 	policy *policy.Policy
 	checks int
+	// failed counts the signatures that did not check: see maxFailedChecks.
+	failed int
 	// junk caches junkAmong, once looked is set.
 	junk   map[*packet.Signature]bool
 	looked bool
 	// exhausted is set when maxSelfChecks signatures were tried and none was
-	// sound, so that what the holder last said is not known.
+	// sound, or a signature was left untried for maxFailedChecks, so that what
+	// the holder last said is not known.
 	exhausted bool
 	// revokers are the certificates that designated revokers are looked for
 	// among.
 	revokers Keyring
 	// designated caches what designations returns.
 	designated *[]designation
+}
+
+// check is verifyKeySignature within the bounds of the judgement. The caller
+// asks spent first, and fails closed when it says so.
+func (j *judge) check(signer *Key, s *packet.Signature, sub *Key, user *UserID) error {
+	if oversized(signer.Public) {
+		return unsupported("an RSA key of this size")
+	}
+	err := verifyKeySignature(signer, j.cert.Primary, s, sub, user, j.policy, j.now)
+	// Only these may have cost a public-key operation.
+	if errors.Is(err, errs.ErrTampered) {
+		j.failed++
+	}
+	return err
+}
+
+// spent reports whether no more signatures are to be tried, and if so notes
+// that one was left.
+func (j *judge) spent() bool {
+	if j.failed < maxFailedChecks {
+		return false
+	}
+	j.exhausted = true
+	return true
+}
+
+func oversized(k *packet.PublicKey) bool {
+	switch k.Algorithm {
+	case packet.RSA, packet.RSASignOnly, packet.RSAEncryptOnly:
+		return len(k.MPIs) > 0 && new(big.Int).SetBytes(k.MPIs[0].Bytes).BitLen() > maxJudgedRSABits
+	}
+	return false
 }
 
 // selfSignature reports whether s names the primary key, or nobody, as its
@@ -231,12 +283,15 @@ func (j *judge) inForce(sigs []*packet.Signature, sub *Key, user *UserID, types 
 	})
 	primary := j.cert.Primary
 	for _, s := range list {
+		if j.spent() {
+			break
+		}
 		if j.checks >= maxSelfChecks {
 			j.exhausted = true
 			break
 		}
 		j.checks++
-		if verifyKeySignature(primary, primary, s, sub, user, j.policy, j.now) == nil {
+		if j.check(primary, s, sub, user) == nil {
 			return s
 		}
 	}
@@ -258,10 +313,10 @@ func (j *judge) revocation(sigs []*packet.Signature, sub *Key, user *UserID, typ
 		}
 		// Bad revocations must not crowd out a good one, so too many of them
 		// count as one.
-		if checks++; checks > maxSelfChecks {
+		if checks++; checks > maxSelfChecks || j.spent() {
 			return "too many revocation signatures"
 		}
-		if verifyKeySignature(primary, primary, s, sub, user, j.policy, j.now) == nil {
+		if j.check(primary, s, sub, user) == nil {
 			return "revoked"
 		}
 	}
@@ -308,11 +363,11 @@ func (j *judge) designations() []designation {
 					named = append(named, designation{packet.PublicKeyAlgorithm(p.Data[1]), p.Data[2:]})
 				}
 			}
-			if named == nil || !j.selfSignature(s) || j.isJunk(s) || checks >= maxSelfChecks || len(out) >= maxDesignations {
+			if named == nil || !j.selfSignature(s) || j.isJunk(s) || checks >= maxSelfChecks || len(out) >= maxDesignations || j.spent() {
 				continue
 			}
 			checks++
-			if verifyKeySignature(primary, primary, s, nil, user, j.policy, j.now) == nil {
+			if j.check(primary, s, nil, user) == nil {
 				out = append(out, named...)
 			}
 		}
@@ -364,7 +419,12 @@ func (j *judge) revokedByDesignee(sigs []*packet.Signature, sub *Key, typ packet
 		if s.Type != typ || !softInForce(s, j.at) {
 			continue
 		}
-		for _, d := range j.designations() {
+		named := j.designations()
+		// A designation may have gone unread, or the revocation untried.
+		if j.spent() {
+			return true, unchecked
+		}
+		for _, d := range named {
 			if !issuedBy(s, d.fingerprint) {
 				continue
 			}
@@ -373,10 +433,10 @@ func (j *judge) revokedByDesignee(sigs []*packet.Signature, sub *Key, typ packet
 				unchecked = true
 				continue
 			}
-			if checks++; checks > maxSelfChecks {
+			if checks++; checks > maxSelfChecks || j.spent() {
 				return true, unchecked
 			}
-			if verifyKeySignature(k, j.cert.Primary, s, sub, nil, j.policy, j.now) == nil {
+			if j.check(k, s, sub, nil) == nil {
 				return true, unchecked
 			}
 		}
@@ -458,7 +518,10 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 	if _, err := publicKey(k.Public); err != nil {
 		return invalid("unsupported algorithm")
 	}
-	j.checks, j.exhausted = 0, false
+	if oversized(k.Public) {
+		return invalid("RSA key over 8192 bits")
+	}
+	j.checks, j.failed, j.exhausted = 0, 0, false
 	b.direct = j.inForce(k.Signatures, nil, nil, packet.SigDirectKey)
 	if b.direct != nil && signatureExpired(b.direct, j.at) {
 		b.direct = nil
@@ -591,7 +654,7 @@ func (j *judge) subkey(k *Key, primary KeyState) KeyState {
 	if j.at.Unix() < int64(k.Public.Created) {
 		return invalid("not yet created")
 	}
-	j.checks = 0
+	j.checks, j.failed = 0, 0
 	if j.revocation(k.Signatures, k, nil, packet.SigSubkeyRevocation) != "" {
 		return KeyState{Reason: "revoked", Revoked: true}
 	}
@@ -646,6 +709,12 @@ func (j *judge) state(k *Key) KeyState {
 
 // State judges the key at the instant at (zero means now) under the policy
 // (nil means policy.Standard), checking the signatures that bind it.
+//
+// The work is bounded, and the key is not valid when a bound is reached: 32
+// signatures tried in one list, and 256 that do not check over the primary key
+// and all its user IDs. No signature is verified with an RSA key of more than
+// 8192 bits, whatever the policy allows, so a certificate with such a primary
+// key is never valid.
 //
 // A certificate may name other keys that can revoke it (designated revokers).
 // Their revocations count when their certificates are among revokers, and are

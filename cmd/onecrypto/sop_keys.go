@@ -333,7 +333,14 @@ func mergeCerts(in *invocation) error {
 			return nil
 		}
 		merged, _, err := gnupg.Merge(out[i], c)
-		if err != nil {
+		if errors.Is(err, onecrypto.ErrLimit) {
+			// What the merge could still take, revocations first of all, is
+			// written out all the same.
+			fmt.Fprintf(in.env.stderr, "sop: warning: %X: merged in part: %v\n", c.Fingerprint(), err)
+			if merged == nil {
+				return nil
+			}
+		} else if err != nil {
 			return err
 		}
 		out[i] = merged

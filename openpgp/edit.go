@@ -1152,6 +1152,9 @@ func (c *Certificate) ChangePassphrase(passphrase []byte, opts *EditOptions) err
 // follows. Nothing else of other is added and nothing of c is changed, and
 // Merge returns an error matching onecrypto.ErrLimit. More revocations than the
 // bound, sound or not, can still keep a later one out.
+//
+// On that error c has changed all the same: keep and store it, or the
+// revocations are lost.
 func (c *Certificate) Merge(other *Certificate) error {
 	if other == nil || !bytes.Equal(c.Primary.fingerprint, other.Primary.fingerprint) {
 		return errs.New(errs.ErrWrongKey, "openpgp: not a copy of the same certificate")
