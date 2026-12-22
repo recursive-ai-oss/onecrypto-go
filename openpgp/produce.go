@@ -177,21 +177,21 @@ type signing struct {
 }
 
 // signingKey resolves the key of a signer and the digest its signature uses.
-func signingKey(s Signer, at time.Time, p *policy.Policy) (*signing, error) {
+func signingKey(s Signer, at time.Time, p *policy.Policy, revokers Keyring) (*signing, error) {
 	if s.Certificate == nil {
 		return nil, malformed("signer: no certificate")
 	}
 	k := s.Key
 	if k == nil {
 		var err error
-		if k, err = s.Certificate.SigningKey(at, p); err != nil {
+		if k, err = s.Certificate.SigningKey(at, p, revokers...); err != nil {
 			return nil, err
 		}
 	} else {
 		if k.cert != s.Certificate {
 			return nil, malformed("signer: the key is not of the certificate")
 		}
-		if state := k.State(at, p); !state.Valid || state.Usage&UsageSign == 0 {
+		if state := k.State(at, p, revokers...); !state.Valid || state.Usage&UsageSign == 0 {
 			return nil, errNoSigningKey
 		}
 	}
@@ -312,7 +312,7 @@ func resolveSigners(signers []Signer, o *SignOptions, needKeys bool) ([]*signing
 	u := newUnlocker(o.Passphrase, &budget{})
 	var out []*signing
 	for _, signer := range signers {
-		s, err := signingKey(signer, o.Time, o.Policy)
+		s, err := signingKey(signer, o.Time, o.Policy, o.Revokers)
 		if err != nil {
 			return nil, err
 		}

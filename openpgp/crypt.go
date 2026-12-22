@@ -33,6 +33,8 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 	if len(to)+len(o.Hidden) > maxRecipients || len(o.Passwords) > maxPasswords {
 		return limited("recipient count")
 	}
+	// The other recipients may be the designated revokers of one.
+	o.Revokers = slices.Concat(o.Revokers, to, o.Hidden)
 	var list []*recipient
 	for i, c := range append(slices.Clip(to), o.Hidden...) {
 		r, err := newRecipient(c, o.HideRecipients || i >= len(to), &o)

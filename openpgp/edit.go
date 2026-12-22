@@ -757,10 +757,9 @@ func (c *Certificate) SetUsage(k *Key, usage Usage, opts *EditOptions) error {
 	} else if usage&UsageCertify != 0 {
 		return malformed("call: a subkey does not certify")
 	}
-	pub := k.Public
 	var all Usage = UsageCertify | UsageSign | UsageEncryptCommunications | UsageEncryptStorage | UsageAuthenticate
 	// A signature without flags stands for what the algorithm can do.
-	if can := usage3(k, usageFlags(all)); usage&^can != 0 {
+	if usage&^grantable(k, usageFlags(all)) != 0 {
 		return errs.New(errs.ErrPolicy, "openpgp: the key's algorithm cannot do that")
 	}
 	set := []packet.Subpacket{subpacket(packet.SubKeyFlags, true, usageFlags(usage))}
@@ -780,7 +779,7 @@ func (c *Certificate) SetUsage(k *Key, usage Usage, opts *EditOptions) error {
 			if err := sk.private(nil, newUnlocker(e.o.Passphrase, &budget{})); err != nil {
 				return err
 			}
-			back, err := e.backSignature(sk, &Key{Public: pub})
+			back, err := e.backSignature(sk, k)
 			if err != nil {
 				return err
 			}
@@ -794,8 +793,8 @@ func (c *Certificate) SetUsage(k *Key, usage Usage, opts *EditOptions) error {
 	return e.apply()
 }
 
-// usage3 is what the key's algorithm lets flags grant.
-func usage3(k *Key, flags byte) Usage {
+// grantable is what the key's algorithm lets flags grant.
+func grantable(k *Key, flags byte) Usage {
 	return usage(k, &packet.Signature{Hashed: []packet.Subpacket{subpacket(packet.SubKeyFlags, false, flags)}})
 }
 

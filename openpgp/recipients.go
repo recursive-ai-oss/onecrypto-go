@@ -46,7 +46,7 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 	}
 	var best *recipient
 	var refused error
-	for _, k := range c.EncryptionKeys(o.Time, o.Policy) {
+	for _, k := range c.EncryptionKeys(o.Time, o.Policy, o.Revokers...) {
 		pub, err := writableRecipient(k.Public)
 		if err == nil {
 			err = o.Policy.CheckKey(pub, policy.Encrypt, o.Time).Err()
@@ -193,7 +193,6 @@ func (r *recipient) sessionPacket(c packet.CipherAlgorithm, key []byte, v6 bool,
 	switch k.Algorithm {
 	case packet.RSA, packet.RSAEncryptOnly:
 		pub := r.pub.(*rsa.PublicKey)
-		//lint:ignore SA1019 OpenPGP's RSA encryption is PKCS #1 v1.5
 		m, err := rsa.EncryptPKCS1v15(random, pub, value)
 		if err != nil {
 			return nil, errs.Wrap(errs.ErrUnsupported, "openpgp: RSA encryption failed", err)

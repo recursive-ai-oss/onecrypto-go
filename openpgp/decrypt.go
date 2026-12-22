@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/cipher"
+	"crypto/subtle"
 	"errors"
 	"io"
 	"slices"
@@ -186,15 +187,17 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 	var list []candidate
 	var locked, first error
 	add := func(c candidate, seed, recipient, encrypted []byte) error {
+		// Derived whether or not it is needed, so that both outcomes take the
+		// same work.
+		s, err := standIn(seed, recipient, encrypted, dataCipher)
+		if err != nil {
+			return err
+		}
 		if !c.ok || dataCipher != 0 && c.cipher != dataCipher || len(c.key) != keySize(c.cipher) || len(c.key) == 0 {
-			s, err := standIn(seed, recipient, encrypted, dataCipher)
-			if err != nil {
-				return err
-			}
 			s.recipient = c.recipient
 			c = s
 		}
-		if !slices.ContainsFunc(list, func(g candidate) bool { return g.cipher == c.cipher && bytes.Equal(g.key, c.key) }) {
+		if !slices.ContainsFunc(list, func(g candidate) bool { return g.cipher == c.cipher && subtle.ConstantTimeCompare(g.key, c.key) == 1 }) {
 			list = append(list, c)
 		}
 		return nil

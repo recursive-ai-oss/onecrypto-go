@@ -22,7 +22,7 @@ import (
 // instead taken from the recipients' preferences.
 func (s Signer) DigestAlgorithm(opts *SignOptions) (crypto.Hash, error) {
 	o := signOptions(opts)
-	r, err := signingKey(s, o.Time, o.Policy)
+	r, err := signingKey(s, o.Time, o.Policy, o.Revokers)
 	if err != nil {
 		return 0, err
 	}

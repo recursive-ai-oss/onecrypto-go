@@ -34,6 +34,9 @@ type Signer struct {
 type SignOptions struct {
 	// Armor writes ASCII armor. Cleartext signatures are always armored.
 	Armor bool
+	// Revokers are certificates of designated revokers of the signers'
+	// certificates. See [Key.State].
+	Revokers Keyring
 	// LibrePGP allows signing with version 5 keys, whose signatures only
 	// implementations of LibrePGP read.
 	LibrePGP bool
@@ -58,6 +61,10 @@ type SignOptions struct {
 type VerifyOptions struct {
 	// Certificates are the signers the caller accepts.
 	Certificates Keyring
+	// Revokers are certificates of designated revokers that are not to be
+	// trusted as signers. Those among Certificates serve as well. See
+	// [Key.State].
+	Revokers Keyring
 	// AllSigners requires every signature to be valid. By default one valid
 	// signature is enough, provided none is Invalid, so that a signature of
 	// an unknown key or algorithm next to a good one does no harm.
@@ -124,6 +131,9 @@ type Signature struct {
 	Created time.Time
 	// Warnings lists weak algorithms that were accepted.
 	Warnings []policy.Decision
+	// UncheckedRevocation is KeyState.UncheckedRevocation for the signing
+	// key.
+	UncheckedRevocation bool
 	// Err is a *SignatureError saying why Status is not StatusValid.
 	Err error
 }
@@ -296,6 +306,9 @@ type EncryptOptions struct {
 	Compression packet.CompressionAlgorithm
 	// Format selects the form of the encrypted data.
 	Format MessageFormat
+	// Revokers are certificates of designated revokers of the recipients'
+	// certificates, beside the recipients themselves. See [Key.State].
+	Revokers Keyring
 	// S2KCount is the coded count of the iterated hashing of passwords in
 	// version 1 and LibrePGP messages (RFC 9580 3.7.1.3). Zero means 255, the
 	// most; below 96 is refused.

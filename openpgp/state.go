@@ -1,6 +1,7 @@
 package openpgp
 
 import (
+	"bytes"
 	"cmp"
 	"slices"
 	"time"
@@ -81,6 +82,11 @@ type judge struct {
 	now    time.Time
 	policy *policy.Policy
 	checks int
+	// revokers are the certificates that designated revokers are looked for
+	// among.
+	revokers Keyring
+	// designated caches what designations returns.
+	designated *[]designation
 }
 
 // selfSignature reports whether s names the primary key, or nobody, as its
@@ -145,15 +151,9 @@ func (j *judge) revocation(sigs []*packet.Signature, sub *Key, user *UserID, typ
 		if s.Type != typ || !j.selfSignature(s) {
 			continue
 		}
-		code := byte(0)
-		if r, ok := s.HashedSubpacket(packet.SubReasonForRevocation); ok && len(r) > 0 {
-			code = r[0]
-		}
 		// RFC 9580 5.2.3.31: superseded, retired and user ID no longer valid
 		// are soft; anything else holds for all time.
-		soft := code == 1 || code == 3 || code == 32
-		created, ok := s.CreationTime()
-		if soft && ok && int64(created) > j.at.Unix() {
+		if !softInForce(s, j.at) {
 			continue
 		}
 		// Bad revocations must not crowd out a good one, so too many of them
@@ -175,6 +175,125 @@ func expired(created uint32, lifetime uint32, at time.Time) bool {
 func signatureExpired(s *packet.Signature, at time.Time) bool {
 	created, _ := s.CreationTime()
 	return expired(created, s.Lifetime(), at)
+}
+
+// designation names a key that may revoke the certificate (RFC 9580
+// 5.2.3.23).
+type designation struct {
+	algorithm   packet.PublicKeyAlgorithm
+	fingerprint []byte
+}
+
+// maxDesignations bounds the designated revokers honoured.
+const maxDesignations = 16
+
+// designations returns the revokers named by self-signatures that check. A
+// designation cannot be withdrawn, so any of them counts, in force or not.
+func (j *judge) designations() []designation {
+	if j.designated != nil {
+		return *j.designated
+	}
+	var out []designation
+	primary := j.cert.Primary
+	checks := 0
+	collect := func(sigs []*packet.Signature, user *UserID) {
+		for _, s := range sigs {
+			if s.Type != packet.SigDirectKey && (user == nil || !slices.Contains(certificationTypes, s.Type)) {
+				continue
+			}
+			var named []designation
+			// Only the hashed area is signed.
+			for _, p := range s.Hashed {
+				if n := len(p.Data); p.Type == packet.SubRevocationKey && (n == 22 || n == 34) && p.Data[0]&0x80 != 0 {
+					named = append(named, designation{packet.PublicKeyAlgorithm(p.Data[1]), p.Data[2:]})
+				}
+			}
+			if named == nil || !j.selfSignature(s) || checks >= maxSelfChecks || len(out) >= maxDesignations {
+				continue
+			}
+			checks++
+			if verifyKeySignature(primary, primary, s, nil, user, j.policy, j.now) == nil {
+				out = append(out, named...)
+			}
+		}
+	}
+	collect(primary.Signatures, nil)
+	for i, u := range j.cert.UserIDs {
+		if i < maxUserIDs {
+			collect(u.Signatures, u)
+		}
+	}
+	out = out[:min(len(out), maxDesignations)]
+	j.designated = &out
+	return out
+}
+
+// revokerKey is the key a designation names, if its certificate was given.
+func (j *judge) revokerKey(d designation) *Key {
+	for _, c := range j.revokers {
+		for _, k := range c.Keys() {
+			if k.Public.Algorithm == d.algorithm && bytes.Equal(k.Fingerprint(), d.fingerprint) {
+				return k
+			}
+		}
+	}
+	return nil
+}
+
+// issuedBy reports whether s names the designated key as its issuer.
+func issuedBy(s *packet.Signature, fingerprint []byte) bool {
+	fps, ids := s.Issuers()
+	if slices.ContainsFunc(fps, func(f []byte) bool { return bytes.Equal(f, fingerprint) }) {
+		return true
+	}
+	// RFC 9580 5.5.4: the key ID starts a version 6 fingerprint and ends a
+	// version 4 one.
+	id := fingerprint[len(fingerprint)-8:]
+	if len(fingerprint) == 32 {
+		id = fingerprint[:8]
+	}
+	return len(fps) == 0 && slices.ContainsFunc(ids, func(i []byte) bool { return bytes.Equal(i, id) })
+}
+
+// revokedByDesignee reports whether a designated revoker's revocation among
+// sigs is in force at j.at, and whether there is one that could not be checked
+// for want of the revoker's certificate.
+func (j *judge) revokedByDesignee(sigs []*packet.Signature, sub *Key, typ packet.SignatureType) (revoked, unchecked bool) {
+	checks := 0
+	for _, s := range sigs {
+		if s.Type != typ || !softInForce(s, j.at) {
+			continue
+		}
+		for _, d := range j.designations() {
+			if !issuedBy(s, d.fingerprint) {
+				continue
+			}
+			k := j.revokerKey(d)
+			if k == nil {
+				unchecked = true
+				continue
+			}
+			if checks++; checks > maxSelfChecks {
+				return true, unchecked
+			}
+			if verifyKeySignature(k, j.cert.Primary, s, sub, nil, j.policy, j.now) == nil {
+				return true, unchecked
+			}
+		}
+	}
+	return false, unchecked
+}
+
+// softInForce reports whether a revocation counts at the instant at: a hard
+// one always does, a soft one from the time it was made (RFC 9580 5.2.3.31).
+func softInForce(s *packet.Signature, at time.Time) bool {
+	code := byte(0)
+	if r, ok := s.HashedSubpacket(packet.SubReasonForRevocation); ok && len(r) > 0 {
+		code = r[0]
+	}
+	soft := code == 1 || code == 3 || code == 32
+	created, ok := s.CreationTime()
+	return !soft || !ok || int64(created) <= at.Unix()
 }
 
 // primaryBinding is the state of the signatures that describe the primary key.
@@ -275,7 +394,13 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 		state.Revoked = true
 		return state, b
 	}
-	state := KeyState{Valid: true, Signature: b.direct}
+	byDesignee, unchecked := j.revokedByDesignee(k.Signatures, nil, packet.SigKeyRevocation)
+	if byDesignee {
+		state, _ := invalid("revoked by a designated revoker")
+		state.Revoked = true
+		return state, b
+	}
+	state := KeyState{Valid: true, Signature: b.direct, UncheckedRevocation: unchecked}
 	if state.Signature == nil || (k.Public.Version < 6 && b.user != nil) {
 		state.Signature = b.user
 	}
@@ -362,6 +487,10 @@ func (j *judge) subkey(k *Key, primary KeyState) KeyState {
 	if j.revocation(k.Signatures, k, nil, packet.SigSubkeyRevocation) != "" {
 		return KeyState{Reason: "revoked", Revoked: true}
 	}
+	byDesignee, unchecked := j.revokedByDesignee(k.Signatures, k, packet.SigSubkeyRevocation)
+	if byDesignee {
+		return KeyState{Reason: "revoked by a designated revoker", Revoked: true}
+	}
 	j.checks = 0
 	s := j.inForce(k.Signatures, k, nil, packet.SigSubkeyBinding)
 	if s == nil || signatureExpired(s, j.at) {
@@ -374,7 +503,7 @@ func (j *judge) subkey(k *Key, primary KeyState) KeyState {
 	if _, ok := s.HashedSubpacket(packet.SubKeyFlags); ok {
 		flags = s
 	}
-	state := KeyState{Valid: true, Signature: s, Usage: usage(k, flags)}
+	state := KeyState{Valid: true, Signature: s, Usage: usage(k, flags), UncheckedRevocation: unchecked || primary.UncheckedRevocation}
 	if l := s.KeyLifetime(); l != 0 {
 		state.Expires = time.Unix(int64(k.Public.Created)+int64(l), 0).UTC()
 	}
@@ -409,20 +538,25 @@ func (j *judge) state(k *Key) KeyState {
 
 // State judges the key at the instant at (zero means now) under the policy
 // (nil means policy.Standard), checking the signatures that bind it.
-// Revocations by another key than the primary one (designated revokers) are
-// not honoured.
-func (k *Key) State(at time.Time, p *policy.Policy) KeyState {
+//
+// A certificate may name other keys that can revoke it (designated revokers).
+// Their revocations count when their certificates are among revokers, and are
+// otherwise reported in KeyState.UncheckedRevocation.
+func (k *Key) State(at time.Time, p *policy.Policy, revokers ...*Certificate) KeyState {
 	if k.cert == nil {
 		return KeyState{Reason: "no certificate"}
 	}
-	return k.cert.judge(at, at, p).state(k)
+	j := k.cert.judge(at, at, p)
+	j.revokers = revokers
+	return j.state(k)
 }
 
 // SigningKey returns the key that a new signature would use at the instant at:
 // the newest valid signing subkey, or the primary key if there is none. The
 // error matches onecrypto.ErrPolicy when no key may sign.
-func (c *Certificate) SigningKey(at time.Time, p *policy.Policy) (*Key, error) {
+func (c *Certificate) SigningKey(at time.Time, p *policy.Policy, revokers ...*Certificate) (*Key, error) {
 	j := c.judge(at, at, p)
+	j.revokers = revokers
 	primary, _ := j.primary()
 	var best *Key
 	for _, k := range c.Subkeys {
@@ -440,8 +574,10 @@ func (c *Certificate) SigningKey(at time.Time, p *policy.Policy) (*Key, error) {
 }
 
 // EncryptionKeys returns the valid encryption keys at the instant at.
-func (c *Certificate) EncryptionKeys(at time.Time, p *policy.Policy) []*Key {
+// revokers are as for [Key.State].
+func (c *Certificate) EncryptionKeys(at time.Time, p *policy.Policy, revokers ...*Certificate) []*Key {
 	j := c.judge(at, at, p)
+	j.revokers = revokers
 	primary, _ := j.primary()
 	var out []*Key
 	for _, k := range c.Keys() {
