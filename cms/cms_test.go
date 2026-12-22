@@ -39,6 +39,13 @@ func roots(t testing.TB) *cms.VerifyOptions {
 	return &cms.VerifyOptions{Roots: []*x509.Certificate{cert(t, "openssl/root.cer")}}
 }
 
+// md5Policy is the standard policy with old MD5 signatures allowed.
+func md5Policy() *policy.Policy {
+	p := policy.Standard()
+	p.AllowExistingMD5()
+	return p
+}
+
 var sigOnly = &cms.VerifyOptions{SignatureOnly: true}
 
 func TestOpenSSLAttached(t *testing.T) {
@@ -51,7 +58,14 @@ func TestOpenSSLAttached(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			msg := read(t, "openssl/"+name+".der")
-			got, res, err := cms.VerifyBytes(msg, roots(t))
+			opts := roots(t)
+			if name == "rsa-md5" {
+				if _, _, err := cms.VerifyBytes(msg, opts); !errors.Is(err, onecrypto.ErrPolicy) {
+					t.Error("MD5 under the standard policy:", err)
+				}
+				opts.Policy = md5Policy()
+			}
+			got, res, err := cms.VerifyBytes(msg, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +80,7 @@ func TestOpenSSLAttached(t *testing.T) {
 			}
 			// The streaming reader agrees, also when bytes arrive one at a time.
 			var out bytes.Buffer
-			if _, err := cms.Verify(&out, iotest.OneByteReader(bytes.NewReader(msg)), roots(t)); err != nil {
+			if _, err := cms.Verify(&out, iotest.OneByteReader(bytes.NewReader(msg)), opts); err != nil {
 				t.Fatal("stream:", err)
 			}
 			if !bytes.Equal(out.Bytes(), content) {
@@ -357,7 +371,7 @@ func TestDigestAlgorithmAndAttributes(t *testing.T) {
 }
 
 func seeds(f *testing.F) {
-	for _, dir := range []string{"openssl", "rfc4134"} {
+	for _, dir := range []string{"openssl", "rfc4134", "algorithms"} {
 		entries, err := os.ReadDir("testdata/" + dir)
 		if err != nil {
 			f.Fatal(err)

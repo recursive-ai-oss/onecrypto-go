@@ -20,6 +20,8 @@ func TestRules(t *testing.T) {
 	}
 	std, strict, cnsa := policy.Standard(), policy.Strict(), policy.CNSA2()
 	var zero policy.Policy
+	withMD5 := policy.Standard()
+	withMD5.AllowExistingMD5()
 	for i, c := range []struct {
 		got  policy.Decision
 		want policy.Verdict
@@ -27,7 +29,9 @@ func TestRules(t *testing.T) {
 		{std.Check(policy.SHA1, policy.Sign, now), policy.Rejected},
 		{std.Check(policy.SHA1, policy.Verify, now), policy.Flagged},
 		{std.Check(policy.SHA1, policy.Verify, later), policy.Rejected},
-		{std.Check(policy.MD5, policy.Verify, now), policy.Flagged},
+		{std.Check(policy.MD5, policy.Verify, now), policy.Rejected},
+		{withMD5.Check(policy.MD5, policy.Verify, now), policy.Flagged},
+		{withMD5.Check(policy.MD5, policy.Sign, now), policy.Rejected},
 		{std.Check(policy.SHA256, policy.Sign, now), policy.Accepted},
 		{std.Check(policy.TripleDESCBC, policy.Encrypt, now), policy.Rejected},
 		{std.Check(policy.TripleDESCBC, policy.Decrypt, now), policy.Flagged},
@@ -62,6 +66,16 @@ func TestRules(t *testing.T) {
 	if std.Check(policy.SHA256, policy.Sign, now).Verdict != policy.Accepted {
 		t.Error("Clone shares its rules")
 	}
+}
+
+func ExamplePolicy_AllowExistingMD5() {
+	p := policy.Standard()
+	fmt.Println(p.Check(policy.MD5, policy.Verify, time.Time{}).Verdict)
+	p.AllowExistingMD5()
+	fmt.Println(p.Check(policy.MD5, policy.Verify, time.Time{}).Verdict)
+	// Output:
+	// rejected
+	// flagged
 }
 
 func ExamplePolicy_Check() {

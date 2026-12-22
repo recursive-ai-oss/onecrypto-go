@@ -384,9 +384,24 @@ const (
 	refCNSA2  = "NSA CNSA 2.0"
 )
 
+// AllowExistingMD5 lets existing signatures that use MD5 be verified, flagged.
+// Every preset refuses them, because colliding messages under MD5 can be made
+// for a chosen target: a valid MD5 signature does not show that the signer saw
+// this content. Use it only to read old documents, and treat the result
+// accordingly. MD5 is still never used for new data.
+//
+//	p := policy.Standard()
+//	p.AllowExistingMD5()
+func (p *Policy) AllowExistingMD5() {
+	if p.Rules == nil {
+		p.Rules = map[Algorithm]Rule{}
+	}
+	p.Rules[MD5] = Rule{New: Rejected, Existing: Flagged, Reason: "MD5 collisions are practical", Reference: refMD5}
+}
+
 // Standard returns the default policy. SHA-1 and MD5 are never used for new
-// data and are flagged when read (SHA-1 is rejected from 2031). New RSA keys
-// need 2048 bits and keys under 1024 bits are not read. CBC, which cannot
+// data. SHA-1 is flagged when read, and rejected from 2031; MD5 is rejected
+// unless [Policy.AllowExistingMD5] is called. New RSA keys need 2048 bits and keys under 1024 bits are not read. CBC, which cannot
 // detect alteration, is flagged; 3DES and RC2 are read only and flagged.
 func Standard() *Policy {
 	ok := Rule{New: Accepted, Existing: Accepted}
@@ -395,7 +410,7 @@ func Standard() *Policy {
 	p := &Policy{MinRSABits: 2048, MinRSABitsExisting: 1024, Rules: map[Algorithm]Rule{
 		SHA1: {New: Rejected, Existing: Flagged, ExistingRejectedFrom: time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC),
 			Reason: "SHA-1 collisions are practical", Reference: refSHA1},
-		MD5:       {New: Rejected, Existing: Flagged, Reason: "MD5 collisions are practical", Reference: refMD5},
+		MD5:       {New: Rejected, Existing: Rejected, Reason: "MD5 collisions are practical", Reference: refMD5},
 		AES128CBC: cbc, AES192CBC: cbc, AES256CBC: cbc,
 		TripleDESCBC: legacy, RC2CBC: legacy,
 		P224: {New: Flagged, Existing: Accepted, Reason: "below 128-bit security", Reference: "NIST SP 800-57 Part 1"},

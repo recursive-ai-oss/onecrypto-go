@@ -65,6 +65,7 @@ func algorithm(oid asn1.ObjectIdentifier, params ...[]byte) []byte {
 var (
 	oidSHA1   = asn1.ObjectIdentifier{1, 3, 14, 3, 2, 26}
 	oidSHA256 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}
+	oidSHA384 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}
 	oidSHA512 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}
 	oidRSA    = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}
 	oidPSS    = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 10}
@@ -291,8 +292,8 @@ func TestCrafted(t *testing.T) {
 		{"unknown signer", ec, func(c *crafted) { c.serial = big.NewInt(8) }, onecrypto.ErrWrongKey, "signer-certificate"},
 		{"PSS", rsaKey, func(c *crafted) { c.sigAlg, c.pssSalt = pss(oidSHA256, oidSHA256, 32), 32 }, nil, ""},
 		{"PSS, other salt length", rsaKey, func(c *crafted) { c.sigAlg, c.pssSalt = pss(oidSHA256, oidSHA256, 20), 32 }, onecrypto.ErrTampered, "signature"},
-		{"PSS, zero salt", rsaKey, func(c *crafted) { c.sigAlg, c.pssSalt = pss(oidSHA256, oidSHA256, 0), 32 }, onecrypto.ErrUnsupported, "signature"},
-		{"PSS, mixed hashes", rsaKey, func(c *crafted) { c.sigAlg, c.pssSalt = pss(oidSHA256, oidSHA1, 32), 32 }, onecrypto.ErrUnsupported, "signature"},
+		{"PSS, zero salt", rsaKey, func(c *crafted) { c.sigAlg, c.pssSalt = pss(oidSHA256, oidSHA256, 0), 32 }, onecrypto.ErrTampered, "signature"},
+		{"PSS, mixed hashes", rsaKey, func(c *crafted) { c.sigAlg, c.pssSalt = pss(oidSHA256, oidSHA1, 32), 32 }, onecrypto.ErrTampered, "signature"},
 		{"PSS, hash not the digest", rsaKey, func(c *crafted) { c.sigAlg, c.pssSalt = pss(oidSHA512, oidSHA512, 32), 32 }, onecrypto.ErrFormat, "signature"},
 		{"PSS without parameters", rsaKey, func(c *crafted) { c.sigAlg = algorithm(oidPSS) }, onecrypto.ErrFormat, "signature"},
 		{"Ed25519 without attributes", edKey, func(c *crafted) {

@@ -22,6 +22,13 @@
 // only when every signature is sound and every signer chains to one of
 // [VerifyOptions].Roots. Set [VerifyOptions].SignatureOnly to ask the first
 // question alone. Revocation is not checked and is reported as unknown.
+//
+// Signatures with MD5 are refused unless the policy allows them
+// ([policy.Policy.AllowExistingMD5]); SHA-1 is accepted and flagged. A
+// signature made directly over content that is itself a set of signed
+// attributes is refused, since it may be another message's signature (rule
+// "stripped-attributes"). Countersignatures are judged and reported with the
+// signer they countersign, and do not affect the error.
 package cms
 
 import (
