@@ -239,6 +239,22 @@ func TestSSH(t *testing.T) {
 	}
 }
 
+// A line longer than any identity gives an error of a known category.
+func TestParseIdentitiesLongInput(t *testing.T) {
+	for _, c := range []struct {
+		n    int
+		want error
+	}{{100_000, errs.ErrFormat}, {4_000_000, errs.ErrLimit}} {
+		if _, err := ParseIdentities(strings.NewReader("# created\n" + strings.Repeat("A", c.n))); !errors.Is(err, c.want) {
+			t.Errorf("%d: %v", c.n, err)
+		}
+	}
+	// Carriage returns count towards the size: nothing is silently cut off.
+	if _, err := ParseIdentities(strings.NewReader(strings.Repeat("#\r\n", 1<<20))); !errors.Is(err, errs.ErrLimit) {
+		t.Error(err)
+	}
+}
+
 func FuzzReader(f *testing.F) {
 	var ids []Identity
 	for _, v := range vectors(f) {

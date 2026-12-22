@@ -201,14 +201,29 @@ func Verify(dst io.Writer, msg io.Reader, opts *VerifyOptions) (*Result, error) 
 }
 
 // VerifyBytes is Verify for a message in memory. It returns content only with
-// a nil error.
+// a nil error. It holds at most the MaxContentSize of the policy, and fails
+// with an error matching onecrypto.ErrLimit on a longer content.
 func VerifyBytes(msg []byte, opts *VerifyOptions) ([]byte, *Result, error) {
-	var b bytes.Buffer
-	r, err := Verify(&b, bytes.NewReader(msg), opts)
+	content := held{max: newVerifier(opts).limits.MaxContentSize}
+	r, err := Verify(&content, bytes.NewReader(msg), opts)
 	if err != nil {
 		return nil, r, err
 	}
-	return b.Bytes(), r, nil
+	return content.b.Bytes(), r, nil
+}
+
+// held collects the content of a one-call form up to a bound. Compression
+// lets a short message hold far more than its own length.
+type held struct {
+	b   bytes.Buffer // not embedded, so that nothing fills it around Write
+	max int64
+}
+
+func (h *held) Write(p []byte) (int, error) {
+	if int64(len(p)) > h.max-int64(h.b.Len()) {
+		return 0, limited("content size")
+	}
+	return h.b.Write(p)
 }
 
 func (v *verifier) inline(dst io.Writer, r *packet.Reader) (*Result, error) {

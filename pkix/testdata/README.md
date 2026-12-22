@@ -28,3 +28,5 @@ and `ocsp-resp.der` answers, signed by the CA. No private key is kept.
 | `xmss.cert.der` | xmss certificate: RFC 9802 appendices A to C, https://www.rfc-editor.org/rfc/rfc9802.txt, sha256 6c38403a3c6c14149a9f44c979320d7d26451e13148c5d760e604d002ba23d2a (IETF Trust Legal Provisions) | `98f49b91079abb718ae290452724bcad98a0fffcda6dc7ee5ae7aee92bc43b73` |
 | `xmssmt.cert.der` | xmssmt certificate: RFC 9802 appendices A to C, https://www.rfc-editor.org/rfc/rfc9802.txt, sha256 6c38403a3c6c14149a9f44c979320d7d26451e13148c5d760e604d002ba23d2a (IETF Trust Legal Provisions) | `bb33d12b2dcaed95d518c6af9031bf95f5db7f36d6e254fdc374de88e7ae4184` |
 | `composite.json` | private keys and certificates of the test vectors of draft-ietf-lamps-pq-composite-sigs-19 and -kem-24, see composite/testdata (same sources and licence) | `4db388c220841325f5caf6878bb2a8bda01cfac584b436f227262796e34a180b` |
+
+`sha1-root.pem`: a self-signed certificate signed with SHA-1, made with `openssl req -x509 -sha1 -newkey rsa:2048` (OpenSSL 3.6.2). The key was discarded.

@@ -25,7 +25,17 @@ var mainIndications = map[Indication]string{Indeterminate: "indeterminate", Tota
 // and the signer's certificate and path as validation objects. The report is
 // not signed, so it proves nothing to anyone who did not make it.
 func (r *XAdESResult) Report() ([]byte, error) {
-	if r == nil || len(r.Signatures) == 0 {
+	var all []*Outcome
+	if r != nil {
+		for _, s := range r.Signatures {
+			all = append(all, &s.Outcome)
+		}
+	}
+	return report(all)
+}
+
+func report(signatures []*Outcome) ([]byte, error) {
+	if len(signatures) == 0 {
 		return nil, ErrNoSignatures
 	}
 	w := &xmlWriter{}
@@ -43,16 +53,16 @@ func (r *XAdESResult) Report() ([]byte, error) {
 		return id
 	}
 	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
-	for i, s := range r.Signatures {
+	for i, s := range signatures {
 		w.open("SignatureValidationReport")
 		w.open("SignatureIdentifier", "id", "signature-"+strconv.Itoa(i+1))
-		if s.Signature != nil && len(s.Signature.Value) > 0 {
-			w.binary("ds:SignatureValue", s.Signature.Value)
+		if len(s.value) > 0 {
+			w.binary("ds:SignatureValue", s.value)
 		}
 		w.leaf("HashOnly", "false")
 		w.leaf("DocHashOnly", "false")
-		if s.ID != "" {
-			w.leaf("DAIdentifier", s.ID)
+		if s.id != "" {
+			w.leaf("DAIdentifier", s.id)
 		}
 		w.close("SignatureIdentifier")
 		w.open("ValidationTimeInfo")

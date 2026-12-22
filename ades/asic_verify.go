@@ -1,0 +1,518 @@
+package ades
+
+// Verifying containers (EN 319 162-1, with EN 319 102-1 for each signature).
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/subtle"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/xmldsig"
+)
+
+// ASiCSignature is what was found out about one signature or time-stamp file.
+type ASiCSignature struct {
+	File string
+	Kind ASiCEvidenceKind
+	// Indication is the worst of the signatures of the file and of the
+	// manifest that says what they are over.
+	Indication Indication
+	// Covered names the data files the file vouches for, sorted. It is empty
+	// unless the signatures, or the token, are sound.
+	Covered []string
+	// Level is the level of the first signature of a signature file.
+	Level Level
+	// CAdES and XAdES hold the signatures of a signature file, and Timestamp
+	// the outcome of a token.
+	CAdES     []*CAdESSignature
+	XAdES     []*XAdESSignature
+	Timestamp *Timestamp
+	// Error says why Indication is not TotalPassed.
+	Error error
+}
+
+// ASiCResult is the outcome of verifying a container.
+type ASiCResult struct {
+	Type ASiCType
+	// Indication is TotalPassed only when every signature passed, nothing is
+	// wrong with the container and every data file is covered, or uncovered
+	// ones were allowed.
+	Indication Indication
+	Signatures []*ASiCSignature
+	// ArchiveTimestamps are those of the archive manifests, the latest first.
+	// One that does not pass proves nothing and is otherwise set aside.
+	ArchiveTimestamps []*Timestamp
+	// Uncovered names the data files no signature or token vouches for.
+	Uncovered []string
+	Findings  []ASiCFinding
+}
+
+// containerWork is what the signatures of one container share.
+type containerWork struct {
+	opts   VerifyOptions
+	given  *evidence
+	budget *xmldsig.Budget
+	stamps int
+	a      *ASiC
+	res    *ASiCResult
+	// proven is the time each entry is proven to have existed at by an
+	// archive time-stamp.
+	proven map[string]time.Time
+	// archiveTokens are the tokens of archive manifests, which are not
+	// evidence of their own.
+	archiveTokens map[string]bool
+}
+
+func (w *containerWork) find(f ASiCFinding) {
+	if !slices.Contains(w.res.Findings, f) {
+		w.res.Findings = append(w.res.Findings, f)
+	}
+}
+
+// VerifyASiC verifies the signatures and time-stamps of a container and what
+// they cover. opts.Container bounds what is read.
+//
+// The error is nil only when the result is TotalPassed. A file that cannot be
+// read as a container is an error without a result, as for [ReadASiC].
+func VerifyASiC(data []byte, opts *VerifyOptions) (*ASiCResult, error) {
+	o := opts.clone()
+	given, err := callerEvidence(&o)
+	if err != nil {
+		return nil, err
+	}
+	a, err := ReadASiC(data, o.Container)
+	if err != nil {
+		return nil, err
+	}
+	w := &containerWork{opts: o, given: given, budget: newBudget(&o), a: a, proven: map[string]time.Time{}, archiveTokens: map[string]bool{},
+		res: &ASiCResult{Type: a.Type, Findings: slices.Clone(a.Findings)}}
+	evidenceFiles := a.Evidence()
+	max := o.Limits.MaxSignatures
+	if max <= 0 {
+		max = 64
+	}
+	if len(evidenceFiles) > max {
+		return nil, limited("signature count")
+	}
+	if err := w.archives(); err != nil {
+		return nil, err
+	}
+	evidenceFiles = slices.DeleteFunc(evidenceFiles, func(e ASiCEvidence) bool { return w.archiveTokens[e.File] })
+	if a.Type == ASiCSimple && (len(a.DataFiles()) != 1 || len(evidenceFiles) > 1) {
+		w.find(FindingStructure)
+	}
+	manifests, err := w.manifests()
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range evidenceFiles {
+		if err := w.evidence(e, manifests); err != nil {
+			return nil, err
+		}
+	}
+	if len(evidenceFiles) == 0 {
+		w.find(FindingNoSignature)
+	}
+	covered := map[string]bool{}
+	for _, s := range w.res.Signatures {
+		for _, name := range s.Covered {
+			covered[name] = true
+		}
+	}
+	for _, f := range a.DataFiles() {
+		if !covered[f.Name] {
+			w.res.Uncovered = append(w.res.Uncovered, f.Name)
+		}
+	}
+	slices.Sort(w.res.Uncovered)
+	if len(w.res.Uncovered) > 0 {
+		w.find(FindingUncovered)
+	}
+	return w.res, w.verdict()
+}
+
+// verdict settles the indication of the container.
+func (w *containerWork) verdict() error {
+	r := w.res
+	r.Indication = TotalPassed
+	var reason error
+	lower := func(i Indication, err error) {
+		if r.Indication == TotalPassed || i == TotalFailed && r.Indication != TotalFailed {
+			r.Indication, reason = i, err
+		}
+	}
+	for _, f := range r.Findings {
+		switch f {
+		case FindingMimeTypeMissing, FindingArchiveChain:
+		case FindingUncovered:
+			if !w.opts.AllowUncoveredFiles {
+				lower(Indeterminate, refused("the container holds files that nothing covers"))
+			}
+		case FindingNoSignature:
+			lower(Indeterminate, ErrNoSignatures)
+		case FindingMissingReference, FindingUnsupported:
+			lower(Indeterminate, unsupported("container: "+string(f)))
+		default:
+			lower(TotalFailed, formatError("container: "+string(f)))
+		}
+	}
+	for _, s := range r.Signatures {
+		if s.Indication != TotalPassed {
+			lower(s.Indication, s.Error)
+		}
+	}
+	if r.Indication == TotalPassed {
+		return nil
+	}
+	return &VerifyError{0, r.Indication, "", reason}
+}
+
+// manifests reads the ASiCManifest files, by the signature file each names.
+func (w *containerWork) manifests() (map[string]*containerManifest, error) {
+	out := map[string]*containerManifest{}
+	count := 0
+	for _, f := range w.a.Files {
+		if !isManifestName(f.Name, "ASiCManifest") {
+			continue
+		}
+		if count++; count > 2*maxTimestamps+128 {
+			return nil, limited("manifest count")
+		}
+		m, err := ParseASiCManifest(f.Data)
+		if errors.Is(err, errs.ErrLimit) {
+			return nil, err
+		}
+		if err != nil {
+			w.find(FindingBadManifest)
+			continue
+		}
+		if _, ok := w.a.File(m.Signature); !ok {
+			w.find(FindingMissingSignature)
+			continue
+		}
+		if out[m.Signature] != nil {
+			w.find(FindingBadManifest)
+			continue
+		}
+		out[m.Signature] = &containerManifest{data: f.Data, parsed: m}
+	}
+	return out, nil
+}
+
+type containerManifest struct {
+	data   []byte
+	parsed *ASiCManifest
+}
+
+// check compares the digests of a manifest with the entries, and returns the
+// names of those that match.
+func (w *containerWork) check(m *ASiCManifest) (matched []string, problem SubIndication, err error) {
+	for _, o := range m.Objects {
+		data, ok := w.a.File(o.Name)
+		if !ok {
+			w.find(FindingMissingReference)
+			problem, err = SignedDataNotFound, formatError("a manifest names a file that is not there")
+			continue
+		}
+		hash := digestHash(o.DigestAlgorithm)
+		if hash == 0 || !hash.Available() || hash == crypto.SHA1 {
+			w.find(FindingBadManifest)
+			problem, err = CryptoConstraintsFailure, unsupported("digest algorithm of a manifest reference")
+			continue
+		}
+		if e := w.budget.Charge(int64(len(data))); e != nil {
+			return nil, "", limited("digested octets")
+		}
+		if subtle.ConstantTimeCompare(digest(hash, data), o.Digest) != 1 {
+			w.find(FindingDigestMismatch)
+			problem, err = HashFailure, tampered("a file does not have the digest its manifest states")
+			continue
+		}
+		matched = append(matched, o.Name)
+	}
+	return matched, problem, nil
+}
+
+// judgeToken checks a time-stamp token over data as evidence proven at proof.
+func (w *containerWork) judgeToken(token, data []byte, proof time.Time) (*Timestamp, error) {
+	if w.stamps++; w.stamps > maxDocumentStamps {
+		return nil, limited("time-stamp count")
+	}
+	c := newExamination(&w.opts, w.given, &Outcome{})
+	s := cmsStamp(ArchiveTimestamp, token, stampedOctets(func() ([]byte, error) {
+		return data, w.budget.Charge(int64(len(data)))
+	}))
+	if err := c.readStamp(s, proof); err != nil {
+		s.result.Status, s.result.Error = Failed, err
+	} else {
+		s.result.Status = Passed
+	}
+	return s.result, nil
+}
+
+// tokenIndication is what a time-stamp that is itself the signature comes to.
+func tokenIndication(t *Timestamp) Indication {
+	switch {
+	case t.Status == Passed:
+		return TotalPassed
+	case errors.Is(t.Error, errs.ErrTampered), errors.Is(t.Error, errs.ErrFormat):
+		return TotalFailed
+	}
+	return Indeterminate
+}
+
+// archives follows the chain of archive manifests from the latest back, each
+// proving when what it lists, the one before it included, existed (EN 319 162-1
+// annex A.7).
+func (w *containerWork) archives() error {
+	byName := map[string][]byte{}
+	for _, f := range w.a.Files {
+		if isManifestName(f.Name, "ASiCArchiveManifest") {
+			byName[f.Name] = f.Data
+		}
+	}
+	proof := w.opts.Time
+	name := latestArchive
+	for {
+		data, ok := byName[name]
+		if !ok {
+			break
+		}
+		delete(byName, name)
+		if len(w.res.ArchiveTimestamps) >= maxTimestamps {
+			return limited("archive time-stamp count")
+		}
+		m, err := ParseASiCManifest(data)
+		if errors.Is(err, errs.ErrLimit) {
+			return err
+		}
+		if err != nil {
+			w.find(FindingBadManifest)
+			break
+		}
+		w.archiveTokens[m.Signature] = true
+		token, ok := w.a.File(m.Signature)
+		if !ok {
+			w.find(FindingMissingSignature)
+			break
+		}
+		matched, problem, err := w.check(m)
+		if errors.Is(err, errs.ErrLimit) {
+			return err
+		}
+		t, e := w.judgeToken(token, data, proof)
+		if e != nil {
+			return e
+		}
+		if problem != "" {
+			t.Status, t.Error = Failed, err
+		}
+		w.res.ArchiveTimestamps = append(w.res.ArchiveTimestamps, t)
+		if t.Status == Passed && w.opts.Process != ProcessBasic && w.opts.Process != ProcessWithTime {
+			proof = t.Time
+			for _, n := range matched {
+				w.proven[n] = t.Time
+			}
+		}
+		name = ""
+		for _, o := range m.Objects {
+			if o.Rootfile && isManifestName(o.Name, "ASiCArchiveManifest") {
+				name = o.Name
+			}
+		}
+	}
+	if len(byName) > 0 {
+		w.find(FindingArchiveChain)
+	}
+	return nil
+}
+
+// evidence verifies one signature or time-stamp file.
+func (w *containerWork) evidence(e ASiCEvidence, manifests map[string]*containerManifest) error {
+	s := &ASiCSignature{File: e.File, Kind: e.Kind, Indication: TotalPassed}
+	w.res.Signatures = append(w.res.Signatures, s)
+	lower := func(i Indication, err error) {
+		if s.Indication == TotalPassed || i == TotalFailed && s.Indication != TotalFailed {
+			s.Indication, s.Error = i, err
+		}
+	}
+	data, _ := w.a.File(e.File)
+	if e.Kind == EvidenceRecord {
+		w.find(FindingUnsupported)
+		lower(Indeterminate, unsupported("evidence records"))
+		return nil
+	}
+	if e.Kind == EvidenceXAdES {
+		return w.xades(s, data, lower)
+	}
+	// CAdES and time-stamps are over one file: the data file of ASiC-S, or a
+	// manifest.
+	var content []byte
+	var names []string
+	m := manifests[e.File]
+	switch {
+	case m != nil:
+		matched, problem, err := w.check(m.parsed)
+		if err != nil && problem == "" {
+			return err
+		}
+		if problem != "" {
+			i := TotalFailed
+			if problem != HashFailure {
+				i = Indeterminate
+			}
+			lower(i, err)
+		}
+		content = m.data
+		names = matched
+	case w.a.Type == ASiCSimple && len(w.a.DataFiles()) == 1:
+		f := w.a.DataFiles()[0]
+		content, names = f.Data, []string{f.Name}
+	default:
+		w.find(FindingStructure)
+		lower(TotalFailed, formatError("nothing says what the file is over"))
+		return nil
+	}
+	sound := false
+	if e.Kind == EvidenceTimestamp {
+		proof := w.opts.Time
+		if t, ok := w.proven[e.File]; ok {
+			proof = t
+		}
+		t, err := w.judgeToken(data, content, proof)
+		if err != nil {
+			return err
+		}
+		s.Timestamp = t
+		lower(tokenIndication(t), t.Error)
+		// Unknown trust does not change what the token is over.
+		sound = !errors.Is(t.Error, errs.ErrTampered) && !errors.Is(t.Error, errs.ErrFormat)
+	} else {
+		o := w.options(e.File)
+		d, err := parseCAdES(data, &o)
+		if err != nil {
+			if errors.Is(err, errs.ErrLimit) {
+				return err
+			}
+			lower(TotalFailed, err)
+			return nil
+		}
+		d.budget, d.stamps = w.budget, w.stamps
+		res, err := d.verify(bytes.NewReader(content), &o, w.given)
+		if res == nil {
+			if errors.Is(err, errs.ErrLimit) {
+				return err
+			}
+			lower(TotalFailed, err)
+			return nil
+		}
+		w.stamps = d.stamps
+		s.CAdES = res.Signatures
+		sound = true
+		for i, x := range res.Signatures {
+			w.raiseLevel(e.File, &x.Outcome)
+			if i == 0 {
+				s.Level = x.Level
+			}
+			lower(x.Indication, x.Error)
+			if x.Indication == TotalPassed {
+				continue
+			}
+			sound = sound && x.Integrity == Passed && x.Indication != TotalFailed
+		}
+	}
+	if sound {
+		for _, n := range names {
+			if isDataName(n) {
+				s.Covered = append(s.Covered, n)
+			}
+		}
+		slices.Sort(s.Covered)
+	}
+	return nil
+}
+
+// options returns the options for the signatures of one file, with what the
+// archive time-stamps prove of it.
+func (w *containerWork) options(file string) VerifyOptions {
+	o := w.opts
+	if t, ok := w.proven[file]; ok {
+		o.Proofs = append(slices.Clone(o.Proofs), t)
+	}
+	return o
+}
+
+// raiseLevel counts an archive time-stamp of the container towards the level.
+func (w *containerWork) raiseLevel(file string, o *Outcome) {
+	if _, ok := w.proven[file]; ok && o.Level == LevelLT {
+		o.Level = LevelLTA
+	}
+}
+
+// resolver gives a XAdES signature the entries of the container, and nothing
+// else.
+func (a *ASiC) resolver() xmldsig.Resolver {
+	return func(uri string) (xmldsig.External, error) {
+		name, err := entryName(uri)
+		if err != nil {
+			return xmldsig.External{}, err
+		}
+		data, ok := a.File(name)
+		if !ok || !isDataName(name) {
+			return xmldsig.External{}, errs.New(errs.ErrFormat, "ades: no data file of this name in the container")
+		}
+		return xmldsig.External{Data: bytes.Clone(data)}, nil
+	}
+}
+
+func (w *containerWork) xades(s *ASiCSignature, data []byte, lower func(Indication, error)) error {
+	o := w.options(s.File)
+	o.Resolver, o.Transforms = w.a.resolver(), nil
+	d, err := xmldsig.Parse(data, o.Limits)
+	var res *XAdESResult
+	if err == nil {
+		res, err = verifyDocument(d, &o, w.given, w.budget)
+	}
+	if res == nil || len(res.Signatures) == 0 {
+		if errors.Is(err, errs.ErrLimit) {
+			return err
+		}
+		lower(TotalFailed, err)
+		return nil
+	}
+	s.XAdES = res.Signatures
+	covered := map[string]bool{}
+	for i, x := range res.Signatures {
+		w.raiseLevel(s.File, &x.Outcome)
+		if i == 0 {
+			s.Level = x.Level
+		}
+		lower(x.Indication, x.Error)
+		if x.Integrity != Passed || x.Indication == TotalFailed || x.Signature == nil {
+			continue
+		}
+		references := slices.Clone(x.Signature.References)
+		for _, m := range x.Signature.Manifests {
+			references = append(references, m.References...)
+		}
+		for _, r := range references {
+			// A transform could leave part of the file out of the digest.
+			if !r.Valid || !r.External || len(r.Transforms) != 0 || strings.HasPrefix(r.URI, "#") {
+				continue
+			}
+			if name, err := entryName(r.URI); err == nil && isDataName(name) {
+				covered[name] = true
+			}
+		}
+	}
+	for name := range covered {
+		s.Covered = append(s.Covered, name)
+	}
+	slices.Sort(s.Covered)
+	return nil
+}

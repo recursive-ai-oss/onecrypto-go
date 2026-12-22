@@ -192,6 +192,11 @@ func (f *fixer) add(suffix string, data []byte, private bool) {
 // their owner only, the file that takes the place of the input no more widely
 // readable than the input, and none at all when something fails.
 //
+// Rotate replaces an SSH key with an Ed25519 one. For an OpenPGP secret key,
+// a key-encapsulation target (the default) adds a post-quantum encryption
+// subkey; an ML-DSA target makes a new key with the same user IDs, certified by
+// the old one, and writes the old key's revocation without applying it.
+//
 // Certificates and messages read are not trusted. A certificate that a CA of
 // the caller issues takes over only the extensions that describe its subject
 // (alternative names, key usages, basic and name constraints, policies and

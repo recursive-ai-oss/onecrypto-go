@@ -235,11 +235,12 @@ func pgpRecipientKinds(message []byte, armored bool) (safe, classical bool, err 
 	}
 }
 
-// rotate replaces an SSH key. OpenSSH has no post-quantum host or user key
-// type, so Ed25519 is as far as one can go.
+// rotate moves a key to a new algorithm. For SSH keys, OpenSSH has no
+// post-quantum host or user key type, so Ed25519 is as far as one can go.
+// OpenPGP keys go to the post-quantum types, see rotatePGP.
 func (f *fixer) rotate(data []byte) error {
 	if a, err := packet.DecodeArmor(data, nil); err == nil && a.Type != "" || len(data) > 0 && data[0]&0x80 != 0 {
-		return refuse(UnsupportedTarget, "rotating an OpenPGP key to a post-quantum one is not implemented")
+		return f.rotatePGP(data)
 	}
 	if f.q.Target != "" && f.q.Target != "ed25519" {
 		return refuse(UnsupportedTarget, "OpenSSH has no post-quantum key type: ed25519 is the only target")

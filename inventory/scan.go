@@ -325,7 +325,7 @@ func (s *scanner) file(location string, info fs.FileInfo, open func() (fs.File, 
 	}
 	defer f.Close()
 	if info.Size() <= s.o.MaxRead {
-		data, err := io.ReadAll(io.LimitReader(f, s.o.MaxRead+1))
+		data, err := io.ReadAll(io.LimitReader(f, onePast(s.o.MaxRead)))
 		switch {
 		case err != nil:
 			s.issue(location, Unreadable, reason(err))

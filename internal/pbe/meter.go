@@ -5,7 +5,9 @@ package pbe
 
 import (
 	"math"
+	"slices"
 	"strconv"
+	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/policy"
@@ -18,6 +20,8 @@ type Meter struct {
 	Limits     policy.Limits
 	iterations int64
 	work       int64
+	// Warnings collects what was weak or legacy in the protection met so far.
+	Warnings []policy.Decision
 }
 
 // NewMeter returns a meter for l, with defaults filled in.
@@ -45,7 +49,29 @@ func (m *Meter) Iterations(n int64) error {
 		return limit("key derivation iteration")
 	}
 	m.iterations += n
+	// Only low counts are judged: the policy's own ceiling would otherwise
+	// refuse a count that the caller's limits allow.
+	if n < 10_000 {
+		var p *policy.Policy
+		m.warn(p.CheckKDF(policy.PBKDF2, n, policy.Decrypt, time.Time{}))
+	}
 	return nil
+}
+
+// Flag records what policy.Standard says of an algorithm that protected data
+// being read, unless it accepts it.
+func (m *Meter) Flag(alg policy.Algorithm) {
+	var p *policy.Policy
+	m.warn(p.Check(alg, policy.Decrypt, time.Time{}))
+}
+
+func (m *Meter) warn(d policy.Decision) {
+	if d.Verdict == policy.Accepted || slices.ContainsFunc(m.Warnings, func(w policy.Decision) bool {
+		return w.Algorithm == d.Algorithm && w.Reason == d.Reason
+	}) {
+		return
+	}
+	m.Warnings = append(m.Warnings, d)
 }
 
 func (m *Meter) scryptWork(n, r, p int64) error {
