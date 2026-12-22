@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"io"
+	"math"
 	"strings"
 )
 
@@ -40,17 +41,33 @@ type ArmorReader struct {
 
 	r      *bufio.Reader
 	strict bool
-	quad   []byte // base64 characters not yet decoded
-	out    []byte
-	padded bool
-	err    error
+	// maxLine and left bound a line and the octets still to be read.
+	maxLine int
+	left    int64
+	quad    []byte // base64 characters not yet decoded
+	out     []byte
+	padded  bool
+	err     error
 }
 
-// ArmorOptions changes how armor is read. The zero value is lenient: text
-// before and after the block is ignored.
+// ArmorOptions changes how armor is read. The zero value is lenient about what
+// surrounds the block: text before and after it is ignored. A field that
+// bounds something means, when zero, the default given beside it.
 type ArmorOptions struct {
 	// Strict refuses anything but white space around the block.
 	Strict bool
+	// UnknownTypes also reads blocks whose type starts with "PGP " but is not
+	// one of RFC 9580 6.2, such as those of gpg --enarmor. Without it such a
+	// block is malformed.
+	UnknownTypes bool
+	// MaxSize is the most octets of armored input read, text around the block
+	// included. Zero means no bound: the reader holds a line at a time.
+	MaxSize int64
+	// MaxHeaders is the most armor header lines. Default 64.
+	MaxHeaders int
+	// MaxLineLength is the longest line in octets, its ending included.
+	// Default 1 MiB.
+	MaxLineLength int
 }
 
 // NewArmorReader reads up to the first armored block of r and returns a reader
@@ -61,7 +78,20 @@ func NewArmorReader(r io.Reader, opts *ArmorOptions) (*ArmorReader, error) {
 	if !ok {
 		br = bufio.NewReader(r)
 	}
-	a := &ArmorReader{r: br, strict: opts != nil && opts.Strict}
+	var o ArmorOptions
+	if opts != nil {
+		o = *opts
+	}
+	if o.MaxSize <= 0 {
+		o.MaxSize = math.MaxInt64
+	}
+	if o.MaxHeaders <= 0 {
+		o.MaxHeaders = maxArmorHeaders
+	}
+	if o.MaxLineLength <= 0 {
+		o.MaxLineLength = maxArmorLine
+	}
+	a := &ArmorReader{r: br, strict: o.Strict, maxLine: o.MaxLineLength, left: o.MaxSize}
 	for a.Type == "" {
 		line, err := a.line()
 		if err != nil {
@@ -71,6 +101,9 @@ func NewArmorReader(r io.Reader, opts *ArmorOptions) (*ArmorReader, error) {
 			return nil, err
 		}
 		if t, ok := armorLine(line, "BEGIN "); ok && strings.HasPrefix(t, "PGP ") && t != "PGP SIGNED MESSAGE" {
+			if !o.UnknownTypes && t != ArmorMessage && t != ArmorPublicKey && t != ArmorPrivateKey && t != ArmorSignature {
+				return nil, malformed("armor: unknown block type")
+			}
 			a.Type = t
 		} else if a.strict && len(line) != 0 {
 			return nil, malformed("armor: text before the block")
@@ -90,7 +123,7 @@ func NewArmorReader(r io.Reader, opts *ArmorOptions) (*ArmorReader, error) {
 			return nil, malformed("armor header")
 		}
 		total += len(line)
-		if len(a.Headers) >= maxArmorHeaders || total > maxHeaderOctets {
+		if len(a.Headers) >= o.MaxHeaders || total > maxHeaderOctets {
 			return nil, limited("armor header")
 		}
 		a.Headers = append(a.Headers, ArmorHeader{Key: key, Value: strings.TrimPrefix(value, " ")})
@@ -98,10 +131,27 @@ func NewArmorReader(r io.Reader, opts *ArmorOptions) (*ArmorReader, error) {
 }
 
 // line returns the next line without its ending and trailing white space.
-func (a *ArmorReader) line() ([]byte, error) { return readLine(a.r, maxArmorLine) }
+func (a *ArmorReader) line() ([]byte, error) {
+	line, err := readRawLine(a.r, a.maxLine)
+	if err != nil {
+		return nil, err
+	}
+	if a.left -= int64(len(line)); a.left < 0 {
+		return nil, limited("armored size")
+	}
+	return trimLine(line), nil
+}
 
 // readLine reads a line of at most max octets and trims its end.
 func readLine(r *bufio.Reader, max int) ([]byte, error) {
+	line, err := readRawLine(r, max)
+	return trimLine(line), err
+}
+
+func trimLine(line []byte) []byte { return bytes.TrimRight(line, " \t\r\n") }
+
+// readRawLine reads a line of at most max octets, with its ending.
+func readRawLine(r *bufio.Reader, max int) ([]byte, error) {
 	var line []byte
 	for {
 		part, err := r.ReadSlice('\n')
@@ -115,7 +165,7 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 		if err != nil && (err != io.EOF || len(line) == 0) {
 			return nil, err
 		}
-		return bytes.TrimRight(line, " \t\r\n"), nil
+		return line, nil
 	}
 }
 
