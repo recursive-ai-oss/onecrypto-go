@@ -37,7 +37,9 @@
 // signer's certificate trusted. [Verify] and its siblings return a nil error
 // only when every signature is sound and every signer chains to one of
 // [VerifyOptions].Roots. Set [VerifyOptions].SignatureOnly to ask the first
-// question alone. Revocation is not checked and is reported as unknown.
+// question alone. Revocation is
+// judged from the lists and responses given or carried; without them it is
+// reported as unknown.
 //
 // Signatures with MD5 are refused unless the policy allows them
 // ([policy.Policy.AllowExistingMD5]); SHA-1 is accepted and flagged. A
