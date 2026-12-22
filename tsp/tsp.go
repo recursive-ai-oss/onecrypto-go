@@ -489,8 +489,9 @@ func ParseInfo(data []byte) (*Info, error) {
 	if r.HashAlgorithm, r.Digest, err = imprintOf(f[2]); err != nil {
 		return nil, err
 	}
-	// Serial numbers are up to 160 bits (RFC 3161 2.4.2).
-	if r.SerialNumber, err = integer(f[3], what); err != nil || r.SerialNumber.Sign() < 0 || r.SerialNumber.BitLen() > 160 {
+	// Serial numbers are up to 160 bits (RFC 3161 2.4.2). Some authorities
+	// encode them as negative INTEGERs, which only have to be unique.
+	if r.SerialNumber, err = integer(f[3], what); err != nil || r.SerialNumber.BitLen() > 160 {
 		return nil, malformed(what + ": serial number")
 	}
 	if r.Time, err = parseTime(f[4]); err != nil {

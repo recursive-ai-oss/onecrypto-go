@@ -88,7 +88,7 @@ func (f *fixture) verify() (*Report, error) {
 
 var fixtures = []string{
 	"happy-path-v0.1", "happy-path-v0.3", "happy-path-intoto-in-dsse-v3", "rekor2-happy-path",
-	"rekor2-dsse-happy-path", "managed-key-happy-path",
+	"rekor2-dsse-happy-path", "intoto-with-custom-trust-root", "managed-key-happy-path",
 	"rekor2-checkpoint-two-sigs-from-origin", "bundle-with-sct-with-extensions",
 	"trust-root-tlog-validity-end-inclusive",
 }
@@ -113,8 +113,7 @@ func TestVectors(t *testing.T) {
 	}
 }
 
-// The entry type intoto 0.0.2. The time-stamp of this bundle has a negative
-// serial number and is not judged here.
+// The entry type intoto 0.0.2.
 func TestIntotoEntry(t *testing.T) {
 	f := load(t, "intoto-with-custom-trust-root")
 	r, _ := f.verify()
