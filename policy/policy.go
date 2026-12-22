@@ -23,6 +23,8 @@ import (
 	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/mldsa"
+	ourmlkem "recursiveai.org/go/onecrypto/mlkem"
 	"recursiveai.org/go/onecrypto/x448"
 )
 
@@ -48,6 +50,12 @@ const (
 	BrainpoolP256r1 Algorithm = "brainpoolP256r1"
 	BrainpoolP384r1 Algorithm = "brainpoolP384r1"
 	BrainpoolP512r1 Algorithm = "brainpoolP512r1"
+)
+
+// The smaller post-quantum sets (FIPS 203, FIPS 204).
+const (
+	MLKEM512 Algorithm = "ML-KEM-512"
+	MLDSA44  Algorithm = "ML-DSA-44"
 )
 
 // Key types.
@@ -224,7 +232,7 @@ func (p *Policy) Check(alg Algorithm, use Use, at time.Time) Decision {
 
 // CheckKey judges a public key: its type and, for RSA, its size. It accepts
 // the public key types of the standard library and of this module's ed448,
-// x448 and brainpool packages; any other type is rejected.
+// x448, brainpool, mlkem and mldsa packages; any other type is rejected.
 func (p *Policy) CheckKey(pub crypto.PublicKey, use Use, at time.Time) Decision {
 	if p == nil {
 		p = standard
@@ -256,7 +264,7 @@ func (p *Policy) CheckKey(pub crypto.PublicKey, use Use, at time.Time) Decision 
 }
 
 // KeyAlgorithm names the type of a public key of the standard library or of
-// this module's ed448, x448 and brainpool packages, or returns the empty
+// this module's ed448, x448, brainpool, mlkem and mldsa packages, or returns the empty
 // Algorithm for a type it does not know.
 func KeyAlgorithm(pub crypto.PublicKey) Algorithm {
 	switch k := pub.(type) {
@@ -320,6 +328,30 @@ func KeyAlgorithm(pub crypto.PublicKey) Algorithm {
 		return MLKEM768
 	case *mlkem.EncapsulationKey1024:
 		return MLKEM1024
+	case *ourmlkem.EncapsulationKey:
+		if k == nil {
+			break
+		}
+		switch k.Parameters() {
+		case ourmlkem.MLKEM512():
+			return MLKEM512
+		case ourmlkem.MLKEM768():
+			return MLKEM768
+		case ourmlkem.MLKEM1024():
+			return MLKEM1024
+		}
+	case *mldsa.PublicKey:
+		if k == nil {
+			break
+		}
+		switch k.Parameters() {
+		case mldsa.MLDSA44():
+			return MLDSA44
+		case mldsa.MLDSA65():
+			return MLDSA65
+		case mldsa.MLDSA87():
+			return MLDSA87
+		}
 	}
 	return ""
 }
@@ -468,7 +500,8 @@ func Standard() *Policy {
 	for _, a := range []Algorithm{SHA224, SHA256, SHA384, SHA512, SHA3_256, SHA3_384, SHA3_512, SHAKE256,
 		RSA, P256, P384, P521, Ed25519, Ed448, X25519, X448, MLKEM768, MLKEM1024, MLDSA65, MLDSA87,
 		AES128GCM, AES192GCM, AES256GCM, ChaCha20Poly1305,
-		BrainpoolP256r1, BrainpoolP384r1, BrainpoolP512r1} {
+		BrainpoolP256r1, BrainpoolP384r1, BrainpoolP512r1,
+		MLKEM512, MLDSA44} {
 		p.Rules[a] = ok
 	}
 	return p
