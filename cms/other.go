@@ -485,8 +485,12 @@ func authenticating(content io.Reader, to []Recipient, opts *AuthenticateOptions
 		if !o.NoAuthAttributes {
 			state = h.New()
 		}
-		if _, err := io.Copy(io.MultiWriter(state, dst), content); err != nil {
+		attrs := &attrSetDetector{}
+		if _, err := io.Copy(io.MultiWriter(state, attrs, dst), content); err != nil {
 			return nil, err
+		}
+		if o.NoAuthAttributes && attrs.found() {
+			return nil, errs.New(errs.ErrFormat, "cms: content that is a set of attributes needs authenticated attributes")
 		}
 		var attributes []byte
 		if !o.NoAuthAttributes {
@@ -572,7 +576,9 @@ type AuthenticatedResult struct {
 // A message without a recipient for any of the keys gives an error matching
 // onecrypto.ErrWrongKey. Once a recipient matched, every failure of the MAC,
 // a wrong key and altered data alike, gives one error matching
-// onecrypto.ErrTampered. A MAC key of 16 to 128 bytes is accepted; with
+// onecrypto.ErrTampered. So does content without authenticated attributes that
+// is itself a set of attributes, since the MAC of another message would cover
+// it. A MAC key of 16 to 128 bytes is accepted; with
 // PKCS #1 v1.5 key transport it must be as long as the digest.
 func VerifyAuthenticated(w io.Writer, msg io.Reader, keys []RecipientKey, opts *DecryptOptions) (*AuthenticatedResult, error) {
 	if w == nil {
@@ -636,7 +642,10 @@ func verifyAuthenticated(w io.Writer, msg, detached io.Reader, keys []RecipientK
 	if detached != nil {
 		content = detached
 	}
-	if _, err := io.Copy(io.MultiWriter(state, w), content); err != nil {
+	// Without attributes the MAC is over the content itself, and nothing but
+	// the content tells the two apart (RFC 5652 9.2).
+	attrs := &attrSetDetector{}
+	if _, err := io.Copy(io.MultiWriter(state, attrs, w), content); err != nil {
 		return nil, err
 	}
 	if err := r.finish(); err != nil {
@@ -649,6 +658,9 @@ func verifyAuthenticated(w io.Writer, msg, detached io.Reader, keys []RecipientK
 	case r.authDER == nil:
 		if !r.contentType.Equal(OIDData) {
 			return nil, malformed("AuthenticatedData: authenticated attributes are missing")
+		}
+		if attrs.found() {
+			return nil, errs.New(errs.ErrTampered, "cms: the content is a set of authenticated attributes: they can have been stripped")
 		}
 	default:
 		contentType, ok1 := attributeValues(r.authAttributes, OIDAttributeContentType)
@@ -741,6 +753,13 @@ func EncryptDataBytes(content, key []byte, opts *EncryptOptions) ([]byte, error)
 // to w is unverified until it returns, and CBC content is never authenticated:
 // a wrong key is found by the padding alone, which now and then is right by
 // chance.
+//
+// With CBC content, letting whoever sent a message learn whether this call
+// failed, or see what it returned, lets them decrypt other CBC data under the
+// same content key byte by byte (the padding oracle of Vaudenay, and EFAIL).
+// Set DecryptOptions.RequireAuthentication where that cannot be ruled out.
+// EncryptedData cannot be authenticated: DecryptOptions.RequireAuthentication
+// refuses it altogether.
 func DecryptData(w io.Writer, msg io.Reader, key []byte, opts *DecryptOptions) (*DecryptResult, error) {
 	if w == nil {
 		w = io.Discard

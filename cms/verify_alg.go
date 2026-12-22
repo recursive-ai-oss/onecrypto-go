@@ -157,7 +157,7 @@ func pssParameters(params []byte) (scheme, *ruleError) {
 	if err != nil || !e.IsUniversal(der.TagSequence) {
 		return bad()
 	}
-	fields, err := e.Children()
+	fields, err := e.ChildrenMax(4)
 	if err != nil {
 		return bad()
 	}

@@ -138,14 +138,21 @@ type SignerResult struct {
 	// answer about this signer or the error of the verification: anyone who
 	// holds a message can add or remove one. Check each one's SignatureValid,
 	// or Trusted, before relying on it. Signer is nil in an entry whose
-	// countersignature could not be read.
+	// countersignature could not be read. A countersignature over a signature
+	// that did not verify, whatever the reason, is never Trusted: its
+	// SignatureValid then says only that the key signed those octets. Signers
+	// can be removed from a message without any error: a caller that needs
+	// particular signers must look for them.
 	Countersignatures []*SignerResult
+
+	// unbacked marks a countersignature over a signature that is not verified.
+	unbacked bool
 }
 
 // Trusted reports whether the signature is valid and the certificate chains to
 // one of the given roots.
 func (r *SignerResult) Trusted() bool {
-	return r != nil && r.SignatureValid && r.Chain == ChainTrusted
+	return r != nil && r.SignatureValid && !r.unbacked && r.Chain == ChainTrusted
 }
 
 // Result is the outcome of verifying a SignedData.
@@ -418,10 +425,9 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 		if e := v.checkAttributes(what, si, hash); e != nil {
 			return reject(e)
 		}
-	case what.contentType == nil:
 	// RFC 5652 5.3: signed attributes are required for any content type
-	// other than id-data.
-	case !what.contentType.Equal(OIDData):
+	// other than id-data. A countersignature has no content type.
+	case what.contentType != nil && !what.contentType.Equal(OIDData):
 		return reject(fail("attributes", "RFC 5652 5.3", errs.ErrFormat, "signed attributes are required for this content type"))
 	case d.isAttributeSet():
 		return reject(fail("stripped-attributes", "RFC 5652 5.4", errs.ErrTampered,
@@ -549,7 +555,7 @@ func (v *verifier) checkAttributes(what subject, si *SignerInfo, hash crypto.Has
 func checkAlgorithmProtection(p der.Element, si *SignerInfo) *ruleError {
 	const rule, ref = "algorithm-protection", "RFC 6211"
 	bad := fail(rule, ref, errs.ErrFormat, "malformed value")
-	f, err := p.Children()
+	f, err := p.ChildrenMax(2)
 	// SignerInfo uses the signatureAlgorithm [1] form only.
 	if err != nil || !p.IsUniversal(der.TagSequence) || len(f) != 2 || !f[1].IsContext(1) {
 		return bad
@@ -598,13 +604,13 @@ func (v *verifier) checkSigningCertificate(si *SignerInfo, c *pkix.Certificate) 
 		}
 		// SigningCertificate, its certs list, and the first ESSCertID.
 		for range 2 {
-			f, err := e.Children()
+			f, err := e.ChildrenMax(v.limits.MaxCertificates)
 			if err != nil || len(f) == 0 || !e.IsUniversal(der.TagSequence) {
 				return bad
 			}
 			e = f[0]
 		}
-		id, err := e.Children()
+		id, err := e.ChildrenMax(3)
 		if err != nil || len(id) == 0 || !e.IsUniversal(der.TagSequence) {
 			return bad
 		}
@@ -721,6 +727,12 @@ func (v *verifier) checkCountersignatures(index int, signer *SignerResult, trust
 				default:
 					d := &digests{content: t.r.Signer.Signature, held: true}
 					r = v.signer(subject{index: index, d: d}, si, trust)
+					// Signing the value of a signature that does not verify says
+					// nothing about that signer: an old signature over any octets
+					// would "countersign" a made-up signer holding them.
+					if !t.r.SignatureValid || t.r.unbacked {
+						r.disown()
+					}
 					todo = append(todo, target{r, t.depth + 1})
 				}
 				t.r.Countersignatures = append(t.r.Countersignatures, r)
@@ -728,6 +740,16 @@ func (v *verifier) checkCountersignatures(index int, signer *SignerResult, trust
 		}
 	}
 	return nil
+}
+
+// disown withdraws trust from a countersignature over a signature that did not
+// verify.
+func (r *SignerResult) disown() {
+	r.unbacked = true
+	if r.Chain != ChainNotChecked {
+		r.Chain, r.Chains = ChainUnknown, nil
+		r.ChainError = errs.New(errs.ErrTampered, "cms: the countersigned signature is not verified")
+	}
 }
 
 func (v *verifier) parseCountersignature(value []byte) (*SignerInfo, error) {

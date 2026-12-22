@@ -5,15 +5,18 @@ import (
 	"crypto"
 	"crypto/aes"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/binary"
 	"io"
 	"slices"
+	"sync"
 	"time"
 
 	"recursiveai.org/go/onecrypto/der"
@@ -40,9 +43,13 @@ type RecipientKey struct {
 	// *rsa.PrivateKey is called with rsa.PKCS1v15DecryptOptions giving the
 	// length of the content key. It must honour that length as *rsa.PrivateKey
 	// does, returning random bytes and no error when the padding is wrong: a
-	// decrypter that reports bad padding, by an error or by its timing, is a
-	// padding oracle that this package cannot close. Whatever it returns, no
-	// error of the Decrypter is passed on.
+	// With CBC content the bytes it returns for bad padding must also be the
+	// same each time for the same input, derived from a secret, as they are for
+	// an *rsa.PrivateKey: fresh random ones show the padding to whoever sends a
+	// message twice. A decrypter that does not do this, or whose timing depends
+	// on the padding, is a padding oracle that this package cannot close;
+	// DecryptOptions.RefusePKCS1v15 or RequireAuthentication does. No error of
+	// the Decrypter is passed on: after one, a stand-in key is used.
 	Key crypto.PrivateKey
 	// KEK is a key-encryption key, named by KeyID. Without KeyID it is tried
 	// on every KEK recipient.
@@ -110,7 +117,20 @@ type DecryptResult struct {
 // bad padding and altered data give one and the same error,
 // onecrypto.ErrDecryption, which matches both onecrypto.ErrWrongKey and
 // onecrypto.ErrTampered. With PKCS #1 v1.5 key transport and CBC content, a
-// damaged message can also, now and then, decrypt to noise without an error.
+// damaged message can also, now and then, decrypt to noise without an error,
+// and does so the same way each time.
+//
+// With CBC content, letting whoever sent a message learn whether this call
+// failed, or see what it returned, lets them decrypt other CBC data under the
+// same content key byte by byte (the padding oracle of Vaudenay, and EFAIL).
+// Set DecryptOptions.RequireAuthentication where that cannot be ruled out.
+//
+// The content of an AuthEnvelopedData is authenticated only as a whole: its
+// content type is covered by the tag when it is not id-data, and a message that
+// says otherwise is refused (RFC 5083 2.1). The tag length is not covered, so a
+// tag can be shortened to 12 octets (RFC 5084), and nothing stops the
+// recipients of a GCM message from being moved to a CBC one under the same
+// content key, which RequireAuthentication refuses.
 func Decrypt(w io.Writer, msg io.Reader, keys []RecipientKey, opts *DecryptOptions) (*DecryptResult, error) {
 	d := newDecryption(opts)
 	d.release = d.opts.ReleaseUnverified
@@ -393,9 +413,9 @@ func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]by
 		if d.opts.RefusePKCS1v15 {
 			return nil, false, errs.New(errs.ErrPolicy, "cms: PKCS #1 v1.5 key transport refused")
 		}
-		// RFC 3218: the fallback is random, and stays when the padding is
-		// wrong, so that the failure shows only where any wrong key would.
-		key, err := random(keyLen)
+		// RFC 3218 2.3.2: a key stands in when the padding is wrong, so that the
+		// failure shows only where any wrong key would.
+		key, err := fallbackKey(m.decrypter, encrypted, keyLen)
 		if err != nil {
 			return nil, false, err
 		}
@@ -404,10 +424,11 @@ func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]by
 			return key, err == nil, nil
 		}
 		out, err := m.decrypter.Decrypt(rand.Reader, encrypted, &rsa.PKCS1v15DecryptOptions{SessionKeyLen: keyLen})
-		if err != nil || len(out) != keyLen {
-			return nil, false, nil
+		// A decrypter that reports bad padding instead of hiding it gets the same
+		// stand-in, or CBC content would tell the two apart.
+		if err == nil && len(out) == keyLen {
+			subtle.ConstantTimeCopy(1, key, out)
 		}
-		subtle.ConstantTimeCopy(1, key, out)
 		return key, true, nil
 	case alg.Algorithm.Equal(oidRSAESOAEP):
 		options, err := oaepOptions(alg.Parameters)
@@ -426,6 +447,43 @@ func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]by
 		return out, true, nil
 	}
 	return nil, false, unsupported("key transport algorithm " + alg.Algorithm.String())
+}
+
+// processSecret keys the stand-in for private keys this package does not hold.
+var processSecret = sync.OnceValues(func() ([]byte, error) { return random(sha256.Size) })
+
+// fallbackKey is the content key used when a PKCS #1 v1.5 encrypted key cannot
+// be opened. It is the same every time for one private key and one encrypted
+// key: a random one would make a repeated message with CBC content behave
+// differently exactly when the padding is wrong, which is the oracle of
+// Bleichenbacher's attack. Nobody without the secret can tell it from a key that
+// was encrypted. For a key held elsewhere the secret lasts as long as the
+// process.
+func fallbackKey(d crypto.Decrypter, encrypted []byte, keyLen int) ([]byte, error) {
+	pub, ok := d.Public().(*rsa.PublicKey)
+	if !ok || pub.N == nil {
+		return nil, unsupported("key transport key")
+	}
+	var secret []byte
+	if k, ok := d.(*rsa.PrivateKey); ok && k.D != nil {
+		// Only the encoding of the exponent is used, no arithmetic on it.
+		exponent := k.D.Bytes()
+		sum := sha256.Sum256(exponent)
+		clear(exponent)
+		secret = sum[:]
+	} else {
+		var err error
+		if secret, err = processSecret(); err != nil {
+			return nil, err
+		}
+	}
+	mac := hmac.New(sha256.New, secret)
+	modulus := pub.N.Bytes()
+	mac.Write(binary.BigEndian.AppendUint32(nil, uint32(len(modulus))))
+	mac.Write(modulus)
+	mac.Write(binary.BigEndian.AppendUint64(nil, uint64(pub.E)))
+	mac.Write(encrypted)
+	return hkdf.Expand(sha256.New, mac.Sum(nil), "cms PKCS #1 v1.5 stand-in key", keyLen)
 }
 
 // oaepOptions reads RSAES-OAEP-params (RFC 3560, RFC 8017 A.2.1), in which an
@@ -853,8 +911,10 @@ func (d *decryption) openGCM(w io.Writer, r *envelopeReader, c contentAlgorithm,
 
 // checkAuthenticated judges the attributes of content whose tag has checked.
 func checkAuthenticated(r *envelopeReader) error {
-	// Only an authenticated eContentType is compared (RFC 5083 2.1).
-	if v, ok := attributeValues(r.authAttributes, OIDAttributeContentType); ok && !isOID(v, r.contentType) {
+	// RFC 5083 2.1: the eContentType is outside the tag, so a type other than
+	// id-data must be repeated in the attributes.
+	v, ok := attributeValues(r.authAttributes, OIDAttributeContentType)
+	if ok && !isOID(v, r.contentType) || !ok && !r.contentType.Equal(OIDData) {
 		return errs.ErrDecryption
 	}
 	if _, ok := attributeValues(r.authAttributes, OIDAttributeMessageDigest); ok {

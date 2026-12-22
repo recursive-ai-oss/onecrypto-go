@@ -317,17 +317,14 @@ func sequence(e der.Element, n, max int) ([]der.Element, error) {
 	if !e.IsUniversal(der.TagSequence) {
 		return nil, bad
 	}
-	f, err := e.Children()
-	if err != nil {
-		return nil, err
+	if n < 0 {
+		return counted(e, max, "prepared state")
 	}
-	if n >= 0 && len(f) != n {
-		return nil, bad
+	f, err := members(e, n, "prepared state")
+	if err == nil && len(f) != n {
+		err = bad
 	}
-	if n < 0 && len(f) > max {
-		return nil, limited("prepared state")
-	}
-	return f, nil
+	return f, err
 }
 
 func parsePrepared(data []byte) (*plan, error) {
