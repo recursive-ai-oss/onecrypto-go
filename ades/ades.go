@@ -8,6 +8,9 @@
 // Nothing is ever fetched. Trust anchors, further certificates, revocation
 // lists and OCSP responses come from the caller in [VerifyOptions] or from the
 // signature itself, and time-stamps from a [Timestamper] the caller supplies.
+// What a signature carries is bounded (256 certificates, 256 revocation lists,
+// 256 OCSP responses, 32 MiB). When any of it cannot be read or is over a
+// bound, revocation is reported as unknown unless a revocation is found.
 // Anchors are either VerifyOptions.Roots or the services of the EU Trusted
 // Lists of package ades/trustlist. Paths, revocation and time-stamps are
 // checked by packages pkix/validate and tsp.
@@ -245,7 +248,11 @@ type VerifyOptions struct {
 	// Certificates are untrusted certificates that may be the signer's or
 	// complete a path, besides those in the signature.
 	Certificates []*x509.Certificate
-	// CRLs holds DER revocation lists.
+	// CRLs holds DER revocation lists. These, OCSPResponses, Certificates and
+	// Roots are taken in before anything the signature carries, and do not
+	// share its bounds (up to 4096 of each kind, 256 MiB together). One that
+	// cannot be read, a PEM block for example, is an error of the call: no
+	// signature is judged without it.
 	CRLs [][]byte
 	// OCSPResponses holds DER OCSPResponse structures.
 	OCSPResponses [][]byte

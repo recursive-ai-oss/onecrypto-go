@@ -140,6 +140,10 @@ func VerifyXAdES(data []byte, opts *VerifyOptions) (*XAdESResult, error) {
 }
 
 func verifyDocument(d *xmldsig.Document, o *VerifyOptions) (*XAdESResult, error) {
+	given, err := callerEvidence(o)
+	if err != nil {
+		return nil, err
+	}
 	res := &XAdESResult{Document: d}
 	list := d.Signatures()
 	if len(list) == 0 {
@@ -159,7 +163,7 @@ func verifyDocument(d *xmldsig.Document, o *VerifyOptions) (*XAdESResult, error)
 		budget = 1 << 30
 	}
 	for i, s := range list {
-		c := examine(d, s, o)
+		c := examine(d, s, o, given)
 		if x := c.out.Signature; x != nil {
 			for _, r := range x.References {
 				budget -= r.Size
@@ -216,8 +220,9 @@ func (c *examination) fail(i Indication, sub SubIndication, err error) {
 	}
 }
 
-func examine(d *xmldsig.Document, sig xmldsig.Element, o *VerifyOptions) *examination {
-	c := &examination{doc: d, sig: sig, opts: o, ev: &evidence{}, out: &XAdESSignature{Element: sig, BestSignatureTime: o.Time, validationTime: o.Time}}
+// examine verifies one signature. given is the evidence of the caller.
+func examine(d *xmldsig.Document, sig xmldsig.Element, o *VerifyOptions, given *evidence) *examination {
+	c := &examination{doc: d, sig: sig, opts: o, ev: given.clone(), out: &XAdESSignature{Element: sig, BestSignatureTime: o.Time, validationTime: o.Time}}
 	c.out.ID, _ = sig.Attr("", "Id")
 	c.val = newValidator(o, c.ev)
 	c.run()
@@ -305,7 +310,11 @@ func (c *examination) run() {
 	unreferenced := len(refs) == 0 && c.opts.AllowUnreferencedCertificate &&
 		c.out.Integrity == Passed && c.out.Signature.PKIXCertificate != nil
 	if unreferenced {
-		c.signer = c.ev.addCertificate(c.out.Signature.PKIXCertificate.Raw)
+		x, err := c.ev.addCertificate(c.out.Signature.PKIXCertificate.Raw, true)
+		if err != nil {
+			c.ev.note(err)
+		}
+		c.signer = x
 	}
 	if c.signer == nil {
 		c.out.SigningCertificate = Failed
@@ -345,33 +354,56 @@ func (c *examination) constraints() {
 	}
 }
 
-// collect gathers the certificates and revocation data of KeyInfo, of the
-// unsigned properties and of the caller, and the time-stamps.
+// collect gathers the certificates and revocation data of KeyInfo and of the
+// unsigned properties, and the time-stamps. What cannot be taken in is noted:
+// see evidence.unread.
 func (c *examination) collect() error {
-	key, _ := c.sig.Child(xmldsig.Namespace, "KeyInfo")
-	for _, data := range childrenNamed(key, xmldsig.Namespace, "X509Data") {
-		for _, x := range childrenNamed(data, xmldsig.Namespace, "X509Certificate") {
-			if der, err := binaryValue(x); err == nil {
-				c.ev.addCertificate(der)
+	// take reads one base64 value and hands it to add.
+	take := func(x xmldsig.Element, add func([]byte) error) {
+		der, err := binaryValue(x)
+		if err == nil {
+			err = add(der)
+		}
+		if err != nil {
+			c.ev.note(err)
+		}
+	}
+	certificate := func(der []byte) error {
+		_, err := c.ev.addCertificate(der, true)
+		return err
+	}
+	crl := func(der []byte) error { return c.ev.addCRL(der, true) }
+	ocsp := func(der []byte) error { return c.ev.addOCSP(der, true) }
+	// each takes every child of e of the one name, and notes any other.
+	each := func(e xmldsig.Element, local string, add func([]byte) error) {
+		for _, x := range e.Children() {
+			if isXA(x, local) {
+				take(x, add)
+			} else {
+				c.ev.note(unsupported("validation data of a kind that is not read"))
 			}
 		}
 	}
-	certificates := func(e xmldsig.Element) {
-		for _, x := range childrenNamed(e, nsXAdES, "EncapsulatedX509Certificate") {
-			if der, err := binaryValue(x); err == nil {
-				c.ev.addCertificate(der)
-			}
-		}
-	}
+	certificates := func(e xmldsig.Element) { each(e, "EncapsulatedX509Certificate", certificate) }
 	revocations := func(e xmldsig.Element) {
-		for _, x := range childrenNamed(descend(e, "CRLValues"), nsXAdES, "EncapsulatedCRLValue") {
-			if der, err := binaryValue(x); err == nil {
-				c.ev.addCRL(der, true)
+		for _, x := range e.Children() {
+			switch {
+			case isXA(x, "CRLValues"):
+				each(x, "EncapsulatedCRLValue", crl)
+			case isXA(x, "OCSPValues"):
+				each(x, "EncapsulatedOCSPValue", ocsp)
+			default:
+				c.ev.note(unsupported("revocation values of a kind that is not read"))
 			}
 		}
-		for _, x := range childrenNamed(descend(e, "OCSPValues"), nsXAdES, "EncapsulatedOCSPValue") {
-			if der, err := binaryValue(x); err == nil {
-				c.ev.addOCSP(der, true)
+	}
+	for _, key := range childrenNamed(c.sig, xmldsig.Namespace, "KeyInfo") {
+		for _, data := range childrenNamed(key, xmldsig.Namespace, "X509Data") {
+			for _, x := range childrenNamed(data, xmldsig.Namespace, "X509Certificate") {
+				take(x, certificate)
+			}
+			for _, x := range childrenNamed(data, xmldsig.Namespace, "X509CRL") {
+				take(x, crl)
 			}
 		}
 	}
@@ -387,8 +419,12 @@ func (c *examination) collect() error {
 		case isXA(p, "RevocationValues"):
 			revocations(p)
 		case isName(p, nsXAdES141, "TimeStampValidationData"):
-			certificates(descend(p, "CertificateValues"))
-			revocations(descend(p, "RevocationValues"))
+			for _, x := range childrenNamed(p, nsXAdES, "CertificateValues") {
+				certificates(x)
+			}
+			for _, x := range childrenNamed(p, nsXAdES, "RevocationValues") {
+				revocations(x)
+			}
 		case isXA(p, "SignatureTimeStamp"):
 			kind = SignatureTimestamp
 		case isName(p, nsXAdES141, "ArchiveTimeStamp"), isXA(p, "ArchiveTimeStamp"):
@@ -405,18 +441,6 @@ func (c *examination) collect() error {
 			return limited("time-stamp count")
 		}
 		c.stamps = append(c.stamps, &stamp{kind: kind, element: p, position: i, result: &Timestamp{Kind: kind}})
-	}
-	for _, x := range c.opts.Certificates {
-		c.ev.addCertificate(x.Raw)
-	}
-	for _, x := range c.opts.Roots {
-		c.ev.addCertificate(x.Raw)
-	}
-	for _, der := range c.opts.CRLs {
-		c.ev.addCRL(der, false)
-	}
-	for _, der := range c.opts.OCSPResponses {
-		c.ev.addOCSP(der, false)
 	}
 	return nil
 }

@@ -36,6 +36,8 @@ type augmenter struct {
 	verify VerifyOptions
 	doc    *xmldsig.Document
 	index  int
+	// given is the evidence of the caller.
+	given *evidence
 }
 
 // AugmentXAdES raises the XAdES signatures of a document to a level and
@@ -67,6 +69,11 @@ func AugmentXAdES(ctx context.Context, data []byte, level Level, opts *AugmentOp
 	if level > LevelT && len(a.verify.Roots) == 0 && a.verify.TrustedLists == nil {
 		return nil, ErrValidationData
 	}
+	given, err := callerEvidence(&a.verify)
+	if err != nil {
+		return nil, err
+	}
+	a.given = given
 	d, err := xmldsig.Parse(data, a.verify.Limits)
 	if err != nil {
 		return nil, err
@@ -83,7 +90,7 @@ func AugmentXAdES(ctx context.Context, data []byte, level Level, opts *AugmentOp
 	// are made, so the clock of the options must not predate them.
 	sound := make([]bool, len(before))
 	for i, s := range before {
-		sound[i] = examine(d, s, &a.verify).out.Integrity == Passed
+		sound[i] = examine(d, s, &a.verify, a.given).out.Integrity == Passed
 	}
 	found := false
 	for i, s := range before {
@@ -101,7 +108,7 @@ func AugmentXAdES(ctx context.Context, data []byte, level Level, opts *AugmentOp
 	}
 	// Nothing that held may be broken by what was added.
 	for i, s := range a.doc.Signatures() {
-		if i < len(sound) && sound[i] && examine(a.doc, s, &a.verify).out.Integrity != Passed {
+		if i < len(sound) && sound[i] && examine(a.doc, s, &a.verify, a.given).out.Integrity != Passed {
 			return nil, unsupported("augmenting would break a signature of the document")
 		}
 	}
@@ -116,7 +123,7 @@ func (a *augmenter) examine() *examination {
 		o.AllowUnknownRevocation = false
 		o.Process, o.Proofs = ProcessAutomatic, nil
 	}
-	return examine(a.doc, a.doc.Signatures()[a.index], &o)
+	return examine(a.doc, a.doc.Signatures()[a.index], &o, a.given)
 }
 
 func (a *augmenter) raise(level Level) error {

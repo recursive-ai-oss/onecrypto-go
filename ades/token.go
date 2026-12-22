@@ -46,7 +46,14 @@ func (v *standardValidator) token(data, covered []byte, at time.Time) (*token, e
 		return nil, err
 	}
 	for _, c := range sd.Certificates {
-		v.ev.addCertificate(c.Raw)
+		if _, err := v.ev.addCertificate(c.Raw, true); err != nil {
+			v.ev.note(err)
+		}
+	}
+	for _, info := range sd.CRLs {
+		if err := v.ev.addRevocationInfo(info); err != nil {
+			v.ev.note(err)
+		}
 	}
 	t := &token{time: report.Info.Time, signer: v.held(report.Signer)}
 	if t.signer == nil {

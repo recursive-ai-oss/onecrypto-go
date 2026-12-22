@@ -8,8 +8,12 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/asn1"
+	"fmt"
 	"slices"
 	"time"
+
+	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/internal/errs"
 
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
@@ -35,6 +39,14 @@ const (
 	maxProperties    = 1024
 	maxPaths         = 16
 	maxEvidenceBytes = 32 << 20
+)
+
+// Bounds on what the caller brings. They are apart from those on what a
+// signature carries, so that neither takes the other's room.
+const (
+	maxCallerCertificates = 4096
+	maxCallerRevocations  = 4096
+	maxCallerBytes        = 256 << 20
 )
 
 // certificate is one certificate as received. x is nil when crypto/x509
@@ -77,68 +89,174 @@ type ocspItem struct {
 }
 
 // evidence is the certificates and revocation data at hand for one signature.
+// The caller's is added first and counted apart from what the signature
+// carries.
 type evidence struct {
 	certs []*certificate
 	crls  []*crlItem
 	ocsps []*ocspItem
-	size  int
+	// caller and carried count what each source has brought.
+	caller, carried tally
+	// unread is why something the signature carries was not taken in. While it
+	// is set no certificate is reported as not revoked: what was left out may
+	// say that it is.
+	unread error
+}
+
+type tally struct{ certs, crls, ocsps, size int }
+
+// source is the tally and the bounds that apply to what is added.
+func (e *evidence) source(embedded bool) (*tally, tally) {
+	if embedded {
+		return &e.carried, tally{maxCertificates, maxRevocations, maxRevocations, maxEvidenceBytes}
+	}
+	return &e.caller, tally{maxCallerCertificates, maxCallerRevocations, maxCallerRevocations, maxCallerBytes}
+}
+
+// note records that something the signature carries could not be used.
+func (e *evidence) note(err error) {
+	if e.unread == nil {
+		e.unread = err
+	}
+}
+
+// clone returns evidence that more can be added to without changing e.
+func (e *evidence) clone() *evidence {
+	c := *e
+	c.certs = slices.Clone(e.certs)
+	c.crls = make([]*crlItem, len(e.crls))
+	for i, x := range e.crls {
+		item := *x
+		c.crls[i] = &item
+	}
+	c.ocsps = make([]*ocspItem, len(e.ocsps))
+	for i, x := range e.ocsps {
+		item := *x
+		c.ocsps[i] = &item
+	}
+	return &c
+}
+
+// callerEvidence reads what the options bring. Anything that cannot be taken
+// in is an error: a verdict must not be reached as if it had not been given.
+func callerEvidence(o *VerifyOptions) (*evidence, error) {
+	e := &evidence{}
+	for _, list := range [][]*x509.Certificate{o.Certificates, o.Roots} {
+		for _, c := range list {
+			if c == nil {
+				return nil, formatError("a nil certificate in the options")
+			}
+			if _, err := e.addCertificate(c.Raw, false); err != nil {
+				return nil, fmt.Errorf("ades: a certificate of the options: %w", err)
+			}
+		}
+	}
+	for i, der := range o.CRLs {
+		if err := e.addCRL(der, false); err != nil {
+			return nil, fmt.Errorf("ades: VerifyOptions.CRLs[%d]: %w", i, err)
+		}
+	}
+	for i, der := range o.OCSPResponses {
+		if err := e.addOCSP(der, false); err != nil {
+			return nil, fmt.Errorf("ades: VerifyOptions.OCSPResponses[%d]: %w", i, err)
+		}
+	}
+	return e, nil
 }
 
 // addCertificate returns the certificate of the encoding, adding it when new.
-// What cannot be read, or is over the limits, is left out: evidence that is
-// not used can only make a verdict weaker.
-func (e *evidence) addCertificate(der []byte) *certificate {
+// embedded says that the signature carries it.
+func (e *evidence) addCertificate(der []byte, embedded bool) (*certificate, error) {
 	for _, c := range e.certs {
 		if bytes.Equal(c.raw, der) {
-			return c
+			return c, nil
 		}
 	}
-	if len(e.certs) >= maxCertificates || e.size+len(der) > maxEvidenceBytes {
-		return nil
+	n, max := e.source(embedded)
+	if n.certs >= max.certs || len(der) > max.size-n.size {
+		return nil, limited("certificate count or size")
 	}
 	c := readCertificate(der)
-	if c != nil {
-		e.size += len(der)
-		e.certs = append(e.certs, c)
+	if c == nil {
+		return nil, formatError("a certificate cannot be read")
 	}
-	return c
+	n.certs++
+	n.size += len(der)
+	e.certs = append(e.certs, c)
+	return c, nil
 }
 
-func (e *evidence) addCRL(der []byte, embedded bool) {
+func (e *evidence) addCRL(der []byte, embedded bool) error {
 	for _, c := range e.crls {
 		if bytes.Equal(c.raw, der) {
 			c.embedded = c.embedded || embedded
-			return
+			return nil
 		}
 	}
-	if len(e.crls) >= maxRevocations || e.size+len(der) > maxEvidenceBytes {
-		return
+	n, max := e.source(embedded)
+	if n.crls >= max.crls || len(der) > max.size-n.size {
+		return limited("revocation list count or size")
 	}
-	if list, err := pkix.ParseCRL(der); err == nil {
-		e.size += len(der)
-		e.crls = append(e.crls, &crlItem{raw: list.Raw, list: list, embedded: embedded})
+	list, err := pkix.ParseCRL(der)
+	if err != nil {
+		return errs.Wrap(errs.ErrFormat, "ades: a revocation list cannot be read", err)
 	}
+	n.crls++
+	n.size += len(der)
+	e.crls = append(e.crls, &crlItem{raw: list.Raw, list: list, embedded: embedded})
+	return nil
 }
 
-func (e *evidence) addOCSP(der []byte, embedded bool) {
+func (e *evidence) addOCSP(der []byte, embedded bool) error {
 	for _, o := range e.ocsps {
 		if bytes.Equal(o.raw, der) {
 			o.embedded = o.embedded || embedded
-			return
+			return nil
 		}
 	}
-	if len(e.ocsps) >= maxRevocations || e.size+len(der) > maxEvidenceBytes {
-		return
+	n, max := e.source(embedded)
+	if n.ocsps >= max.ocsps || len(der) > max.size-n.size {
+		return limited("OCSP response count or size")
 	}
 	r, err := pkix.ParseOCSPResponse(der)
-	if err != nil || r.Status != pkix.OCSPSuccessful || r.Basic == nil {
-		return
+	if err != nil {
+		return errs.Wrap(errs.ErrFormat, "ades: an OCSP response cannot be read", err)
 	}
-	e.size += len(der)
+	if r.Status != pkix.OCSPSuccessful || r.Basic == nil {
+		return unsupported("an OCSP response without a basic response")
+	}
+	n.ocsps++
+	n.size += len(der)
 	e.ocsps = append(e.ocsps, &ocspItem{raw: r.Raw, basic: r.Basic, embedded: embedded})
 	for _, c := range r.Basic.Certificates {
-		e.addCertificate(c.Raw)
+		if _, err := e.addCertificate(c.Raw, embedded); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+var oidOCSPRevocationInfo = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 16, 2}
+
+// addRevocationInfo takes one RevocationInfoChoice of a CMS message the
+// signature carries: a CRL (RFC 5652 section 10.2.1) or an OCSP response
+// (RFC 5940).
+func (e *evidence) addRevocationInfo(data []byte) error {
+	v, rest, err := der.Parse(data)
+	if err != nil || len(rest) != 0 {
+		return formatError("malformed revocation information")
+	}
+	if v.IsUniversal(der.TagSequence) {
+		return e.addCRL(data, true)
+	}
+	other, err := v.Children()
+	if err != nil || len(other) != 2 {
+		return unsupported("revocation information of an unknown kind")
+	}
+	if id, err := other[0].OID(); err != nil || !id.Equal(oidOCSPRevocationInfo) {
+		return unsupported("revocation information of an unknown kind")
+	}
+	return e.addOCSP(other[1].Raw, true)
 }
 
 type purpose uint8
@@ -315,6 +433,12 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 			}
 		}
 	}
+	if v.ev.unread != nil && r.revocation != RevocationRevoked {
+		r.revocation = RevocationUnknown
+		if r.status == ChainTrusted {
+			r.sub, r.err = RevocationDataNotYetObtained, v.ev.unread
+		}
+	}
 	return r
 }
 
@@ -323,8 +447,10 @@ func (v *standardValidator) held(c *pkix.Certificate) *certificate {
 	if c == nil {
 		return nil
 	}
-	if x := v.ev.addCertificate(c.Raw); x != nil {
-		return x
+	for _, x := range v.ev.certs {
+		if bytes.Equal(x.raw, c.Raw) {
+			return x
+		}
 	}
 	return readCertificate(c.Raw)
 }
