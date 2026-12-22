@@ -23,9 +23,12 @@ import (
 	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/lms"
 	"recursiveai.org/go/onecrypto/mldsa"
 	ourmlkem "recursiveai.org/go/onecrypto/mlkem"
+	"recursiveai.org/go/onecrypto/slhdsa"
 	"recursiveai.org/go/onecrypto/x448"
+	"recursiveai.org/go/onecrypto/xmss"
 )
 
 // Algorithm names a hash, a key type or a cipher.
@@ -82,6 +85,26 @@ const (
 // on collision resistance, yet the form is legacy: [Standard] flags it and
 // [Strict] rejects it.
 const RSAOAEPSHA1 Algorithm = "RSAES-OAEP-SHA-1"
+
+// Hash-based signature key types (FIPS 205, RFC 8554 and RFC 8391).
+const (
+	SLHDSASHA2128s  Algorithm = "SLH-DSA-SHA2-128s"
+	SLHDSASHAKE128s Algorithm = "SLH-DSA-SHAKE-128s"
+	SLHDSASHA2128f  Algorithm = "SLH-DSA-SHA2-128f"
+	SLHDSASHAKE128f Algorithm = "SLH-DSA-SHAKE-128f"
+	SLHDSASHA2192s  Algorithm = "SLH-DSA-SHA2-192s"
+	SLHDSASHAKE192s Algorithm = "SLH-DSA-SHAKE-192s"
+	SLHDSASHA2192f  Algorithm = "SLH-DSA-SHA2-192f"
+	SLHDSASHAKE192f Algorithm = "SLH-DSA-SHAKE-192f"
+	SLHDSASHA2256s  Algorithm = "SLH-DSA-SHA2-256s"
+	SLHDSASHAKE256s Algorithm = "SLH-DSA-SHAKE-256s"
+	SLHDSASHA2256f  Algorithm = "SLH-DSA-SHA2-256f"
+	SLHDSASHAKE256f Algorithm = "SLH-DSA-SHAKE-256f"
+	LMS             Algorithm = "LMS"
+	HSS             Algorithm = "HSS"
+	XMSS            Algorithm = "XMSS"
+	XMSSMT          Algorithm = "XMSS^MT"
+)
 
 // Ciphers.
 const (
@@ -241,7 +264,8 @@ func (p *Policy) Check(alg Algorithm, use Use, at time.Time) Decision {
 
 // CheckKey judges a public key: its type and, for RSA, its size. It accepts
 // the public key types of the standard library and of this module's ed448,
-// x448, brainpool, mlkem and mldsa packages; any other type is rejected.
+// x448, brainpool, mlkem, mldsa, slhdsa, lms and xmss packages; any other type is
+// rejected.
 func (p *Policy) CheckKey(pub crypto.PublicKey, use Use, at time.Time) Decision {
 	if p == nil {
 		p = standard
@@ -273,7 +297,8 @@ func (p *Policy) CheckKey(pub crypto.PublicKey, use Use, at time.Time) Decision 
 }
 
 // KeyAlgorithm names the type of a public key of the standard library or of
-// this module's ed448, x448, brainpool, mlkem and mldsa packages, or returns the empty
+// this module's ed448, x448, brainpool, mlkem, mldsa, slhdsa, lms and xmss
+// packages, or returns the empty
 // Algorithm for a type it does not know.
 func KeyAlgorithm(pub crypto.PublicKey) Algorithm {
 	switch k := pub.(type) {
@@ -333,6 +358,18 @@ func KeyAlgorithm(pub crypto.PublicKey) Algorithm {
 		case brainpool.P512r1():
 			return BrainpoolP512r1
 		}
+	case *slhdsa.PublicKey:
+		if k != nil {
+			return Algorithm(k.ParameterSet().String())
+		}
+	case lms.PublicKey:
+		return LMS
+	case lms.HSSPublicKey:
+		return HSS
+	case xmss.PublicKey:
+		return XMSS
+	case xmss.MTPublicKey:
+		return XMSSMT
 	case *mlkem.EncapsulationKey768:
 		return MLKEM768
 	case *mlkem.EncapsulationKey1024:
@@ -551,6 +588,12 @@ func Standard() *Policy {
 		AES128GCM, AES192GCM, AES256GCM, AES128CCM, AES192CCM, AES256CCM, ChaCha20Poly1305,
 		BrainpoolP256r1, BrainpoolP384r1, BrainpoolP512r1,
 		MLKEM512, MLDSA44} {
+		p.Rules[a] = ok
+	}
+	for _, a := range []Algorithm{
+		SLHDSASHA2128s, SLHDSASHAKE128s, SLHDSASHA2128f, SLHDSASHAKE128f, SLHDSASHA2192s, SLHDSASHAKE192s,
+		SLHDSASHA2192f, SLHDSASHAKE192f, SLHDSASHA2256s, SLHDSASHAKE256s, SLHDSASHA2256f, SLHDSASHAKE256f,
+		LMS, HSS, XMSS, XMSSMT} {
 		p.Rules[a] = ok
 	}
 	return p
