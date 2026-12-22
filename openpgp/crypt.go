@@ -295,6 +295,8 @@ func DecryptBytes(msg []byte, keys Keyring, opts *DecryptOptions) ([]byte, *Decr
 // key yields a stand-in session key and no error: the same one every time for
 // the same key and packet.
 //
+// For a DecryptionKey the stand-in is the same only within one process.
+//
 // A DecryptionKey's Decrypter must likewise not answer a badly padded value with
 // bytes that change from call to call; returning an error is enough.
 func DecryptSessionKey(msg io.Reader, keys Keyring, opts *DecryptOptions) (*SessionKey, error) {

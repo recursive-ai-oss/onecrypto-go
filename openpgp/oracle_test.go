@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"math/big"
 	"testing"
 
@@ -88,6 +89,27 @@ func TestBadRSASessionKeyIsDeterministic(t *testing.T) {
 	// be told apart by.
 	if k := session(msg(pkesk(2), pkesk(3))); !bytes.Equal(k.Key, first.Key) {
 		t.Fatal("a packet added after changed the choice")
+	}
+	// A key held elsewhere: the stand-in still needs a secret.
+	external := &DecryptOptions{External: []DecryptionKey{{Key: ring[0].Primary, Decrypter: priv}}}
+	held := func() []byte {
+		k, err := DecryptSessionKey(bytes.NewReader(msg(pkesk(2))), nil, external)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k.Key
+	}
+	p, err := packet.Parse(pkesk(2), policy.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := hkdfKey(sha256.New, nil, nil, append(append([]byte("openpgp stand-in session key"),
+		byte(len(ring[0].Fingerprint()))), append(ring[0].Fingerprint(), p[0].Packet.(*packet.PublicKeySessionKey).Fields...)...), 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := held(); bytes.Equal(k, public) || !bytes.Equal(k, held()) {
+		t.Fatal("external key: the stand-in can be computed from the message, or changes")
 	}
 	var out1, out2 bytes.Buffer
 	_, err1 := Decrypt(&out1, bytes.NewReader(msg(pkesk(2))), ring, nil)

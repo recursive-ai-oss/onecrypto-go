@@ -346,9 +346,9 @@ func addressed(p *packet.PublicKeySessionKey, k *Key) bool {
 func externalOps(x DecryptionKey) (privateOps, error) {
 	switch {
 	case x.Agreer != nil:
-		return privateOps{agreer: x.Agreer}, nil
+		return privateOps{agreer: x.Agreer, seed: processSeed()}, nil
 	case x.Decrypter != nil:
-		return privateOps{decrypter: x.Decrypter}, nil
+		return privateOps{decrypter: x.Decrypter, seed: processSeed()}, nil
 	}
 	return privateOps{}, errs.New(errs.ErrWrongKey, "openpgp: a decryption key without a private key")
 }

@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/subtle"
+	"errors"
 	"hash"
 	"slices"
 	"sync"
@@ -55,6 +56,10 @@ var processSeed = sync.OnceValue(func() []byte {
 // one would tell a sender of crafted RSA values which of them are well padded
 // (RFC 9580 13.5).
 func standIn(seed, recipient, encrypted []byte, c packet.CipherAlgorithm) (candidate, error) {
+	if len(seed) == 0 {
+		// Without a secret anyone could compute the stand-in.
+		return candidate{}, errors.New("openpgp: no secret for a stand-in session key")
+	}
 	if c == 0 {
 		c = packet.AES256
 	}
