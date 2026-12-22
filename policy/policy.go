@@ -380,6 +380,9 @@ type Limits struct {
 	// MaxDecompressedSize is the most output decompression produces. Default
 	// 1 GiB.
 	MaxDecompressedSize int64
+	// MaxDecompressionRatio is the most output decompression produces per byte
+	// of compressed input. Zero means no limit beyond MaxDecompressedSize.
+	MaxDecompressionRatio int
 	// MaxRSABits is the largest RSA modulus used. Default 16384.
 	MaxRSABits int
 	// MaxPackets is the most OpenPGP packets read from data held in memory,

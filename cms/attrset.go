@@ -8,11 +8,8 @@ import "bytes"
 // carry a signature that checks. attrSetDetector recognises such content as it
 // streams past, in constant memory.
 
-// The encoded contents of the content-type and message-digest identifiers.
-var (
-	encodedContentType   = []byte{0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x03}
-	encodedMessageDigest = []byte{0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04}
-)
+// The encoded contents of the message-digest identifier.
+var encodedMessageDigest = []byte{0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04}
 
 type attrSetState uint8
 
@@ -34,13 +31,14 @@ type attrSetDetector struct {
 	// current attribute; need is what is left of the type or the values.
 	set, attribute, need uint64
 
-	hasContentType, hasMessageDigest bool
+	hasMessageDigest bool
 }
 
 // found reports whether what was written is a whole SET of attributes that
-// holds a content type and a message digest.
+// holds a message digest. Signed attributes have a content type too, but those
+// of a countersignature have none (RFC 5652 11.4).
 func (d *attrSetDetector) found() bool {
-	return d.state == inAttributeHeader && d.set == 0 && len(d.head) == 0 && d.hasContentType && d.hasMessageDigest
+	return d.state == inAttributeHeader && d.set == 0 && len(d.head) == 0 && d.hasMessageDigest
 }
 
 // header adds b to the header being read. It reports whether the header is
@@ -108,13 +106,12 @@ func (d *attrSetDetector) Write(p []byte) (int, error) {
 			p = p[1:]
 		case inType:
 			c := min(uint64(len(p)), d.need)
-			// Only identifiers of the two wanted lengths need keeping.
-			if len(d.head) <= len(encodedContentType) {
+			// Only an identifier of the wanted length needs keeping.
+			if len(d.head) <= len(encodedMessageDigest) {
 				d.head = append(d.head, p[:min(c, 16)]...)
 			}
 			p, d.need = p[c:], d.need-c
 			if d.need == 0 {
-				d.hasContentType = d.hasContentType || bytes.Equal(d.head, encodedContentType)
 				d.hasMessageDigest = d.hasMessageDigest || bytes.Equal(d.head, encodedMessageDigest)
 				d.head = d.head[:0]
 				d.need, d.state = d.attribute, inValues

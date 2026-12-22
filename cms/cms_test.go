@@ -5,7 +5,6 @@ import (
 	"crypto"
 	"crypto/x509"
 	"errors"
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -303,25 +302,6 @@ func TestLimitsAndPolicy(t *testing.T) {
 	strict.Policy = policy.Strict()
 	if _, _, err := cms.VerifyBytes(read(t, "openssl/rsa-sha1.der"), strict); !errors.Is(err, onecrypto.ErrPolicy) {
 		t.Error("SHA-1 under Strict:", err)
-	}
-}
-
-func TestNotImplemented(t *testing.T) {
-	var out bytes.Buffer
-	for name, err := range map[string]error{
-		"Encrypt":    cms.Encrypt(&out, strings.NewReader("x"), nil, nil),
-		"Compress":   cms.Compress(&out, strings.NewReader("x")),
-		"Decompress": cms.Decompress(&out, strings.NewReader("x"), nil),
-	} {
-		if !errors.Is(err, onecrypto.ErrUnsupported) {
-			t.Error(name, err)
-		}
-	}
-	if _, err := cms.Decrypt(io.Discard, strings.NewReader("x"), nil, nil); !errors.Is(err, onecrypto.ErrUnsupported) {
-		t.Error("Decrypt:", err)
-	}
-	if out.Len() != 0 {
-		t.Error("something was written")
 	}
 }
 

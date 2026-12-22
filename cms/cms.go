@@ -2,9 +2,18 @@
 // S/MIME (RFC 8551) structures: signed, enveloped, authenticated-enveloped and
 // compressed data.
 //
-// SignedData can be written, read and verified. Encryption, decryption,
-// compression and the other content types are declared here and return errors
-// matching onecrypto.ErrUnsupported until they are implemented.
+// SignedData can be written, read and verified ([Sign], [Verify]).
+// EnvelopedData and AuthEnvelopedData can be written, read and decrypted
+// ([Encrypt], [Decrypt]), as can EncryptedData ([EncryptData]).
+// AuthenticatedData ([Authenticate]), DigestedData ([Digest]) and
+// CompressedData ([Compress]) can be written and read.
+//
+// # Decrypting
+//
+// Once a recipient matched a key, a wrong key and altered data give one and the
+// same error, onecrypto.ErrDecryption. Only AuthEnvelopedData (AES-GCM) shows
+// that content was not altered; EnvelopedData (CBC) does not. Triple DES and
+// RC2 are read only when asked for, and never written.
 //
 // # Signing
 //
@@ -104,10 +113,6 @@ func malformed(what string) error { return errs.New(errs.ErrFormat, "cms: malfor
 
 func unsupported(what string) error {
 	return errs.New(errs.ErrUnsupported, "cms: "+what+" not supported")
-}
-
-func notImplemented(what string) error {
-	return errs.New(errs.ErrUnsupported, "cms: "+what+" is not implemented yet")
 }
 
 func limited(what string) error { return errs.New(errs.ErrLimit, "cms: "+what+" limit exceeded") }
