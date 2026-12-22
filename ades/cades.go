@@ -9,6 +9,7 @@ import (
 	"encoding/asn1"
 	"slices"
 	"sync"
+	"time"
 
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/der"
@@ -442,6 +443,16 @@ func (c *cadesExam) archiveStamp(token []byte, indexes map[*stamp]*atsIndex) *st
 		}
 		input := func() ([]byte, error) { return c.doc.archiveInput(c.si, x) }
 		return []alternative{{der: token, input: stampedOctets(input)}}, nil
+	}
+	// EN 319 102-1 section 5.2.8: the constraints apply to the hash of the
+	// index as to any other. An index made with MD5 is not read at all, whatever
+	// the policy allows of old signatures: package der names no such digest.
+	s.check = func(proof time.Time) error {
+		x, err := index()
+		if err != nil {
+			return err
+		}
+		return c.opts.Policy.Check(policy.HashAlgorithm(x.hash), policy.Verify, proof).Err()
 	}
 	s.covers = func(o *stamp) bool {
 		x, err := index()

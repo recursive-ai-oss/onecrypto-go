@@ -21,6 +21,8 @@ type zipEntry struct {
 	extra      []byte
 	gap        string // ahead of the local header
 	localSize  int    // added to the size in the local header
+	descriptor bool   // the checksum and sizes follow the data
+	zeroLocal  bool   // and are zero in the local header
 }
 
 func zipFile(comment string, entries ...zipEntry) []byte {
@@ -44,8 +46,19 @@ func zipFile(comment string, entries ...zipEntry) []byte {
 			b = le.AppendUint16(b, uint16(len(name)))
 			return le.AppendUint16(b, uint16(len(e.extra)))
 		}
-		out = fields(le.AppendUint32(out, 0x04034b50), len(e.data)+e.localSize, local)
+		if e.descriptor {
+			e.flags |= 8
+		}
+		size := len(e.data) + e.localSize
+		if e.zeroLocal {
+			size = 0
+		}
+		out = fields(le.AppendUint32(out, 0x04034b50), size, local)
 		out = append(append(append(out, local...), e.extra...), e.data...)
+		if e.descriptor {
+			out = le.AppendUint32(le.AppendUint32(out, 0x08074b50), crc32.ChecksumIEEE([]byte(e.data)))
+			out = le.AppendUint32(le.AppendUint32(out, uint32(len(e.data))), uint32(len(e.data)))
+		}
 		directory = fields(le.AppendUint16(le.AppendUint32(directory, 0x02014b50), 20), len(e.data), e.name)
 		directory = append(directory, make([]byte, 10)...)
 		directory = le.AppendUint32(directory, uint32(at))
@@ -178,5 +191,20 @@ func TestReadASiCOverlapAndZIP64(t *testing.T) {
 	le.PutUint16(z[len(z)-12:], 1)
 	if _, err := ades.ReadASiC(z, ades.ASiCLimits{}); !errors.Is(err, onecrypto.ErrFormat) {
 		t.Error("ZIP64 disagreement:", err)
+	}
+}
+
+// Sizes ahead of a data descriptor are zero or the true ones.
+func TestReadASiCDescriptorSizes(t *testing.T) {
+	for name, c := range map[string]struct {
+		zero bool
+		off  int
+		ok   bool
+	}{"zero": {true, 0, true}, "equal": {false, 0, true}, "other": {false, 1, false}} {
+		e := zipEntry{name: "a.txt", data: "one", descriptor: true, zeroLocal: c.zero, localSize: c.off}
+		_, err := ades.ReadASiC(zipFile("", mimetype, e), ades.ASiCLimits{})
+		if (err == nil) != c.ok || err != nil && !errors.Is(err, onecrypto.ErrFormat) {
+			t.Error(name, err)
+		}
 	}
 }

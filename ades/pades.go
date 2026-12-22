@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"crypto"
+	"encoding/asn1"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -20,6 +21,9 @@ import (
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/xmldsig"
 )
+
+// Adobe's attribute for revocation data inside the signed attributes.
+var oidRevocationInfoArchival = asn1.ObjectIdentifier{1, 2, 840, 113583, 1, 1, 8}
 
 // The SubFilter values of PDF signatures this package judges.
 const (
@@ -75,7 +79,17 @@ type PAdESSignature struct {
 	// Signer is the SignerInfo of a signature, nil for a document time-stamp
 	// and for a signature that cannot be read.
 	Signer *cms.SignerInfo
+	// Findings are remarks that do not change the outcome.
+	Findings []PAdESFinding
 }
+
+// PAdESFinding is a remark on one signature of a PDF file.
+type PAdESFinding string
+
+// FindingRevocationArchivalNotRead: the signature has the signed attribute
+// adbe-revocationInfoArchival, whose revocation data this package does not
+// read. A revocation recorded only there goes unnoticed.
+const FindingRevocationArchivalNotRead PAdESFinding = "revocation-info-archival-not-read"
 
 // PAdESResult is the outcome of verifying the signatures of a PDF file.
 type PAdESResult struct {
@@ -171,7 +185,10 @@ func trimContents(contents []byte) ([]byte, error) {
 // signature, in hexadecimal, as a PDF file writes it.
 //
 // The error is nil only when there is at least one signature and each entry is
-// TotalPassed. The result is returned with the error.
+// TotalPassed. The result is returned with the error: with [ErrNoSignatures]
+// when the entries are document time-stamps alone, which sign nothing, whatever
+// their own outcomes say; it then also matches the error of a time-stamp that
+// failed.
 func VerifyPAdES(signatures []PDFSignature, store PDFStore, opts *VerifyOptions) (*PAdESResult, error) {
 	o := opts.clone()
 	given, err := callerEvidence(&o)
@@ -245,6 +262,10 @@ func VerifyPAdES(signatures []PDFSignature, store PDFStore, opts *VerifyOptions)
 		}
 		res.Signatures = append(res.Signatures, result)
 		res.exams = append(res.exams, c)
+	}
+	if !slices.ContainsFunc(res.Signatures, func(s *PAdESSignature) bool { return !s.DocumentTimestamp }) {
+		// A time-stamp that failed still says so to errors.Is.
+		return res, errors.Join(ErrNoSignatures, first)
 	}
 	return res, first
 }
@@ -410,6 +431,9 @@ func (d *pdfDocument) examineSignature(i int, result *PAdESSignature) (*examinat
 	c.documentStampsMakeT = true
 	c.out.value = si.Signature
 	result.Signer = si
+	if _, ok := si.SignedAttribute(oidRevocationInfoArchival); ok {
+		result.Findings = append(result.Findings, FindingRevocationArchivalNotRead)
+	}
 	collectCMS(c.ev, e.sd)
 	c.collectValues()
 	if err := c.collectStamps(); err != nil {
@@ -491,7 +515,8 @@ func pdfOptions(signer cms.Signer, opts *CAdESOptions) (CAdESOptions, []cms.Sign
 }
 
 // TimestampPAdES adds a signature time-stamp to the Contents of a PDF
-// signature, which makes it B-T. opts.Timestamper is required. The token is
+// signature, which makes it B-T. It does not verify the signature, having no
+// content to verify it over: verify the result with [VerifyPAdES]. opts.Timestamper is required. The token is
 // checked, and its authority too when opts.Validation has trust anchors.
 func TimestampPAdES(ctx context.Context, contents []byte, opts *CAdESOptions) ([]byte, error) {
 	var o CAdESOptions

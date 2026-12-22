@@ -355,7 +355,12 @@ type VerifyOptions struct {
 	Container ASiCLimits
 	// AllowUncoveredFiles accepts a container that holds data files no
 	// signature or time-stamp covers; they are still listed.
+	// It accepts what AllowTimestampOnlyFiles does, too.
 	AllowUncoveredFiles bool
+	// AllowTimestampOnlyFiles accepts a container with signatures in which
+	// some data files are under a time-stamp alone, which anyone can add; they
+	// are still listed in ASiCResult.TimestampOnly.
+	AllowTimestampOnlyFiles bool
 }
 
 func (o *VerifyOptions) skew() time.Duration {

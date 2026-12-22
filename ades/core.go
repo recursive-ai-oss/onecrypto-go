@@ -106,6 +106,9 @@ type stamp struct {
 	kind TimestampKind
 	// read returns the tokens of the container. Several are alternatives.
 	read func() ([]alternative, error)
+	// check, when set, puts to the policy what the container relies on
+	// besides its token, at the time the container is proven at.
+	check func(proof time.Time) error
 	// covers reports whether an archive or document time-stamp is over another
 	// time-stamp of the signature. rank is larger for a later one.
 	covers func(*stamp) bool
@@ -239,6 +242,11 @@ func (c *examination) readStamp(s *stamp, proof time.Time) error {
 	tokens, err := s.read()
 	if err != nil {
 		return err
+	}
+	if s.check != nil {
+		if err := s.check(proof); err != nil {
+			return err
+		}
 	}
 	if len(tokens) == 0 {
 		return unsupported("no encapsulated time-stamp")
