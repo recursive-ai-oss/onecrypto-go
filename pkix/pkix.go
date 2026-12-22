@@ -1,5 +1,8 @@
-// Package pkix holds lossless models of the PKIX structures (RFC 5280):
-// names, algorithm identifiers, public keys and certificates.
+// Package pkix holds lossless models of the PKIX structures: names, public
+// keys and certificates (RFC 5280), certification requests (RFC 2986),
+// revocation lists, OCSP messages (RFC 6960) and attribute certificates
+// (RFC 5755). It builds and signs them, and [Authority] issues certificates and
+// revocation lists under profiles.
 //
 // crypto/x509 refuses some certificates that are valid and occur in practice,
 // and cannot represent keys the standard library has no type for.
@@ -8,7 +11,10 @@
 //
 // Parse functions check structure only. They verify no signature and make no
 // trust decision; the VerifySignature methods check one signature and nothing
-// else.
+// else. Path building and validation are not here.
+//
+// Signing works with any crypto.Signer, in one step or, through [Prepared], in
+// two.
 package pkix
 
 import (
@@ -59,7 +65,7 @@ func (a AlgorithmIdentifier) Equal(b AlgorithmIdentifier) bool {
 // HasNullOrNoParameters reports whether the parameters are absent or NULL,
 // the two forms RFC 4055 and RFC 5754 ask readers to treat alike.
 func (a AlgorithmIdentifier) HasNullOrNoParameters() bool {
-	return a.Parameters == nil || bytes.Equal(a.Parameters, []byte{5, 0})
+	return a.Parameters == nil || bytes.Equal(derElement(a.Parameters), []byte{5, 0})
 }
 
 // ParseAlgorithmIdentifier reads an AlgorithmIdentifier from a parsed
@@ -123,7 +129,7 @@ func (o ParseOptions) name(e der.Element) (Name, error) {
 	if len(e.Raw) > o.MaxNameLength {
 		return Name{}, errs.New(errs.ErrLimit, "pkix: name too long")
 	}
-	sets, err := sequence(e, 0, o.MaxNameElements, "name")
+	sets, err := items(e, o.MaxNameElements, "name")
 	if err != nil {
 		return Name{}, err
 	}
@@ -295,7 +301,8 @@ func (p PublicKeyInfo) Key() (crypto.PublicKey, error) {
 	if k, ok, err := p.ownKey(); ok {
 		return k, err
 	}
-	k, err := x509.ParsePKIXPublicKey(p.Raw)
+	// crypto/x509 reads DER only; a key in BER is rewritten for it.
+	k, err := x509.ParsePKIXPublicKey(p.der())
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrUnsupported, "pkix: public key not usable", err)
 	}
@@ -349,6 +356,29 @@ func (p PublicKeyInfo) ownKey() (key crypto.PublicKey, ok bool, err error) {
 		}
 	}
 	return nil, false, nil
+}
+
+// der returns the distinguished encoding of the key info, which is Raw itself
+// for all but keys that were read in BER.
+func (p PublicKeyInfo) der() []byte {
+	if isDER(p.Raw) {
+		return p.Raw
+	}
+	var b der.Builder
+	b.Sequence(func(b *der.Builder) {
+		b.Sequence(func(b *der.Builder) {
+			b.OID(p.Algorithm.Algorithm)
+			if p.Algorithm.Parameters != nil {
+				b.Raw(derElement(p.Algorithm.Parameters))
+			}
+		})
+		b.BitString(p.PublicKey)
+	})
+	raw, err := b.Bytes()
+	if err != nil {
+		return p.Raw
+	}
+	return raw
 }
 
 // Extension is a certificate extension (RFC 5280 4.2).
@@ -424,8 +454,7 @@ func (c *Certificate) SelfSigned() bool {
 
 // IsDER reports whether the certificate is in the distinguished encoding.
 func (c *Certificate) IsDER() bool {
-	_, err := der.Options{DER: true, MaxDepth: parseOptions.MaxDepth, MaxElements: maxListEntries}.Decode(c.Raw)
-	return err == nil
+	return isDER(c.Raw)
 }
 
 // PEM returns the certificate as a PEM block.
@@ -557,7 +586,7 @@ func (o ParseOptions) wrappedExtensions(wrapper der.Element) (Extensions, error)
 
 func (o ParseOptions) extensions(seq der.Element) (Extensions, error) {
 	const what = "extensions"
-	list, err := sequence(seq, 0, o.MaxExtensions, what)
+	list, err := items(seq, o.MaxExtensions, what)
 	if err != nil {
 		return nil, err
 	}

@@ -2,6 +2,7 @@ package pkix
 
 import (
 	"bytes"
+	"encoding/pem"
 	"iter"
 	"math/big"
 	"time"
@@ -191,6 +192,11 @@ func (o ParseOptions) revokedEntry(e der.Element) (RevokedEntry, error) {
 		out.Extensions, err = o.extensions(f[2])
 	}
 	return out, err
+}
+
+// PEM returns the list as a PEM block.
+func (c *CRL) PEM() []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: c.Raw})
 }
 
 // Len returns the number of entries.

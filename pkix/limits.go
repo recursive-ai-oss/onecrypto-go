@@ -86,8 +86,16 @@ func fields(e der.Element, max int, what string) ([]der.Element, error) {
 	return out, nil
 }
 
+// items is fields of a SEQUENCE OF, where more than max elements is a limit.
+func items(e der.Element, max int, what string) ([]der.Element, error) {
+	if !e.IsUniversal(der.TagSequence) {
+		return nil, malformed(what)
+	}
+	return fields(e, max, what)
+}
+
 // sequence is fields of an element that must be a SEQUENCE of min to max
-// elements.
+// elements, a fixed structure.
 func sequence(e der.Element, min, max int, what string) ([]der.Element, error) {
 	if !e.IsUniversal(der.TagSequence) {
 		return nil, malformed(what)
@@ -157,6 +165,21 @@ func signatureBits(e der.Element, what string) ([]byte, error) {
 		return nil, malformed(what + ": signature")
 	}
 	return bits, nil
+}
+
+// derElement writes the header of a primitive element in its distinguished
+// form. Constructed elements are returned as they are.
+func derElement(raw []byte) []byte {
+	e, err := parseOptions.Decode(raw)
+	if err != nil || e.Constructed {
+		return raw
+	}
+	return append(der.AppendHeader(nil, e.Class, e.Tag, false, len(e.Content)), e.Content...)
+}
+
+func isDER(data []byte) bool {
+	_, err := der.Options{DER: true, MaxDepth: parseOptions.MaxDepth, MaxElements: maxListEntries}.Decode(data)
+	return err == nil
 }
 
 // FromPEMOrDER returns the octets of data: unchanged when it does not look like
