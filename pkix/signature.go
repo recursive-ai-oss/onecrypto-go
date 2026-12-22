@@ -1,0 +1,353 @@
+package pkix
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	_ "crypto/md5" // registered to check existing signatures only
+	"crypto/rsa"
+	_ "crypto/sha1" // registered to check existing signatures only
+	_ "crypto/sha256"
+	_ "crypto/sha3"
+	_ "crypto/sha512"
+	"crypto/x509"
+	"encoding/asn1"
+	"time"
+
+	"recursiveai.org/go/onecrypto/brainpool"
+	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/ed448"
+	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/rsapss"
+	"recursiveai.org/go/onecrypto/policy"
+)
+
+var (
+	oidRSAEncryption = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}
+	oidRSAOAEP       = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 7}
+	oidMGF1          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 8}
+	oidRSAPSS        = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 10}
+	oidEd25519       = asn1.ObjectIdentifier{1, 3, 101, 112}
+)
+
+type signatureKind uint8
+
+const (
+	kindRSA signatureKind = iota + 1
+	kindPSS
+	kindECDSA
+	kindEd25519
+	kindEd448
+)
+
+// signatureAlgorithms lists the signature algorithms of certificates, requests,
+// revocation lists and OCSP messages, other than RSASSA-PSS, whose parameters
+// carry the hash. A new algorithm is added here, in scheme.check and in
+// PublicKeyInfo.Verify's key handling.
+var signatureAlgorithms = []struct {
+	oid  asn1.ObjectIdentifier
+	kind signatureKind
+	hash crypto.Hash
+}{
+	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 4}, kindRSA, crypto.MD5},
+	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 5}, kindRSA, crypto.SHA1},
+	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 14}, kindRSA, crypto.SHA224},
+	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}, kindRSA, crypto.SHA256},
+	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 12}, kindRSA, crypto.SHA384},
+	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 13}, kindRSA, crypto.SHA512},
+	{asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 14}, kindRSA, crypto.SHA3_256},
+	{asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 15}, kindRSA, crypto.SHA3_384},
+	{asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 16}, kindRSA, crypto.SHA3_512},
+	{asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 1}, kindECDSA, crypto.SHA1},
+	{asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 1}, kindECDSA, crypto.SHA224},
+	{asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2}, kindECDSA, crypto.SHA256},
+	{asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 3}, kindECDSA, crypto.SHA384},
+	{asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 4}, kindECDSA, crypto.SHA512},
+	{asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 10}, kindECDSA, crypto.SHA3_256},
+	{asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 11}, kindECDSA, crypto.SHA3_384},
+	{asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 12}, kindECDSA, crypto.SHA3_512},
+	{oidEd25519, kindEd25519, 0},
+	{oidEd448, kindEd448, 0},
+}
+
+var hashOIDs = []struct {
+	hash crypto.Hash
+	oid  asn1.ObjectIdentifier
+}{
+	{crypto.SHA256, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}},
+	{crypto.SHA384, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}},
+	{crypto.SHA512, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}},
+	{crypto.SHA224, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 4}},
+	{crypto.SHA3_256, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 8}},
+	{crypto.SHA3_384, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 9}},
+	{crypto.SHA3_512, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 10}},
+	{crypto.SHA1, asn1.ObjectIdentifier{1, 3, 14, 3, 2, 26}},
+	{crypto.MD5, asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 5}},
+}
+
+// scheme is how one signature is made. mgf and salt are for RSASSA-PSS only.
+type scheme struct {
+	kind signatureKind
+	hash crypto.Hash
+	mgf  crypto.Hash
+	salt int
+}
+
+func schemeOf(a AlgorithmIdentifier) (scheme, error) {
+	if a.Algorithm.Equal(oidRSAPSS) {
+		return pssParameters(a.Parameters)
+	}
+	for _, s := range signatureAlgorithms {
+		if !s.oid.Equal(a.Algorithm) {
+			continue
+		}
+		// RFC 4055 5 has a NULL for RSA, which readers also find absent; the
+		// others have no parameters (RFC 5758 3, RFC 8410 3).
+		if a.Parameters != nil && (s.kind != kindRSA || !a.HasNullOrNoParameters()) {
+			return scheme{}, malformed("signature algorithm parameters")
+		}
+		return scheme{kind: s.kind, hash: s.hash}, nil
+	}
+	return scheme{}, errs.New(errs.ErrUnsupported, "pkix: signature algorithm "+a.Algorithm.String()+" not supported")
+}
+
+func hashOf(a AlgorithmIdentifier) (crypto.Hash, bool) {
+	if !a.HasNullOrNoParameters() {
+		return 0, false
+	}
+	for _, h := range hashOIDs {
+		if h.oid.Equal(a.Algorithm) {
+			return h.hash, true
+		}
+	}
+	return 0, false
+}
+
+// pssParameters reads RSASSA-PSS-params (RFC 4055 3.1).
+func pssParameters(params []byte) (scheme, error) {
+	const what = "RSASSA-PSS parameters"
+	e, err := decode(params, what)
+	if err != nil {
+		return scheme{}, err
+	}
+	f, err := sequence(e, 0, 4, what)
+	if err != nil {
+		return scheme{}, err
+	}
+	unsupported := errs.New(errs.ErrUnsupported, "pkix: RSASSA-PSS hash or mask function not supported")
+	// Defaults: SHA-1, MGF1 with SHA-1, 20 octets of salt.
+	s := scheme{kind: kindPSS, hash: crypto.SHA1, mgf: crypto.SHA1, salt: 20}
+	err = tagged(f, what, func(f der.Element) error {
+		v, err := f.Explicit()
+		if err != nil {
+			return derError(what, err)
+		}
+		switch f.Tag {
+		case 0, 1:
+			a, err := ParseAlgorithmIdentifier(v)
+			if err != nil {
+				return err
+			}
+			if f.Tag == 1 {
+				if !a.Algorithm.Equal(oidMGF1) {
+					return unsupported
+				}
+				inner, err := decode(a.Parameters, what)
+				if err != nil {
+					return err
+				}
+				if a, err = ParseAlgorithmIdentifier(inner); err != nil {
+					return err
+				}
+			}
+			h, ok := hashOf(a)
+			if !ok {
+				return unsupported
+			}
+			if f.Tag == 0 {
+				s.hash = h
+			} else {
+				s.mgf = h
+			}
+		case 2:
+			n, err := smallInt(v, what)
+			// No modulus read here has room for a longer salt.
+			if !v.IsUniversal(der.TagInteger) || err != nil || n > 1<<16 {
+				return malformed(what)
+			}
+			s.salt = n
+		case 3:
+			if n, err := v.Int64(); !v.IsUniversal(der.TagInteger) || err != nil || n != 1 {
+				return malformed(what)
+			}
+		default:
+			return malformed(what)
+		}
+		return nil
+	})
+	return s, err
+}
+
+// VerifyOptions says how a signature is judged. A nil *VerifyOptions is the
+// zero value: the Standard policy, at the present time.
+type VerifyOptions struct {
+	// Policy refuses weak algorithms and keys. Nil means policy.Standard.
+	Policy *policy.Policy
+	// At is the time the algorithms are judged at. Zero means now.
+	At time.Time
+}
+
+// SignatureInfo describes a signature that verified.
+type SignatureInfo struct {
+	// Algorithm is the signature algorithm.
+	Algorithm asn1.ObjectIdentifier
+	// Hash is 0 for Ed25519 and Ed448.
+	Hash crypto.Hash
+	// Flagged holds what the policy allows but considers weak; report it.
+	Flagged []policy.Decision
+}
+
+// Verify checks a signature over signed under this key: that of a certificate,
+// request, revocation list or OCSP message. signed must be the received octets.
+//
+// The error matches onecrypto.ErrTampered when the signature is wrong,
+// onecrypto.ErrWrongKey when the key cannot have made a signature of this
+// algorithm, onecrypto.ErrUnsupported for an algorithm or key this module
+// cannot use, onecrypto.ErrFormat for malformed parameters or keys, and
+// onecrypto.ErrPolicy when the signature is correct but the policy refuses the
+// hash or the key.
+//
+// A nil error says only that the holder of the private key signed these octets.
+// It makes no statement about who that is.
+func (p PublicKeyInfo) Verify(alg AlgorithmIdentifier, signed, signature []byte, opts *VerifyOptions) (SignatureInfo, error) {
+	none := SignatureInfo{}
+	var o VerifyOptions
+	if opts != nil {
+		o = *opts
+	}
+	s, err := schemeOf(alg)
+	if err != nil {
+		return none, err
+	}
+	key, err := p.signingKey(s)
+	if err != nil {
+		return none, err
+	}
+	// The policy bounds the size of an RSA key before work is done with it.
+	decision := o.Policy.CheckKey(key, policy.Verify, o.At)
+	if err := decision.Err(); err != nil {
+		return none, err
+	}
+	info := SignatureInfo{Algorithm: alg.Algorithm, Hash: s.hash}
+	if decision.Verdict == policy.Flagged {
+		info.Flagged = append(info.Flagged, decision)
+	}
+	ok, err := s.check(key, signed, signature)
+	if err != nil {
+		return none, err
+	}
+	if !ok {
+		return none, errs.New(errs.ErrTampered, "pkix: signature does not verify")
+	}
+	hashes := []crypto.Hash{s.hash}
+	if s.mgf != s.hash {
+		hashes = append(hashes, s.mgf)
+	}
+	for _, h := range hashes {
+		if h == 0 {
+			continue
+		}
+		d := o.Policy.Check(policy.HashAlgorithm(h), policy.Verify, o.At)
+		if err := d.Err(); err != nil {
+			return none, err
+		}
+		if d.Verdict == policy.Flagged {
+			info.Flagged = append(info.Flagged, d)
+		}
+	}
+	return info, nil
+}
+
+// signingKey returns the key, if it may make signatures of the scheme.
+func (p PublicKeyInfo) signingKey(s scheme) (crypto.PublicKey, error) {
+	mismatch := errs.New(errs.ErrWrongKey, "pkix: the key does not fit the signature algorithm")
+	if p.Algorithm.Algorithm.Equal(oidRSAPSS) {
+		if s.kind != kindPSS {
+			return nil, mismatch
+		}
+		// RFC 4055 1.2: the key is an RSAPublicKey under its own identifier,
+		// and its parameters restrict the signatures (3.3).
+		key, err := x509.ParsePKCS1PublicKey(p.PublicKey)
+		if err != nil {
+			return nil, errs.Wrap(errs.ErrFormat, "pkix: malformed RSA public key", err)
+		}
+		if p.Algorithm.Parameters != nil {
+			r, err := pssParameters(p.Algorithm.Parameters)
+			if err != nil {
+				return nil, err
+			}
+			if s.hash != r.hash || s.mgf != r.mgf || s.salt < r.salt {
+				return nil, mismatch
+			}
+		}
+		return key, nil
+	}
+	key, err := p.Key()
+	if err != nil {
+		return nil, err
+	}
+	var fits bool
+	switch key.(type) {
+	case *rsa.PublicKey:
+		fits = s.kind == kindRSA || s.kind == kindPSS
+	case *ecdsa.PublicKey, *brainpool.PublicKey:
+		fits = s.kind == kindECDSA
+	case ed25519.PublicKey:
+		fits = s.kind == kindEd25519
+	case ed448.PublicKey:
+		fits = s.kind == kindEd448
+	}
+	if !fits {
+		return nil, mismatch
+	}
+	return key, nil
+}
+
+// check verifies with a key that fits the scheme. Nothing here is secret.
+func (s scheme) check(key crypto.PublicKey, signed, signature []byte) (bool, error) {
+	message := signed
+	if s.hash != 0 {
+		if !s.hash.Available() {
+			return false, errs.New(errs.ErrUnsupported, "pkix: hash not available")
+		}
+		message = digest(s.hash, signed)
+	}
+	switch k := key.(type) {
+	case *rsa.PublicKey:
+		if s.kind == kindPSS {
+			return rsapss.Verify(k, s.hash, s.mgf, s.salt, message, signature), nil
+		}
+		return rsa.VerifyPKCS1v15(k, s.hash, message, signature) == nil, nil
+	case *ecdsa.PublicKey:
+		return ecdsa.VerifyASN1(k, message, signature), nil
+	case *brainpool.PublicKey:
+		return brainpool.VerifyASN1(k, message, signature), nil
+	case ed25519.PublicKey:
+		return ed25519.Verify(k, message, signature), nil
+	case ed448.PublicKey:
+		return ed448.Verify(k, message, signature), nil
+	}
+	return false, errs.New(errs.ErrUnsupported, "pkix: key type cannot verify")
+}
+
+// VerifySignature checks the certificate's signature under the issuer's key.
+// It checks nothing else about the two certificates: not names, times, key
+// usage or constraints.
+func (c *Certificate) VerifySignature(issuer PublicKeyInfo, opts *VerifyOptions) (SignatureInfo, error) {
+	return issuer.Verify(c.SignatureAlgorithm, c.RawTBS, c.Signature, opts)
+}
+
+// VerifySignature checks the list's signature under the issuer's key.
+func (c *CRL) VerifySignature(issuer PublicKeyInfo, opts *VerifyOptions) (SignatureInfo, error) {
+	return issuer.Verify(c.SignatureAlgorithm, c.RawTBS, c.Signature, opts)
+}
