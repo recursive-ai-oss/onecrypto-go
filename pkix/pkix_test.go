@@ -25,7 +25,7 @@ func certFiles(t testing.TB) map[string][]byte {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out[n] = b
+			out[filepath.ToSlash(n)] = b
 		}
 	}
 	return out
