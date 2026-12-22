@@ -171,15 +171,15 @@ func TestLimits(t *testing.T) {
 		keyLen int
 		want   LimitError
 	}{
-		"default passes": {Limits{}, Params{Passes: 65, Memory: 8, Lanes: 1}, 32, LimitError{"passes", 65, 64}},
-		"default memory": {Limits{}, Params{Passes: 1, Memory: 1<<21 + 1, Lanes: 1}, 32, LimitError{"memory", 1<<21 + 1, 1 << 21}},
-		"huge memory":    {Limits{}, Params{Passes: 1, Memory: math.MaxUint32, Lanes: 1}, 32, LimitError{"memory", math.MaxUint32, 1 << 21}},
-		"default lanes":  {Limits{}, Params{Passes: 1, Memory: 1024, Lanes: 65}, 32, LimitError{"lanes", 65, 64}},
-		"default length": {Limits{}, Params{Passes: 1, Memory: 8, Lanes: 1}, 1025, LimitError{"key length", 1025, 1024}},
-		"lowered passes": {Limits{MaxPasses: 2}, Params{Passes: 3, Memory: 8, Lanes: 1}, 32, LimitError{"passes", 3, 2}},
-		"lowered memory": {Limits{MaxMemory: 32}, Params{Passes: 1, Memory: 33, Lanes: 1}, 32, LimitError{"memory", 33, 32}},
-		"lowered lanes":  {Limits{MaxLanes: 1}, Params{Passes: 1, Memory: 16, Lanes: 2}, 32, LimitError{"lanes", 2, 1}},
-		"lowered length": {Limits{MaxKeyLen: 16}, Params{Passes: 1, Memory: 8, Lanes: 1}, 17, LimitError{"key length", 17, 16}},
+		"default passes": {Limits{}, Params{Passes: 65, Memory: 8, Lanes: 1}, 32, LimitError{ID, "passes", 65, 64}},
+		"default memory": {Limits{}, Params{Passes: 1, Memory: 1<<21 + 1, Lanes: 1}, 32, LimitError{ID, "memory", 1<<21 + 1, 1 << 21}},
+		"huge memory":    {Limits{}, Params{Passes: 1, Memory: math.MaxUint32, Lanes: 1}, 32, LimitError{ID, "memory", math.MaxUint32, 1 << 21}},
+		"default lanes":  {Limits{}, Params{Passes: 1, Memory: 1024, Lanes: 65}, 32, LimitError{ID, "lanes", 65, 64}},
+		"default length": {Limits{}, Params{Passes: 1, Memory: 8, Lanes: 1}, 1025, LimitError{ID, "key length", 1025, 1024}},
+		"lowered passes": {Limits{MaxPasses: 2}, Params{Passes: 3, Memory: 8, Lanes: 1}, 32, LimitError{ID, "passes", 3, 2}},
+		"lowered memory": {Limits{MaxMemory: 32}, Params{Passes: 1, Memory: 33, Lanes: 1}, 32, LimitError{ID, "memory", 33, 32}},
+		"lowered lanes":  {Limits{MaxLanes: 1}, Params{Passes: 1, Memory: 16, Lanes: 2}, 32, LimitError{ID, "lanes", 2, 1}},
+		"lowered length": {Limits{MaxKeyLen: 16}, Params{Passes: 1, Memory: 8, Lanes: 1}, 17, LimitError{ID, "key length", 17, 16}},
 	} {
 		out, err := c.l.Key(nil, nil, c.p, c.keyLen)
 		var le *LimitError
@@ -238,5 +238,5 @@ func ExampleLimits_Key() {
 	fmt.Println(err)
 	// Output:
 	// true
-	// argon2: memory 4194304 exceeds the limit of 262144
+	// argon2id: memory 4194304 exceeds the limit of 262144
 }
