@@ -1,7 +1,9 @@
 // Package ades signs, extends and verifies advanced electronic signatures of
-// the ETSI baseline levels. It implements XAdES (ETSI EN 319 132-1), from B-B
-// to B-LTA, over the XML signatures of package xmldsig, with validation after
-// ETSI EN 319 102-1.
+// the ETSI baseline levels, B-B to B-LTA: XAdES (ETSI EN 319 132-1) over the
+// XML signatures of package xmldsig, CAdES (EN 319 122-1) over the CMS
+// signatures of package cms, and the signatures of PDF files (PAdES, EN 319
+// 142-1) from their octets, without reading PDF, and the containers of ASiC
+// (EN 319 162-1). Validation follows ETSI EN 319 102-1.
 //
 // # Trust and evidence
 //
@@ -10,7 +12,11 @@
 // signature itself, and time-stamps from a [Timestamper] the caller supplies.
 // What a signature carries is bounded (256 certificates, 256 revocation lists,
 // 256 OCSP responses, 32 MiB). When any of it cannot be read or is over a
-// bound, revocation is reported as unknown unless a revocation is found.
+// bound, revocation is reported as unknown unless a revocation is found. None
+// of that data is signed, so anyone who handles the file can add to it and
+// make a good signature Indeterminate, its time-stamps failing with it: a
+// long-term signature whose certificate has since expired or been revoked
+// then cannot be shown valid. See VerifyOptions.AllowUnknownRevocation.
 // Anchors are either VerifyOptions.Roots or the services of the EU Trusted
 // Lists of package ades/trustlist. Paths, revocation and time-stamps are
 // checked by packages pkix/validate and tsp.
@@ -63,9 +69,10 @@
 //
 // # What is not checked
 //
-// Time-stamps on data objects, counter-signatures, the contents of a signature
-// policy, attribute certificates and the distributed form of the archive
-// time-stamp are not evaluated.
+// XAdES time-stamps on data objects, counter-signatures, the contents of a
+// signature policy, attribute certificates, the distributed form of the XAdES
+// archive time-stamp and the CMS archive time-stamps before version 3 are not
+// evaluated.
 package ades
 
 import (
@@ -289,7 +296,14 @@ type VerifyOptions struct {
 	Time time.Time
 	// AllowUnknownRevocation accepts a path for which the revocation status
 	// cannot be established. A certificate known to be revoked is refused all
-	// the same.
+	// the same, and so is a path when a work limit stopped the reading of
+	// revocation data.
+	//
+	// Data a signature carries that cannot be read, or is over a bound, also
+	// makes revocation unknown. It is not signed: anyone who can change the
+	// file can add it without breaking the signature. Without this option the
+	// signature is then Indeterminate and its time-stamps prove nothing; with
+	// it, the signature passes although not all revocation data was read.
 	AllowUnknownRevocation bool
 	// Policy judges algorithms and keys. Nil means policy.Standard.
 	Policy *policy.Policy
@@ -332,6 +346,16 @@ type VerifyOptions struct {
 	ClockSkew time.Duration
 	// MaxTimestamps is the most time-stamps of one signature. Zero means 32.
 	MaxTimestamps int
+	// AllowAnyKeyUsage accepts a signer whose certificate has a key usage
+	// extension that allows neither signatures nor content commitment (RFC
+	// 5280 section 4.2.1.3).
+	AllowAnyKeyUsage bool
+
+	// Container bounds what is read of an ASiC container.
+	Container ASiCLimits
+	// AllowUncoveredFiles accepts a container that holds data files no
+	// signature or time-stamp covers; they are still listed.
+	AllowUncoveredFiles bool
 }
 
 func (o *VerifyOptions) skew() time.Duration {
