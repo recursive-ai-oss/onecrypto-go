@@ -24,12 +24,12 @@ package argon2
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
 
 	"recursiveai.org/go/onecrypto/internal/blake2b"
+	"recursiveai.org/go/onecrypto/internal/errs"
 )
 
 // Version is the Argon2 version this package computes (RFC 9106 3.1). The
@@ -107,13 +107,16 @@ const (
 )
 
 var (
-	// ErrParams reports parameters that RFC 9106 does not allow.
-	ErrParams = errors.New("argon2: invalid parameters")
-	// ErrLimit reports parameters that are valid but exceed a limit.
-	ErrLimit = errors.New("argon2: limit exceeded")
+	// ErrParams reports parameters that RFC 9106 does not allow. It matches
+	// onecrypto.ErrFormat.
+	ErrParams = errs.New(errs.ErrFormat, "argon2: invalid parameters")
+	// ErrLimit reports parameters that are valid but exceed a limit. It
+	// matches onecrypto.ErrLimit.
+	ErrLimit = errs.New(errs.ErrLimit, "argon2: limit exceeded")
 )
 
-// LimitError says which limit a derivation exceeded. It matches ErrLimit.
+// LimitError says which limit a derivation exceeded. It matches ErrLimit and
+// onecrypto.ErrLimit.
 type LimitError struct {
 	Param string // "passes", "memory", "lanes" or "key length"
 	Value uint64 // the value asked for
@@ -125,8 +128,8 @@ func (e *LimitError) Error() string {
 	return fmt.Sprintf("argon2: %s %d exceeds the limit of %d", e.Param, e.Value, e.Max)
 }
 
-// Is reports whether target is ErrLimit.
-func (e *LimitError) Is(target error) bool { return target == ErrLimit }
+// Is reports whether target is ErrLimit or onecrypto.ErrLimit.
+func (e *LimitError) Is(target error) bool { return target == ErrLimit || target == errs.ErrLimit }
 
 // Key derives keyLen bytes from password and salt under the default limits.
 // See [Limits.Key].

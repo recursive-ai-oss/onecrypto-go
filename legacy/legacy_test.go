@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"recursiveai.org/go/onecrypto/internal/blowfish"
+	"recursiveai.org/go/onecrypto/internal/errs"
 )
 
 func unhex(t testing.TB, s string) []byte {
@@ -237,7 +238,7 @@ func TestKeyAndIVSizes(t *testing.T) {
 			continue
 		}
 		var ke KeySizeError
-		if b != nil || !errors.As(err, &ke) || int(ke) != n {
+		if b != nil || !errors.As(err, &ke) || int(ke) != n || !errors.Is(err, errs.ErrFormat) {
 			t.Errorf("key of %d bytes: %v", n, err)
 		}
 	}
@@ -245,7 +246,7 @@ func TestKeyAndIVSizes(t *testing.T) {
 	for _, n := range []int{0, 7, 9} {
 		mode, err := NewCBCDecrypter(b, make([]byte, n))
 		var ie IVSizeError
-		if mode != nil || !errors.As(err, &ie) || int(ie) != n {
+		if mode != nil || !errors.As(err, &ie) || int(ie) != n || !errors.Is(err, errs.ErrFormat) {
 			t.Errorf("CBC IV of %d bytes: %v", n, err)
 		}
 	}

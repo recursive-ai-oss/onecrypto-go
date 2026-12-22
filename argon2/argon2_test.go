@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"recursiveai.org/go/onecrypto/internal/errs"
 )
 
 func unhex(t testing.TB, s string) []byte {
@@ -153,7 +155,7 @@ func TestInvalidParams(t *testing.T) {
 		p := good
 		c.edit(&p)
 		out, err := Key(nil, nil, p, c.keyLen)
-		if !errors.Is(err, ErrParams) || errors.Is(err, ErrLimit) || out != nil {
+		if !errors.Is(err, ErrParams) || errors.Is(err, ErrLimit) || !errors.Is(err, errs.ErrFormat) || out != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -181,7 +183,7 @@ func TestLimits(t *testing.T) {
 	} {
 		out, err := c.l.Key(nil, nil, c.p, c.keyLen)
 		var le *LimitError
-		if !errors.Is(err, ErrLimit) || errors.Is(err, ErrParams) || !errors.As(err, &le) || *le != c.want || out != nil {
+		if !errors.Is(err, ErrLimit) || errors.Is(err, ErrParams) || !errors.Is(err, errs.ErrLimit) || !errors.As(err, &le) || *le != c.want || out != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

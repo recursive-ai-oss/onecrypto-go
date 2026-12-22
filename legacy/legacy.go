@@ -14,6 +14,8 @@ package legacy
 import (
 	"crypto/cipher"
 	"strconv"
+
+	"recursiveai.org/go/onecrypto/internal/errs"
 )
 
 // Cipher is a legacy block cipher, keyed for decryption. Only the ciphers of
@@ -38,6 +40,9 @@ func (n KeySizeError) Error() string {
 	return "legacy: invalid key size " + strconv.Itoa(int(n))
 }
 
+// Is reports whether target is onecrypto.ErrFormat.
+func (n KeySizeError) Is(target error) bool { return target == errs.ErrFormat }
+
 // IVSizeError reports an initialization vector that is not one block long.
 type IVSizeError int
 
@@ -45,6 +50,9 @@ type IVSizeError int
 func (n IVSizeError) Error() string {
 	return "legacy: invalid IV size " + strconv.Itoa(int(n))
 }
+
+// Is reports whether target is onecrypto.ErrFormat.
+func (n IVSizeError) Is(target error) bool { return target == errs.ErrFormat }
 
 // NewCFBDecrypter returns a stream that decrypts CFB with a feedback segment of
 // one whole block: the mode [crypto/cipher.NewCFBDecrypter] implements, and
