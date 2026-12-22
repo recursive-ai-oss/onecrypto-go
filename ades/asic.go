@@ -157,6 +157,11 @@ const (
 	FindingUncovered          ASiCFinding = "uncovered"
 	FindingUnsupported        ASiCFinding = "unsupported-evidence"
 	FindingArchiveChain       ASiCFinding = "broken-archive-chain"
+	// FindingNoDataObject: a XAdES signature signs none of the data files.
+	FindingNoDataObject ASiCFinding = "signs-no-data-file"
+	// FindingTimestampOnly: beside signatures, a data file is under a
+	// time-stamp alone.
+	FindingTimestampOnly ASiCFinding = "time-stamp-only"
 )
 
 // ASiC is a container held in memory.
@@ -172,6 +177,17 @@ type ASiC struct {
 
 	limits  ASiCLimits
 	comment string
+}
+
+// index maps the names of the entries to their content.
+func (a *ASiC) index() map[string][]byte {
+	out := make(map[string][]byte, len(a.Files))
+	for _, f := range a.Files {
+		if _, ok := out[f.Name]; !ok {
+			out[f.Name] = f.Data
+		}
+	}
+	return out
 }
 
 // File returns the content of the entry with the name.
@@ -374,6 +390,11 @@ func (r *zipRecord) local(data []byte, limit uint64) (packed []byte, end uint64,
 	packedSize, size := uint64(le.Uint32(h[18:])), uint64(le.Uint32(h[22:]))
 	if err := zip64Values(h[30+n:30+n+m], &size, &packedSize); err != nil {
 		return nil, 0, 0, err
+	}
+	// Ahead of a data descriptor the sizes are zero; a reader that goes by
+	// the local header must not find other ones.
+	if descriptor && (packedSize != 0 && packedSize != r.packed || size != 0 && size != r.size) {
+		return nil, 0, 0, disagree
 	}
 	if !descriptor && (le.Uint32(h[14:]) != r.crc || packedSize != r.packed || size != r.size) {
 		return nil, 0, 0, disagree

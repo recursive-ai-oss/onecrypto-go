@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"slices"
 
+	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/xmldsig"
 )
 
@@ -130,6 +131,7 @@ func (a *augmenter) examine() *xadesExam {
 		o.AllowUnknownRevocation = false
 		o.Process, o.Proofs = ProcessAutomatic, nil
 	}
+	o.budget = validate.NewBudget(0, 0)
 	return examine(a.doc, a.doc.Signatures()[a.index], &o, a.given, xmldsig.NewBudget(o.Limits))
 }
 

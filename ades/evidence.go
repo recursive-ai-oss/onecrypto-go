@@ -5,6 +5,7 @@ package ades
 
 import (
 	"bytes"
+	"cmp"
 	"crypto"
 	"crypto/x509"
 	"encoding/asn1"
@@ -78,15 +79,18 @@ func readCertificate(der []byte) *certificate {
 }
 
 type crlItem struct {
-	raw      []byte
-	list     *pkix.CRL
-	embedded bool
+	raw  []byte
+	list *pkix.CRL
+	// caller says that the caller supplied it, and embedded that the signature
+	// carries it; both may hold.
+	caller, embedded bool
 }
 
 type ocspItem struct {
-	raw      []byte // the OCSPResponse
-	basic    *pkix.OCSPBasicResponse
-	embedded bool
+	raw   []byte // the OCSPResponse
+	basic *pkix.OCSPBasicResponse
+	// As in crlItem.
+	caller, embedded bool
 }
 
 // evidence is the certificates and revocation data at hand for one signature.
@@ -204,7 +208,7 @@ func (e *evidence) addCRL(der []byte, embedded bool) error {
 	}
 	n.crls++
 	n.size += len(der)
-	e.crls = append(e.crls, &crlItem{raw: list.Raw, list: list, embedded: embedded})
+	e.crls = append(e.crls, &crlItem{raw: list.Raw, list: list, caller: !embedded, embedded: embedded})
 	return nil
 }
 
@@ -228,7 +232,7 @@ func (e *evidence) addOCSP(der []byte, embedded bool) error {
 	}
 	n.ocsps++
 	n.size += len(der)
-	e.ocsps = append(e.ocsps, &ocspItem{raw: r.Raw, basic: r.Basic, embedded: embedded})
+	e.ocsps = append(e.ocsps, &ocspItem{raw: r.Raw, basic: r.Basic, caller: !embedded, embedded: embedded})
 	for _, c := range r.Basic.Certificates {
 		if _, err := e.addCertificate(c.Raw, embedded); err != nil {
 			return err
@@ -287,8 +291,8 @@ type pathResult struct {
 	err        error
 	revocation RevocationStatus
 	revokedAt  time.Time
-	// curtailed is set when a work limit left the status open: revocation
-	// data was not read, which no option allows.
+	// curtailed is set when supplied revocation data was not read, for a work
+	// limit or any other reason, which no option allows.
 	curtailed bool
 	// crls, ocsps and signers are what settled the status of the path.
 	crls    []*crlItem
@@ -348,6 +352,7 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 		// RFC 5280 are checked; how issuers fill in the rest is not.
 		LenientStructure: true,
 		Policy:           v.opts.Policy,
+		Budget:           v.opts.budget,
 	}
 	if q.embedded {
 		o.Freshness = validate.FreshnessAny
@@ -361,14 +366,24 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 	crls := map[*pkix.CRL]*crlItem{}
 	for _, c := range v.ev.crls {
 		if !q.embedded || c.embedded {
-			o.CRLs = append(o.CRLs, c.list)
+			// What only the signature brought has work of its own, and cannot
+			// keep what the caller gave from being read.
+			if c.caller {
+				o.CRLs = append(o.CRLs, c.list)
+			} else {
+				o.EmbeddedCRLs = append(o.EmbeddedCRLs, c.list)
+			}
 			crls[c.list] = c
 		}
 	}
 	ocsps := map[*pkix.OCSPBasicResponse]*ocspItem{}
 	for _, x := range v.ev.ocsps {
 		if !q.embedded || x.embedded {
-			o.OCSP = append(o.OCSP, x.basic)
+			if x.caller {
+				o.OCSP = append(o.OCSP, x.basic)
+			} else {
+				o.EmbeddedOCSP = append(o.EmbeddedOCSP, x.basic)
+			}
 			ocsps[x.basic] = x
 		}
 	}
@@ -401,8 +416,14 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 		r.status, r.sub = judgeFindings(report, leaf.full, q.at)
 		r.err = verdictErr
 	}
-	for i, m := range report.Chain[:len(report.Chain)-1] {
+	// unread is why supplied data about some certificate was passed over.
+	unread, limit := "", report.LimitReached
+	// An anchor above the target is not looked up; a target that is itself an
+	// anchor is, in what was supplied.
+	for i, m := range report.Chain {
 		s := m.Revocation
+		unread = cmp.Or(unread, s.Unread)
+		limit = limit || s.LimitReached
 		switch {
 		case s.Status == validate.Revoked:
 			if r.revocation != RevocationRevoked {
@@ -415,7 +436,7 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 					r.err = refused("a certificate of the path is revoked")
 				}
 			}
-		case s.Status == validate.Unknown && r.revocation == RevocationGood:
+		case !m.Anchor && s.Status == validate.Unknown && r.revocation == RevocationGood:
 			r.revocation = RevocationUnknown
 			if r.status == ChainTrusted {
 				r.sub, r.err = RevocationDataNotYetObtained, refused("no usable revocation data for a certificate of the path")
@@ -437,10 +458,13 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 			}
 		}
 	}
-	if report.LimitReached && r.revocation != RevocationRevoked {
+	if (limit || unread != "") && r.revocation != RevocationRevoked {
 		r.curtailed, r.revocation = true, RevocationUnknown
 		if r.status == ChainTrusted {
-			r.sub, r.err = RevocationDataNotYetObtained, limited("work on revocation data")
+			r.sub, r.err = RevocationDataNotYetObtained, unsupported("revocation data was not read: "+unread)
+			if limit {
+				r.err = limited("work on revocation data")
+			}
 		}
 	}
 	if v.ev.unread != nil && r.revocation != RevocationRevoked {

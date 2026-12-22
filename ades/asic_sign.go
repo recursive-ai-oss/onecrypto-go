@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"crypto"
+	"crypto/subtle"
 	"fmt"
 	"slices"
 
@@ -307,18 +308,34 @@ func (a *ASiC) Augment(ctx context.Context, level Level, opts *AugmentOptions) e
 	return nil
 }
 
-// contentOf returns what the signature file is over.
+// contentOf returns what the signature file is over, and fails when that is a
+// manifest whose files do not have the digests it states.
 func (a *ASiC) contentOf(file string) ([]byte, error) {
+	files := a.index()
 	for _, f := range a.Files {
 		if !isManifestName(f.Name, "ASiCManifest") {
 			continue
 		}
-		if m, err := ParseASiCManifest(f.Data); err == nil && m.Signature == file {
-			return f.Data, nil
+		m, err := ParseASiCManifest(f.Data)
+		if err != nil || m.Signature != file {
+			continue
 		}
+		for _, o := range m.Objects {
+			data, ok := files[o.Name]
+			hash := digestHash(o.DigestAlgorithm)
+			switch {
+			case !ok:
+				return nil, formatError("a manifest names a file that is not there")
+			case hash == 0 || !hash.Available() || hash == crypto.SHA1:
+				return nil, unsupported("digest algorithm of a manifest reference")
+			case subtle.ConstantTimeCompare(digest(hash, data), o.Digest) != 1:
+				return nil, tampered("a file does not have the digest its manifest states")
+			}
+		}
+		return f.Data, nil
 	}
-	if files := a.DataFiles(); a.Type == ASiCSimple && len(files) == 1 {
-		return files[0].Data, nil
+	if list := a.DataFiles(); a.Type == ASiCSimple && len(list) == 1 {
+		return list[0].Data, nil
 	}
 	return nil, formatError("nothing says what a signature file is over")
 }
