@@ -39,6 +39,13 @@ func roots(t testing.TB) *cms.VerifyOptions {
 	return &cms.VerifyOptions{Roots: []*x509.Certificate{cert(t, "openssl/root.cer")}}
 }
 
+// md5Policy is the standard policy with old MD5 signatures allowed.
+func md5Policy() *policy.Policy {
+	p := policy.Standard()
+	p.AllowExistingMD5()
+	return p
+}
+
 var sigOnly = &cms.VerifyOptions{SignatureOnly: true}
 
 func TestOpenSSLAttached(t *testing.T) {
@@ -51,7 +58,14 @@ func TestOpenSSLAttached(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			msg := read(t, "openssl/"+name+".der")
-			got, res, err := cms.VerifyBytes(msg, roots(t))
+			opts := roots(t)
+			if name == "rsa-md5" {
+				if _, _, err := cms.VerifyBytes(msg, opts); !errors.Is(err, onecrypto.ErrPolicy) {
+					t.Error("MD5 under the standard policy:", err)
+				}
+				opts.Policy = md5Policy()
+			}
+			got, res, err := cms.VerifyBytes(msg, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +80,7 @@ func TestOpenSSLAttached(t *testing.T) {
 			}
 			// The streaming reader agrees, also when bytes arrive one at a time.
 			var out bytes.Buffer
-			if _, err := cms.Verify(&out, iotest.OneByteReader(bytes.NewReader(msg)), roots(t)); err != nil {
+			if _, err := cms.Verify(&out, iotest.OneByteReader(bytes.NewReader(msg)), opts); err != nil {
 				t.Fatal("stream:", err)
 			}
 			if !bytes.Equal(out.Bytes(), content) {
@@ -293,10 +307,8 @@ func TestLimitsAndPolicy(t *testing.T) {
 }
 
 func TestNotImplemented(t *testing.T) {
-	signer := cms.Signer{Certificate: cert(t, "openssl/rsa.cer")}
 	var out bytes.Buffer
 	for name, err := range map[string]error{
-		"Sign":       cms.Sign(&out, strings.NewReader("x"), []cms.Signer{signer}, nil),
 		"Encrypt":    cms.Encrypt(&out, strings.NewReader("x"), nil, nil),
 		"Compress":   cms.Compress(&out, strings.NewReader("x")),
 		"Decompress": cms.Decompress(&out, strings.NewReader("x"), nil),
@@ -333,12 +345,12 @@ func TestDigestAlgorithmAndAttributes(t *testing.T) {
 		"no value": {{Type: cms.OIDAttributeSMIMECapabilities}},
 	} {
 		s.SignedAttributes = attrs
-		if err := cms.Sign(io.Discard, strings.NewReader(""), []cms.Signer{s}, nil); !errors.Is(err, onecrypto.ErrFormat) {
+		if _, err := cms.Prepare(strings.NewReader(""), []cms.Signer{s}, nil); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Error(name, err)
 		}
 	}
 	s.SignedAttributes = []cms.Attribute{{Type: cms.OIDAttributeSMIMECapabilities, Values: [][]byte{{0x30, 0}}}}
-	if err := cms.Sign(io.Discard, strings.NewReader(""), []cms.Signer{s}, nil); !errors.Is(err, onecrypto.ErrUnsupported) {
+	if _, err := cms.Prepare(strings.NewReader(""), []cms.Signer{s}, nil); err != nil {
 		t.Error("allowed attribute:", err)
 	}
 
@@ -357,7 +369,7 @@ func TestDigestAlgorithmAndAttributes(t *testing.T) {
 }
 
 func seeds(f *testing.F) {
-	for _, dir := range []string{"openssl", "rfc4134"} {
+	for _, dir := range []string{"openssl", "rfc4134", "algorithms"} {
 		entries, err := os.ReadDir("testdata/" + dir)
 		if err != nil {
 			f.Fatal(err)

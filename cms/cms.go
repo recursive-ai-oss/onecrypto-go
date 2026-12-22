@@ -2,10 +2,17 @@
 // S/MIME (RFC 8551) structures: signed, enveloped, authenticated-enveloped and
 // compressed data.
 //
-// SignedData can be read and verified, and certificate-only messages written.
-// Signing, encryption, decryption, compression and the other content types are
-// declared here and return errors matching onecrypto.ErrUnsupported until they
-// are implemented.
+// SignedData can be written, read and verified. Encryption, decryption,
+// compression and the other content types are declared here and return errors
+// matching onecrypto.ErrUnsupported until they are implemented.
+//
+// # Signing
+//
+// [Sign], [SignBytes], [Prepare] and [Countersign] write RSA (PKCS #1 v1.5 and
+// PSS), ECDSA and Ed25519 signatures with SHA-2 or SHA-3 digests, never SHA-1
+// or MD5. Every signature carries the content type, the message digest, the
+// signing time, the signing certificate (RFC 5035) and the algorithms (RFC
+// 6211) as signed attributes, unless the signer or the options say otherwise.
 //
 // # Input and output
 //
@@ -22,6 +29,13 @@
 // only when every signature is sound and every signer chains to one of
 // [VerifyOptions].Roots. Set [VerifyOptions].SignatureOnly to ask the first
 // question alone. Revocation is not checked and is reported as unknown.
+//
+// Signatures with MD5 are refused unless the policy allows them
+// ([policy.Policy.AllowExistingMD5]); SHA-1 is accepted and flagged. A
+// signature made directly over content that is itself a set of signed
+// attributes is refused, since it may be another message's signature (rule
+// "stripped-attributes"). Countersignatures are judged and reported with the
+// signer they countersign, and do not affect the error.
 package cms
 
 import (

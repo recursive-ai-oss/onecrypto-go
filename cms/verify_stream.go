@@ -171,6 +171,7 @@ func Verify(dst io.Writer, msg io.Reader, opts *VerifyOptions) (*Result, error) 
 			hashes.add(h)
 		}
 	}
+	attrs := &attrSetDetector{}
 	h, err := s.r.Next()
 	switch {
 	case errors.Is(err, io.EOF):
@@ -190,7 +191,7 @@ func Verify(dst io.Writer, msg io.Reader, opts *VerifyOptions) (*Result, error) 
 		if !h.Is(der.ClassUniversal, der.TagOctetString) {
 			return nil, unsupported("content that is not an OCTET STRING")
 		}
-		if _, err := io.Copy(io.MultiWriter(hashes.writer(), dst), s.r.OctetString()); err != nil {
+		if _, err := io.Copy(io.MultiWriter(hashes.writer(), attrs, dst), s.r.OctetString()); err != nil {
 			return nil, err
 		}
 		if err := s.leave(); err != nil { // [0]
@@ -230,7 +231,7 @@ func Verify(dst io.Writer, msg io.Reader, opts *VerifyOptions) (*Result, error) 
 	if sd.Detached && len(sd.Signers) > 0 {
 		return nil, malformed("call: the content is detached, use VerifyDetached")
 	}
-	d := &digests{sums: map[crypto.Hash][]byte{}}
+	d := &digests{sums: map[crypto.Hash][]byte{}, attrs: attrs}
 	hashes.sumInto(d.sums)
 	return v.run(sd, d)
 }

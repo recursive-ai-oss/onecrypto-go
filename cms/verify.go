@@ -3,13 +3,7 @@ package cms
 import (
 	"bytes"
 	"crypto"
-	"crypto/ecdsa"
 	"crypto/ed25519"
-	_ "crypto/md5" // registered to check existing signatures only
-	"crypto/rsa"
-	_ "crypto/sha1" // registered to check existing signatures only
-	_ "crypto/sha256"
-	_ "crypto/sha512"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/asn1"
@@ -48,7 +42,8 @@ type VerifyOptions struct {
 	// x509.ExtKeyUsageEmailProtection.
 	KeyUsages []x509.ExtKeyUsage
 	// Policy judges algorithms and keys and sets the limits. Nil means
-	// policy.Standard.
+	// policy.Standard, which refuses MD5 signatures: see
+	// [policy.Policy.AllowExistingMD5].
 	Policy *policy.Policy
 }
 
@@ -138,6 +133,14 @@ type SignerResult struct {
 	// Chains are the verified paths, leaf first.
 	Chains     [][]*x509.Certificate
 	Revocation RevocationStatus
+
+	// Countersignatures has one entry for each countersignature over this
+	// signature (RFC 5652 11.4), judged like a signer. They never change the
+	// answer about this signer or the error of the verification: anyone who
+	// holds a message can add or remove one. Check each one's SignatureValid,
+	// or Trusted, before relying on it. Signer is nil in an entry whose
+	// countersignature could not be read.
+	Countersignatures []*SignerResult
 }
 
 // Trusted reports whether the signature is valid and the certificate chains to
@@ -163,6 +166,9 @@ type Result struct {
 type SignerError struct {
 	// Signer is the index of the SignerInfo.
 	Signer int
+	// Countersignature is true when the error is about a countersignature
+	// over that signer, not about the signer itself.
+	Countersignature bool
 	// Rule names the check that failed, for example "message-digest".
 	Rule string
 	// Reference is the clause the rule comes from.
@@ -173,7 +179,11 @@ type SignerError struct {
 }
 
 func (e *SignerError) Error() string {
-	return "cms: signer " + strconv.Itoa(e.Signer) + ": " + e.Rule + " (" + e.Reference + "): " + e.Err.Error()
+	who := "cms: signer " + strconv.Itoa(e.Signer)
+	if e.Countersignature {
+		who += " countersignature"
+	}
+	return who + ": " + e.Rule + " (" + e.Reference + "): " + e.Err.Error()
 }
 
 // Unwrap returns the detail.
@@ -188,187 +198,27 @@ func fail(rule, reference string, category error, format string, args ...any) *r
 	return &ruleError{rule, reference, errs.New(category, fmt.Sprintf(format, args...))}
 }
 
-// Digest algorithm identifiers (RFC 3370 2, RFC 5754 2).
-var digestOIDs = []struct {
-	hash crypto.Hash
-	oid  asn1.ObjectIdentifier
-}{
-	{crypto.SHA256, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}},
-	{crypto.SHA384, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}},
-	{crypto.SHA512, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}},
-	{crypto.SHA224, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 4}},
-	{crypto.SHA1, asn1.ObjectIdentifier{1, 3, 14, 3, 2, 26}},
-	{crypto.MD5, asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 5}},
-}
-
-func digestHash(a pkix.AlgorithmIdentifier) (crypto.Hash, bool) {
-	// RFC 5754 2: parameters are absent, and NULL must be accepted.
-	if !a.HasNullOrNoParameters() {
-		return 0, false
-	}
-	for _, d := range digestOIDs {
-		if d.oid.Equal(a.Algorithm) {
-			return d.hash, true
-		}
-	}
-	return 0, false
-}
-
-var (
-	oidRSAEncryption = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}
-	oidRSAPSS        = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 10}
-	oidMGF1          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 8}
-	oidEd25519       = asn1.ObjectIdentifier{1, 3, 101, 112}
-)
-
-type signatureKind uint8
-
-const (
-	kindRSA signatureKind = iota + 1
-	kindPSS
-	kindECDSA
-	kindEd25519
-)
-
-var signatureOIDs = []struct {
-	oid  asn1.ObjectIdentifier
-	kind signatureKind
-	hash crypto.Hash // 0: taken from the digest algorithm
-}{
-	{oidRSAEncryption, kindRSA, 0},
-	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 4}, kindRSA, crypto.MD5},
-	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 5}, kindRSA, crypto.SHA1},
-	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 14}, kindRSA, crypto.SHA224},
-	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}, kindRSA, crypto.SHA256},
-	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 12}, kindRSA, crypto.SHA384},
-	{asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 13}, kindRSA, crypto.SHA512},
-	{asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 1}, kindECDSA, crypto.SHA1},
-	{asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 1}, kindECDSA, crypto.SHA224},
-	{asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2}, kindECDSA, crypto.SHA256},
-	{asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 3}, kindECDSA, crypto.SHA384},
-	{asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 4}, kindECDSA, crypto.SHA512},
-	{oidEd25519, kindEd25519, 0},
-}
-
-type scheme struct {
-	kind signatureKind
-	hash crypto.Hash
-	salt int
-}
-
-// signatureScheme binds the signature algorithm to the digest algorithm.
-func signatureScheme(a pkix.AlgorithmIdentifier, digest crypto.Hash) (scheme, *ruleError) {
-	const rule, ref = "signature", "RFC 5652 5.3"
-	if a.Algorithm.Equal(oidRSAPSS) {
-		return pssScheme(a.Parameters, digest)
-	}
-	for _, s := range signatureOIDs {
-		if !s.oid.Equal(a.Algorithm) {
-			continue
-		}
-		okParams := a.Parameters == nil
-		if s.kind == kindRSA {
-			okParams = a.HasNullOrNoParameters()
-		}
-		if !okParams {
-			return scheme{}, fail(rule, ref, errs.ErrFormat, "unexpected signature algorithm parameters")
-		}
-		if s.hash != 0 && s.hash != digest {
-			return scheme{}, fail(rule, ref, errs.ErrFormat, "signature and digest algorithms disagree")
-		}
-		// RFC 8419 3.1: Ed25519 goes with SHA-512.
-		if s.kind == kindEd25519 && digest != crypto.SHA512 {
-			return scheme{}, fail(rule, "RFC 8419 3.1", errs.ErrFormat, "Ed25519 requires SHA-512 as digest algorithm")
-		}
-		return scheme{kind: s.kind, hash: digest}, nil
-	}
-	return scheme{}, fail(rule, ref, errs.ErrUnsupported, "signature algorithm %v not supported", a.Algorithm)
-}
-
-// pssScheme reads RSASSA-PSS-params (RFC 4055 3.1).
-func pssScheme(params []byte, digest crypto.Hash) (scheme, *ruleError) {
-	const rule, ref = "signature", "RFC 4056"
-	bad := func() (scheme, *ruleError) {
-		return scheme{}, fail(rule, ref, errs.ErrFormat, "malformed RSASSA-PSS parameters")
-	}
-	e, err := der.Options{MaxDepth: 8}.Decode(params)
-	if err != nil || !e.IsUniversal(der.TagSequence) {
-		return bad()
-	}
-	fields, err := e.Children()
-	if err != nil {
-		return bad()
-	}
-	// Defaults: SHA-1, MGF1 with SHA-1, 20 octets of salt.
-	hash, mgfHash, salt := crypto.SHA1, crypto.SHA1, int64(20)
-	last := -1
-	for _, f := range fields {
-		if f.Class != der.ClassContext || int(f.Tag) <= last || f.Tag > 3 {
-			return bad()
-		}
-		last = int(f.Tag)
-		v, err := f.Explicit()
-		if err != nil {
-			return bad()
-		}
-		switch f.Tag {
-		case 0, 1:
-			a, err := pkix.ParseAlgorithmIdentifier(v)
-			if err != nil {
-				return bad()
-			}
-			if f.Tag == 1 {
-				if !a.Algorithm.Equal(oidMGF1) {
-					return scheme{}, fail(rule, ref, errs.ErrUnsupported, "mask generation function not supported")
-				}
-				inner, err := der.Options{MaxDepth: 8}.Decode(a.Parameters)
-				if err != nil {
-					return bad()
-				}
-				if a, err = pkix.ParseAlgorithmIdentifier(inner); err != nil {
-					return bad()
-				}
-			}
-			h, ok := digestHash(a)
-			if !ok {
-				return scheme{}, fail(rule, ref, errs.ErrUnsupported, "RSASSA-PSS hash not supported")
-			}
-			if f.Tag == 0 {
-				hash = h
-			} else {
-				mgfHash = h
-			}
-		case 2:
-			if !v.IsUniversal(der.TagInteger) {
-				return bad()
-			}
-			if salt, err = v.Int64(); err != nil {
-				return bad()
-			}
-		case 3:
-			n, err := v.Int64()
-			if !v.IsUniversal(der.TagInteger) || err != nil || n != 1 {
-				return bad()
-			}
-		}
-	}
-	if hash != digest {
-		return scheme{}, fail(rule, ref, errs.ErrFormat, "signature and digest algorithms disagree")
-	}
-	// crypto/rsa takes one hash for both and reads a salt length of zero as
-	// "any", so neither form can be checked exactly.
-	if mgfHash != hash || salt <= 0 || salt > 1024 {
-		return scheme{}, fail(rule, ref, errs.ErrUnsupported, "RSASSA-PSS parameter combination not supported")
-	}
-	return scheme{kind: kindPSS, hash: hash, salt: int(salt)}, nil
-}
-
 // digests supplies content digests: computed on demand from content held in
 // memory, or computed beforehand while the content streamed past.
 type digests struct {
 	content []byte
 	held    bool // content holds all of it
 	sums    map[crypto.Hash][]byte
+	// attrs has seen all of the content, when it was read as a stream.
+	attrs *attrSetDetector
+}
+
+// isAttributeSet reports whether the content could be the signed attributes of
+// another message. Content that was not looked at counts as if it were.
+func (d *digests) isAttributeSet() bool {
+	if d.attrs == nil {
+		if !d.held {
+			return true
+		}
+		d.attrs = &attrSetDetector{}
+		d.attrs.Write(d.content)
+	}
+	return d.attrs.found()
 }
 
 func (d *digests) sum(h crypto.Hash) ([]byte, bool) {
@@ -400,6 +250,8 @@ type verifier struct {
 	chains map[string]chainResult
 	// direct is how many more content octets may be verified directly.
 	direct int64
+	// countersignatures is how many more may be checked in this message.
+	countersignatures int
 }
 
 type chainResult struct {
@@ -418,6 +270,7 @@ func newVerifier(opts *VerifyOptions) *verifier {
 	}
 	v.limits = v.policy.Limits.WithDefaults()
 	v.direct = v.limits.MaxContentSize
+	v.countersignatures = v.limits.MaxSigners
 	v.chains = map[string]chainResult{}
 	v.at = v.opts.Time
 	if v.at.IsZero() {
@@ -462,7 +315,11 @@ func (v *verifier) run(sd *SignedData, d *digests) (*Result, error) {
 		}
 	}
 	for i, si := range sd.Signers {
-		res.Signers = append(res.Signers, v.signer(i, si, d, trust))
+		r := v.signer(subject{index: i, contentType: sd.ContentType, d: d}, si, trust)
+		res.Signers = append(res.Signers, r)
+		if err := v.checkCountersignatures(i, r, trust); err != nil {
+			return nil, err
+		}
 	}
 
 	for _, r := range res.Signers {
@@ -478,7 +335,7 @@ func (v *verifier) run(sd *SignedData, d *digests) (*Result, error) {
 	}
 	for i, r := range res.Signers {
 		if r.Chain != ChainTrusted {
-			return res, &SignerError{i, "chain", "RFC 5280 6", errs.Wrap(errs.ErrPolicy, "certificate is "+r.Chain.String(), r.ChainError)}
+			return res, &SignerError{i, false, "chain", "RFC 5280 6", errs.Wrap(errs.ErrPolicy, "certificate is "+r.Chain.String(), r.ChainError)}
 		}
 	}
 	return res, nil
@@ -505,7 +362,18 @@ func (v *verifier) candidates(si *SignerInfo) []*pkix.Certificate {
 	return out
 }
 
-func (v *verifier) signer(index int, si *SignerInfo, d *digests, trust bool) *SignerResult {
+// subject is what one SignerInfo signs.
+type subject struct {
+	// index is that of the signer of the SignedData concerned.
+	index int
+	// contentType is the content type of the message, and nil for a
+	// countersignature, which signs a signature value and has none.
+	contentType asn1.ObjectIdentifier
+	d           *digests
+}
+
+func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResult {
+	d := what.d
 	r := &SignerResult{Signer: si}
 	if t, ok := si.SigningTime(); ok {
 		r.SigningTime = t
@@ -515,7 +383,7 @@ func (v *verifier) signer(index int, si *SignerInfo, d *digests, trust bool) *Si
 		r.setCertificate(candidates[0])
 	}
 	reject := func(e *ruleError) *SignerResult {
-		r.SignatureError = &SignerError{index, e.rule, e.reference, e.err}
+		r.SignatureError = &SignerError{what.index, what.contentType == nil, e.rule, e.reference, e.err}
 		return r
 	}
 
@@ -529,25 +397,36 @@ func (v *verifier) signer(index int, si *SignerInfo, d *digests, trust bool) *Si
 		return reject(e)
 	}
 	r.RSAPSS = s.kind == kindPSS
-	decision := v.policy.Check(r.DigestAlgorithm, policy.Verify, v.at)
-	if err := decision.Err(); err != nil {
-		return reject(&ruleError{"policy", "policy", err})
+	hashes := []crypto.Hash{hash}
+	if s.kind == kindPSS && s.mgf != hash {
+		hashes = append(hashes, s.mgf)
 	}
-	if decision.Verdict == policy.Flagged {
-		r.Warnings = append(r.Warnings, decision)
+	for _, h := range hashes {
+		decision := v.policy.Check(policy.HashAlgorithm(h), policy.Verify, v.at)
+		if err := decision.Err(); err != nil {
+			return reject(&ruleError{"policy", "policy", err})
+		}
+		if decision.Verdict == policy.Flagged {
+			r.Warnings = append(r.Warnings, decision)
+		}
 	}
 
 	// signed is what the signature covers: the signed attributes, or the
 	// content itself.
 	signed := si.SignedAttributesDER()
-	if signed == nil {
-		// RFC 5652 5.3: signed attributes are required for any content type
-		// other than id-data.
-		if !v.sd.ContentType.Equal(OIDData) {
-			return reject(fail("attributes", "RFC 5652 5.3", errs.ErrFormat, "signed attributes are required for this content type"))
+	switch {
+	case signed != nil:
+		if e := v.checkAttributes(what, si, hash); e != nil {
+			return reject(e)
 		}
-	} else if e := v.checkAttributes(si, hash, d); e != nil {
-		return reject(e)
+	case what.contentType == nil:
+	// RFC 5652 5.3: signed attributes are required for any content type
+	// other than id-data.
+	case !what.contentType.Equal(OIDData):
+		return reject(fail("attributes", "RFC 5652 5.3", errs.ErrFormat, "signed attributes are required for this content type"))
+	case d.isAttributeSet():
+		return reject(fail("stripped-attributes", "RFC 5652 5.4", errs.ErrTampered,
+			"the content is a set of signed attributes: this can be another message's signature"))
 	}
 
 	if len(candidates) == 0 {
@@ -590,7 +469,8 @@ func (r *SignerResult) setCertificate(c *pkix.Certificate) {
 }
 
 // checkAttributes applies RFC 5652 5.3 and 11 to the signed attributes.
-func (v *verifier) checkAttributes(si *SignerInfo, hash crypto.Hash, d *digests) *ruleError {
+func (v *verifier) checkAttributes(what subject, si *SignerInfo, hash crypto.Hash) *ruleError {
+	d := what.d
 	seen := make(map[string]bool, len(si.SignedAttributes))
 	for _, a := range si.SignedAttributes {
 		t := a.Type.String()
@@ -615,14 +495,21 @@ func (v *verifier) checkAttributes(si *SignerInfo, hash crypto.Hash, d *digests)
 		return e, nil
 	}
 
-	ct, e := one(OIDAttributeContentType, "content-type", "RFC 5652 11.1")
-	if e != nil {
-		return e
-	}
-	if t, err := ct.OID(); err != nil || !ct.IsUniversal(der.TagOID) {
-		return fail("content-type", "RFC 5652 11.1", errs.ErrFormat, "malformed value")
-	} else if !t.Equal(v.sd.ContentType) {
-		return fail("content-type", "RFC 5652 11.1", errs.ErrTampered, "does not match the content type of the message")
+	if what.contentType == nil {
+		// RFC 5652 11.4: a countersignature has no content type.
+		if _, ok := si.SignedAttribute(OIDAttributeContentType); ok {
+			return fail("content-type", "RFC 5652 11.4", errs.ErrFormat, "a countersignature must not have this attribute")
+		}
+	} else {
+		ct, e := one(OIDAttributeContentType, "content-type", "RFC 5652 11.1")
+		if e != nil {
+			return e
+		}
+		if t, err := ct.OID(); err != nil || !ct.IsUniversal(der.TagOID) {
+			return fail("content-type", "RFC 5652 11.1", errs.ErrFormat, "malformed value")
+		} else if !t.Equal(what.contentType) {
+			return fail("content-type", "RFC 5652 11.1", errs.ErrTampered, "does not match the content type of the message")
+		}
 	}
 
 	md, e := one(OIDAttributeMessageDigest, "message-digest", "RFC 5652 11.2")
@@ -691,7 +578,7 @@ func checkAlgorithmProtection(p der.Element, si *SignerInfo) *ruleError {
 
 // checkSigningCertificate requires the ESS attribute, when present, to name
 // the certificate (RFC 2634 5.4, RFC 5035).
-func checkSigningCertificate(si *SignerInfo, c *pkix.Certificate) *ruleError {
+func (v *verifier) checkSigningCertificate(si *SignerInfo, c *pkix.Certificate) *ruleError {
 	const rule, ref = "signing-certificate", "RFC 5035"
 	bad := fail(rule, ref, errs.ErrFormat, "malformed value")
 	for _, version := range []struct {
@@ -732,6 +619,9 @@ func checkSigningCertificate(si *SignerInfo, c *pkix.Certificate) *ruleError {
 			if hash, known = digestHash(a); !known {
 				return fail(rule, ref, errs.ErrUnsupported, "certificate hash algorithm not supported")
 			}
+			if err := v.policy.Check(policy.HashAlgorithm(hash), policy.Verify, v.at).Err(); err != nil {
+				return &ruleError{"policy", "policy", err}
+			}
 			id = id[1:]
 		}
 		if len(id) == 0 || !id[0].IsUniversal(der.TagOctetString) || id[0].Constructed {
@@ -749,60 +639,29 @@ func checkSigningCertificate(si *SignerInfo, c *pkix.Certificate) *ruleError {
 func (v *verifier) checkSignature(si *SignerInfo, c *pkix.Certificate, s scheme, signed []byte, d *digests) (policy.Decision, *ruleError) {
 	var none policy.Decision
 	const rule, ref = "signature", "RFC 5652 5.6"
-	if e := checkSigningCertificate(si, c); e != nil {
+	if e := v.checkSigningCertificate(si, c); e != nil {
 		return none, e
 	}
-	key, err := c.PublicKey.Key()
+	key, err := certificateKey(c)
 	if err != nil {
 		return none, &ruleError{rule, ref, err}
 	}
-	decision := v.policy.CheckKey(key, policy.Verify, v.at)
+	decision := v.policy.CheckKey(key.pub, policy.Verify, v.at)
 	if err := decision.Err(); err != nil {
 		return none, &ruleError{"policy", "policy", err}
 	}
-
-	// sum is the digest of what is signed, for the schemes that sign a digest.
-	sum := func() ([]byte, *ruleError) {
-		if signed != nil {
-			h := s.hash.New()
-			h.Write(signed)
-			return h.Sum(nil), nil
-		}
-		if b, ok := d.sum(s.hash); ok {
-			return b, nil
-		}
-		return nil, fail(rule, "RFC 5652 5.1", errs.ErrFormat, "the digest algorithm is not listed ahead of the content")
+	if !s.fits(key.pub) {
+		return none, fail(rule, ref, errs.ErrWrongKey, "the certificate key does not fit the signature algorithm")
+	}
+	if !key.allows(s) {
+		return none, fail(rule, "RFC 4055 3.3", errs.ErrWrongKey, "the certificate key does not allow this signature algorithm")
 	}
 
-	valid := false
-	switch pub := key.(type) {
-	case *rsa.PublicKey:
-		if s.kind != kindRSA && s.kind != kindPSS {
-			return none, fail(rule, ref, errs.ErrWrongKey, "the certificate key does not fit the signature algorithm")
-		}
-		digest, e := sum()
-		if e != nil {
-			return none, e
-		}
-		if s.kind == kindPSS {
-			valid = rsa.VerifyPSS(pub, s.hash, digest, si.Signature, &rsa.PSSOptions{SaltLength: s.salt, Hash: s.hash}) == nil
-		} else {
-			valid = rsa.VerifyPKCS1v15(pub, s.hash, digest, si.Signature) == nil
-		}
-	case *ecdsa.PublicKey:
-		if s.kind != kindECDSA {
-			return none, fail(rule, ref, errs.ErrWrongKey, "the certificate key does not fit the signature algorithm")
-		}
-		digest, e := sum()
-		if e != nil {
-			return none, e
-		}
-		valid = ecdsa.VerifyASN1(pub, digest, si.Signature)
-	case ed25519.PublicKey:
-		if s.kind != kindEd25519 {
-			return none, fail(rule, ref, errs.ErrWrongKey, "the certificate key does not fit the signature algorithm")
-		}
-		message := signed
+	// message is the digest of what is signed, or for Ed25519 the signed
+	// octets themselves.
+	message := signed
+	switch {
+	case s.kind == kindEd25519:
 		if message == nil {
 			if !d.held {
 				return none, fail(rule, "RFC 8419 3", errs.ErrUnsupported,
@@ -815,14 +674,76 @@ func (v *verifier) checkSignature(si *SignerInfo, c *pkix.Certificate, s scheme,
 			}
 			message = d.content
 		}
-		valid = ed25519.Verify(pub, message, si.Signature)
+		if _, ok := key.pub.(ed25519.PublicKey); !ok {
+			return none, fail(rule, ref, errs.ErrUnsupported, "key type not supported")
+		}
+	case signed != nil:
+		h := s.hash.New()
+		h.Write(signed)
+		message = h.Sum(nil)
 	default:
-		return none, fail(rule, ref, errs.ErrUnsupported, "key type not supported")
+		sum, ok := d.sum(s.hash)
+		if !ok {
+			return none, fail(rule, "RFC 5652 5.1", errs.ErrFormat, "the digest algorithm is not listed ahead of the content")
+		}
+		message = sum
 	}
-	if !valid {
+	if !s.verify(key.pub, message, si.Signature) {
 		return none, fail(rule, ref, errs.ErrTampered, "the signature is not valid for this key")
 	}
 	return decision, nil
+}
+
+// maxCountersignatureDepth is how many countersignatures of countersignatures
+// are followed.
+const maxCountersignatureDepth = 4
+
+// checkCountersignatures judges the countersignatures over one signer, and
+// those over them, without recursion. Only a limit makes it fail.
+func (v *verifier) checkCountersignatures(index int, signer *SignerResult, trust bool) error {
+	type target struct {
+		r     *SignerResult
+		depth int
+	}
+	todo := []target{{signer, 1}}
+	for len(todo) > 0 {
+		t := todo[0]
+		todo = todo[1:]
+		// RFC 5652 11.4: the attribute may occur several times, each with
+		// several values.
+		for _, a := range t.r.Signer.UnsignedAttributes {
+			if !a.Type.Equal(OIDAttributeCountersignature) {
+				continue
+			}
+			for _, value := range a.Values {
+				if v.countersignatures--; v.countersignatures < 0 {
+					return limited("countersignature count")
+				}
+				var r *SignerResult
+				si, err := v.parseCountersignature(value)
+				switch {
+				case err != nil:
+					r = &SignerResult{SignatureError: &SignerError{index, true, "countersignature", "RFC 5652 11.4", err}}
+				case t.depth > maxCountersignatureDepth:
+					r = &SignerResult{Signer: si, SignatureError: &SignerError{index, true, "countersignature", "RFC 5652 11.4", limited("countersignature depth")}}
+				default:
+					d := &digests{content: t.r.Signer.Signature, held: true}
+					r = v.signer(subject{index: index, d: d}, si, trust)
+					todo = append(todo, target{r, t.depth + 1})
+				}
+				t.r.Countersignatures = append(t.r.Countersignatures, r)
+			}
+		}
+	}
+	return nil
+}
+
+func (v *verifier) parseCountersignature(value []byte) (*SignerInfo, error) {
+	e, err := derOptions(v.limits).Decode(value)
+	if err != nil {
+		return nil, err
+	}
+	return parseSignerInfo(e, v.limits)
 }
 
 // checkChain fills in the trust part of r.
@@ -881,7 +802,7 @@ func (sd *SignedData) VerifyDetached(content io.Reader, opts *VerifyOptions) (*R
 	}
 	v := newVerifier(opts)
 	d := &digests{sums: map[crypto.Hash][]byte{}}
-	hold := false
+	hold, bare := false, false
 	var hashes hashSet
 	for _, si := range sd.Signers {
 		h, ok := digestHash(si.DigestAlgorithm)
@@ -889,11 +810,16 @@ func (sd *SignedData) VerifyDetached(content io.Reader, opts *VerifyOptions) (*R
 			continue // reported for that signer
 		}
 		hashes.add(h)
-		if si.signedAttrs == nil && si.SignatureAlgorithm.Algorithm.Equal(oidEd25519) {
-			hold = true
+		if si.signedAttrs == nil {
+			bare = true
+			hold = hold || si.SignatureAlgorithm.Algorithm.Equal(oidEd25519)
 		}
 	}
 	w := hashes.writer()
+	if bare && !hold {
+		d.attrs = &attrSetDetector{}
+		w = io.MultiWriter(w, d.attrs)
+	}
 	var held bytes.Buffer
 	if hold {
 		limit := v.limits.MaxContentSize
