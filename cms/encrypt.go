@@ -639,7 +639,10 @@ func (e *encryption) encryptContent(dst io.Writer, content io.Reader) (tag []byt
 }
 
 func (e *encryption) outerType() asn1.ObjectIdentifier {
-	if e.cipher.aead {
+	switch {
+	case e.recipients == nil:
+		return OIDEncryptedData
+	case e.cipher.aead:
 		return OIDAuthEnvelopedData
 	}
 	return OIDEnvelopedData
@@ -652,11 +655,13 @@ func (e *encryption) head(b *der.Builder) {
 	} else {
 		b.Int64(int64(e.version))
 	}
-	b.Set(func(b *der.Builder) {
-		for _, r := range e.recipients {
-			b.Raw(r)
-		}
-	})
+	if e.recipients != nil {
+		b.Set(func(b *der.Builder) {
+			for _, r := range e.recipients {
+				b.Raw(r)
+			}
+		})
+	}
 }
 
 // algorithm writes the content type and the content encryption algorithm.

@@ -12,7 +12,8 @@ import (
 )
 
 // envelope holds everything of an EnvelopedData, AuthEnvelopedData,
-// EncryptedData or AuthenticatedData except the content.
+// EncryptedData, AuthenticatedData, DigestedData or CompressedData except the
+// content.
 type envelope struct {
 	outer                  asn1.ObjectIdentifier
 	version                int
@@ -23,7 +24,9 @@ type envelope struct {
 	// algorithm encrypts the content, or computes the MAC of an
 	// AuthenticatedData.
 	algorithm pkix.AlgorithmIdentifier
-	// digest is the digestAlgorithm of an AuthenticatedData.
+	// digest is the digestAlgorithm of an AuthenticatedData. In the other types
+	// that carry their content in the clear, algorithm compresses or digests
+	// it.
 	digest *pkix.AlgorithmIdentifier
 
 	// What follows the content. authDER is the received encoding of the
@@ -80,12 +83,12 @@ func openEnvelope(msg io.Reader, l policy.Limits, types ...asn1.ObjectIdentifier
 	if r.version, err = versionOf(e, "message"); err != nil {
 		return nil, err
 	}
-	if !r.outer.Equal(OIDEncryptedData) {
+	if r.outer.Equal(OIDEnvelopedData) || r.outer.Equal(OIDAuthEnvelopedData) || r.outer.Equal(OIDAuthenticatedData) {
 		if err := r.readRecipients(); err != nil {
 			return nil, err
 		}
 	}
-	if r.outer.Equal(OIDAuthenticatedData) {
+	if r.outer.Equal(OIDAuthenticatedData) || r.outer.Equal(OIDDigestedData) || r.outer.Equal(OIDCompressedData) {
 		return r, r.openEncapsulated()
 	}
 	return r, r.openEncrypted()
@@ -154,8 +157,8 @@ func (r *envelopeReader) openEncrypted() error {
 	return nil
 }
 
-// openEncapsulated reads the algorithms of an AuthenticatedData and enters its
-// EncapsulatedContentInfo (RFC 5652 9.1).
+// openEncapsulated reads the algorithms of an AuthenticatedData, DigestedData
+// or CompressedData and enters its EncapsulatedContentInfo (RFC 5652 5.2).
 func (r *envelopeReader) openEncapsulated() error {
 	s := r.s
 	var err error
@@ -166,7 +169,7 @@ func (r *envelopeReader) openEncapsulated() error {
 	if err != nil {
 		return err
 	}
-	if h.Is(der.ClassContext, 1) {
+	if h.Is(der.ClassContext, 1) && r.outer.Equal(OIDAuthenticatedData) {
 		// digestAlgorithm [1] IMPLICIT DigestAlgorithmIdentifier.
 		e, err := s.buffer()
 		if err != nil {
@@ -329,6 +332,9 @@ func (r *envelopeReader) setTrailer(f []der.Element) error {
 				err = optional(3, &r.otherAttributes)
 			}
 		}
+	case r.outer.Equal(OIDDigestedData):
+		err = mac() // the digest
+	case r.outer.Equal(OIDCompressedData):
 	default:
 		err = optional(1, &r.otherAttributes)
 	}

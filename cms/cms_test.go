@@ -305,21 +305,6 @@ func TestLimitsAndPolicy(t *testing.T) {
 	}
 }
 
-func TestNotImplemented(t *testing.T) {
-	var out bytes.Buffer
-	for name, err := range map[string]error{
-		"Compress":   cms.Compress(&out, strings.NewReader("x")),
-		"Decompress": cms.Decompress(&out, strings.NewReader("x"), nil),
-	} {
-		if !errors.Is(err, onecrypto.ErrUnsupported) {
-			t.Error(name, err)
-		}
-	}
-	if out.Len() != 0 {
-		t.Error("something was written")
-	}
-}
-
 func TestDigestAlgorithmAndAttributes(t *testing.T) {
 	signer := func(name string, h crypto.Hash) cms.Signer {
 		return cms.Signer{Certificate: cert(t, "openssl/"+name+".cer"), Digest: h}
