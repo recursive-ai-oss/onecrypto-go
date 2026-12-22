@@ -34,6 +34,17 @@ var (
 	ErrLimit = errs.New(errs.ErrLimit, "bcrypt-pbkdf: too many rounds")
 )
 
+// LimitError reports a round count above the limit. It matches ErrLimit.
+type LimitError struct{ Rounds, Max uint32 }
+
+// Error implements the error interface.
+func (e *LimitError) Error() string {
+	return fmt.Sprintf("%v: %d, limit %d", ErrLimit, e.Rounds, e.Max)
+}
+
+// Unwrap returns ErrLimit.
+func (e *LimitError) Unwrap() error { return ErrLimit }
+
 // Limits bounds the cost of a derivation; a zero field means the default.
 type Limits struct{ MaxRounds uint32 }
 
@@ -53,7 +64,7 @@ func (l Limits) Key(password, salt []byte, rounds uint32, keyLen int) ([]byte, e
 	case keyLen < 1 || keyLen > MaxKeyLen:
 		return nil, fmt.Errorf("%w: key length must be 1 to %d", ErrParams, MaxKeyLen)
 	case rounds > l.MaxRounds:
-		return nil, fmt.Errorf("%w: %d, limit %d", ErrLimit, rounds, l.MaxRounds)
+		return nil, &LimitError{Rounds: rounds, Max: l.MaxRounds}
 	}
 
 	hashedPassword := sha512.Sum512(password)
