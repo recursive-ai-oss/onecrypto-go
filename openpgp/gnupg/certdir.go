@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/openpgp"
 )
 
@@ -232,6 +233,7 @@ func (d *CertDir) insert(ctx context.Context, name string, c *openpgp.Certificat
 	if name == TrustRootName {
 		mode = 0o600
 	}
+	var over error // the merge's error, returned once its result is stored
 	stored, err := d.Get(name)
 	switch {
 	case err == nil:
@@ -243,10 +245,11 @@ func (d *CertDir) insert(ctx context.Context, name string, c *openpgp.Certificat
 			return malformed("certificate directory: more than one certificate in a file")
 		}
 		merged, changed, err := Merge(ring[0], c)
-		if err != nil || !changed {
+		if !changed {
 			return err
 		}
-		c = merged
+		// Over the merge's bound, its revocations are stored all the same.
+		c, over = merged, err
 	case !errors.Is(err, fs.ErrNotExist):
 		return err
 	}
@@ -270,13 +273,21 @@ func (d *CertDir) insert(ctx context.Context, name string, c *openpgp.Certificat
 	if err != nil {
 		return err
 	}
-	return whileShared(ctx, 10*time.Second, func() error { return os.Rename(tmp, path) })
+	if err := whileShared(ctx, 10*time.Second, func() error { return os.Rename(tmp, path) }); err != nil {
+		return err
+	}
+	return over
 }
 
 // Merge returns a copy of existing with what incoming, a copy of the same
 // certificate, adds: user IDs, subkeys, signatures and secret data. changed
 // reports whether it added anything. Neither argument is altered, and nothing
 // added is trusted until it is judged.
+//
+// With an error matching onecrypto.ErrLimit, merged may still be returned, with
+// changed set: it is existing with the revocations of incoming, as
+// [openpgp.Certificate.Merge] describes. [CertDir.Insert] stores it and returns
+// the error.
 func Merge(existing, incoming *openpgp.Certificate) (merged *openpgp.Certificate, changed bool, err error) {
 	var before bytes.Buffer
 	if _, err := existing.WriteTo(&before); err != nil {
@@ -289,12 +300,17 @@ func Merge(existing, incoming *openpgp.Certificate) (merged *openpgp.Certificate
 		return nil, false, err
 	}
 	merged = ring[0]
-	if err := merged.Merge(incoming); err != nil {
-		return nil, false, err
+	mergeErr := merged.Merge(incoming)
+	if mergeErr != nil && !errors.Is(mergeErr, onecrypto.ErrLimit) {
+		return nil, false, mergeErr
 	}
 	var after bytes.Buffer
 	if _, err := merged.WriteTo(&after); err != nil {
 		return nil, false, err
 	}
-	return merged, !bytes.Equal(before.Bytes(), after.Bytes()), nil
+	changed = !bytes.Equal(before.Bytes(), after.Bytes())
+	if mergeErr != nil && !changed {
+		return nil, false, mergeErr
+	}
+	return merged, changed, mergeErr
 }

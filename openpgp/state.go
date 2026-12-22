@@ -3,7 +3,10 @@ package openpgp
 import (
 	"bytes"
 	"cmp"
+	"crypto/dsa"
+	"crypto/rsa"
 	"slices"
+	"sync"
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
@@ -18,24 +21,63 @@ const maxSelfChecks = 32
 // maxUserIDs bounds the user IDs looked at for the primary one.
 const maxUserIDs = 128
 
-// markJunk notes the signatures in the holder's name on user IDs that do not
-// check, so that judging passes over them. Anyone can append a user ID with
-// any number of them to a copy, and tried in turn they would use up the
-// judge's bound and leave the whole certificate unusable. Nothing is removed.
+// junkMarks are the signatures on user IDs that are known not to check. They
+// are found once, so that goroutines may judge a certificate at the same time.
+type junkMarks struct {
+	once sync.Once
+	set  map[*packet.Signature]bool
+}
+
+// The largest RSA key whose junk is looked for: the cost of a verification
+// grows with the square of the modulus, and with the exponent.
+const (
+	maxMarkedRSABits     = 8192
+	maxMarkedRSAExponent = 1<<17 - 1
+)
+
+// junkAmong returns the signatures in the holder's name on user IDs that do not
+// check, so that judging passes over them. Anyone can append a user ID with any
+// number of them to a copy, and tried in turn they would use up the judge's
+// bound and leave the whole certificate unusable. Nothing is removed.
 //
-// Only a user ID with more signatures than the judge tries is looked at. Past
-// maxMergeChecks verifications the rest stay unmarked, and judging them fails
-// closed. Those on keys are never marked.
-func (c *Certificate) markJunk() {
-	var filter *selfFilter
+// Reading a certificate does none of this: the key is a stranger's, and so is
+// the number of signatures. It is done when a certificate is first judged, and
+// not for a key that the policy refuses or a large RSA key, whose junk then
+// counts against the judge's bound.
+func (c *Certificate) junkAmong(p *policy.Policy, now time.Time) map[*packet.Signature]bool {
+	if c.junk == nil || !slices.ContainsFunc(c.UserIDs, func(u *UserID) bool { return len(u.Signatures) > maxSelfChecks }) {
+		return nil
+	}
+	pub, err := publicKey(c.Primary.Public)
+	if err != nil {
+		return nil
+	}
+	switch k := pub.(type) {
+	case *dsa.PublicKey:
+		if p.Check(policy.DSA, policy.Verify, now).Err() != nil {
+			return nil
+		}
+	case *rsa.PublicKey:
+		if k.N.BitLen() > maxMarkedRSABits || k.E > maxMarkedRSAExponent || checkKey(p, pub, policy.Verify, now).Err() != nil {
+			return nil
+		}
+	default:
+		if checkKey(p, pub, policy.Verify, now).Err() != nil {
+			return nil
+		}
+	}
+	c.junk.once.Do(c.findJunk)
+	return c.junk.set
+}
+
+// findJunk fills c.junk. Only a user ID with more signatures than the judge
+// tries is looked at. Past maxMergeChecks verifications the rest stay
+// unmarked, and judging them fails closed. Those on keys are never marked.
+func (c *Certificate) findJunk() {
+	filter := newSelfFilter(c)
 	for _, u := range c.UserIDs {
 		if len(u.Signatures) <= maxSelfChecks {
 			continue
-		}
-		if filter == nil {
-			if filter = newSelfFilter(c); filter.pub == nil {
-				return
-			}
 		}
 		for _, s := range u.Signatures {
 			if s.Type != packet.SigCertificationRevocation && !slices.Contains(certificationTypes, s.Type) || !filter.judge.selfSignature(s) {
@@ -46,13 +88,21 @@ func (c *Certificate) markJunk() {
 			}
 			filter.checks++
 			if !filter.checksOut(s, nil, u) {
-				if c.junk == nil {
-					c.junk = map[*packet.Signature]bool{}
+				if c.junk.set == nil {
+					c.junk.set = map[*packet.Signature]bool{}
 				}
-				c.junk[s] = true
+				c.junk.set[s] = true
 			}
 		}
 	}
+}
+
+// isJunk reports whether s is known not to check.
+func (j *judge) isJunk(s *packet.Signature) bool {
+	if !j.looked {
+		j.junk, j.looked = j.cert.junkAmong(j.policy, j.now), true
+	}
+	return j.junk[s]
 }
 
 // signedKey writes what a signature over keys and user IDs covers: the primary
@@ -125,6 +175,9 @@ type judge struct {
 	now    time.Time
 	policy *policy.Policy
 	checks int
+	// junk caches junkAmong, once looked is set.
+	junk   map[*packet.Signature]bool
+	looked bool
 	// exhausted is set when maxSelfChecks signatures were tried and none was
 	// sound, so that what the holder last said is not known.
 	exhausted bool
@@ -157,7 +210,7 @@ func (j *judge) selfSignature(s *packet.Signature) bool {
 func (j *judge) inForce(sigs []*packet.Signature, sub *Key, user *UserID, types ...packet.SignatureType) *packet.Signature {
 	var list []*packet.Signature
 	for _, s := range sigs {
-		if _, ok := s.CreationTime(); ok && slices.Contains(types, s.Type) && j.selfSignature(s) && !j.cert.junk[s] {
+		if _, ok := s.CreationTime(); ok && slices.Contains(types, s.Type) && j.selfSignature(s) && !j.isJunk(s) {
 			list = append(list, s)
 		}
 	}
@@ -195,7 +248,7 @@ func (j *judge) revocation(sigs []*packet.Signature, sub *Key, user *UserID, typ
 	primary := j.cert.Primary
 	checks := 0
 	for _, s := range sigs {
-		if s.Type != typ || !j.selfSignature(s) || j.cert.junk[s] {
+		if s.Type != typ || !j.selfSignature(s) || j.isJunk(s) {
 			continue
 		}
 		// RFC 9580 5.2.3.31: superseded, retired and user ID no longer valid
@@ -255,7 +308,7 @@ func (j *judge) designations() []designation {
 					named = append(named, designation{packet.PublicKeyAlgorithm(p.Data[1]), p.Data[2:]})
 				}
 			}
-			if named == nil || !j.selfSignature(s) || j.cert.junk[s] || checks >= maxSelfChecks || len(out) >= maxDesignations {
+			if named == nil || !j.selfSignature(s) || j.isJunk(s) || checks >= maxSelfChecks || len(out) >= maxDesignations {
 				continue
 			}
 			checks++
