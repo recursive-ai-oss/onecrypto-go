@@ -37,6 +37,10 @@ type AugmentOptions struct {
 	Validation ades.VerifyOptions
 	// Password of an encrypted file.
 	Password string
+	// ChangeOptions says which changes made after the signatures of the file
+	// are accepted, as for [Verify]. From B-LT up every signature must be
+	// valid under it.
+	ChangeOptions
 }
 
 var oidSignatureTimestamp = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 14}
@@ -71,7 +75,8 @@ func Augment(ctx context.Context, file []byte, level ades.Level, opts *AugmentOp
 // empty.
 func augment(ctx context.Context, file []byte, level ades.Level, o *AugmentOptions, only string) ([]byte, error) {
 	read := &ReadOptions{Password: o.Password, MaxSignatures: o.Validation.Limits.MaxSignatures}
-	r, err := openReader(ctx, file, read)
+	b := newBudget(ctx, o.MaxSteps)
+	r, err := openReader(b, file, read)
 	if err != nil {
 		return nil, err
 	}
@@ -86,9 +91,9 @@ func augment(ctx context.Context, file []byte, level ades.Level, o *AugmentOptio
 		return file, nil
 	}
 
-	verifyOpts := &VerifyOptions{VerifyOptions: o.Validation, Password: o.Password}
+	verifyOpts := &VerifyOptions{VerifyOptions: o.Validation, Password: o.Password, ChangeOptions: o.ChangeOptions}
 	verifyOpts.AllowUnknownRevocation = false
-	v, err := verify(ctx, file, verifyOpts)
+	v, err := verify(b, file, verifyOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +112,7 @@ func augment(ctx context.Context, file []byte, level ades.Level, o *AugmentOptio
 		return nil, err
 	}
 	// The new time-stamp is held to what any other one is.
-	after, err := verify(ctx, out, verifyOpts)
+	after, err := verify(b, out, verifyOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +211,10 @@ func validationData(v *verification, only string) (ades.PDFStore, error) {
 			}
 		}
 		given, _ := judged(fields)
-		store, _ := readStore(v.reader.doc)
+		store, _ := readStore(v.reader.budget, v.reader.doc)
+		if err := v.reader.err; err != nil {
+			return ades.PDFStore{}, err
+		}
 		inner, err := ades.VerifyPAdES(given, store, &v.options)
 		if err != nil {
 			return refused(err)
@@ -230,7 +238,10 @@ func validationData(v *verification, only string) (ades.PDFStore, error) {
 // addStore appends an incremental update that adds what the security store
 // lacks, keeping what it holds (EN 319 142-1 section 5.4.2.2).
 func addStore(ctx context.Context, r *reader, data ades.PDFStore) ([]byte, error) {
-	held, _ := readStore(r.doc)
+	held, _ := readStore(r.budget, r.doc)
+	if r.err != nil {
+		return nil, r.err
+	}
 	seen := map[[32]byte]bool{}
 	for _, list := range [][][]byte{held.Certificates, held.CRLs, held.OCSPResponses} {
 		for _, b := range list {
@@ -338,7 +349,7 @@ func addDocumentTimestamp(ctx context.Context, file []byte, o *AugmentOptions) (
 	if hash != crypto.SHA256 && hash != crypto.SHA384 && hash != crypto.SHA512 {
 		return nil, "", fmt.Errorf("%w: time-stamps are asked for with SHA-256, SHA-384 or SHA-512", ErrArgument)
 	}
-	r := &reader{ctx: ctx, opts: ReadOptions{Password: o.Password}}
+	r := &reader{budget: newBudget(ctx, o.MaxSteps), opts: ReadOptions{Password: o.Password}}
 	doc, err := r.open(file, true)
 	if err != nil {
 		return nil, "", err

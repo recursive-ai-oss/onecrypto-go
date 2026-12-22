@@ -32,7 +32,7 @@ func ExampleSign() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	result, err := pdf.Verify(signed, &pdf.VerifyOptions{VerifyOptions: p.trust})
+	result, err := pdf.Verify(context.Background(), signed, &pdf.VerifyOptions{VerifyOptions: p.trust})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func ExampleVerify() {
 		log.Fatal(err)
 	}
 	// Data added after signing is always reported.
-	result, err := pdf.Verify(update(signed, "", map[int]string{4: stream("", "BT ET")}), &pdf.VerifyOptions{VerifyOptions: p.trust})
+	result, err := pdf.Verify(context.Background(), update(signed, "", map[int]string{4: stream("", "BT ET")}), &pdf.VerifyOptions{VerifyOptions: p.trust})
 	s := result.Signatures[0]
 	fmt.Println(s.Valid(), s.LaterRevisions, s.Changes[0].Kind, s.Changes[0].Allowed)
 	fmt.Println(err != nil)
@@ -70,7 +70,7 @@ func ExampleAugment() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	result, err := pdf.Verify(longer, &pdf.VerifyOptions{VerifyOptions: p.trust})
+	result, err := pdf.Verify(context.Background(), longer, &pdf.VerifyOptions{VerifyOptions: p.trust})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func ExamplePrepare() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	_, err = pdf.Verify(signed, &pdf.VerifyOptions{VerifyOptions: p.trust})
+	_, err = pdf.Verify(context.Background(), signed, &pdf.VerifyOptions{VerifyOptions: p.trust})
 	fmt.Println(err)
 	// Output:
 	// <nil>

@@ -154,7 +154,7 @@ func (p party) sign(t testing.TB, file []byte, level ades.Level, change func(*pd
 
 func (p party) verify(t testing.TB, file []byte) *pdf.Result {
 	t.Helper()
-	res, err := pdf.Verify(file, &pdf.VerifyOptions{VerifyOptions: p.trust})
+	res, err := pdf.Verify(context.Background(), file, &pdf.VerifyOptions{VerifyOptions: p.trust})
 	if res == nil {
 		t.Fatalf("verify: %v", err)
 	}
@@ -230,20 +230,19 @@ func TestAugmentAndSecondSignature(t *testing.T) {
 	if n := len(p.verify(t, file).Signatures); n != 3 {
 		t.Fatalf("%d entries after renewal", n)
 	}
-	// A second signer changes nothing about the first, whether it shows or not.
-	for _, rect := range []*onepdf.Rect{nil, {X1: 200, Y1: 100}} {
-		out := p.sign(t, file, ades.LevelB, func(o *pdf.SignOptions) { o.Rect = rect })
-		if res := p.verify(t, out); !res.AllValid() {
-			for _, s := range res.Signatures {
-				t.Log(s.Error, s.Changes)
-			}
-			t.Fatal(describe(res))
-		}
+	// An invisible second signature changes nothing about the first. One in a
+	// new visible field needs the option that names it.
+	if res := p.verify(t, p.sign(t, file, ades.LevelB, nil)); !res.AllValid() {
+		t.Fatal(describe(res))
 	}
+	visible := p.sign(t, file, ades.LevelB, func(o *pdf.SignOptions) { o.Rect = &onepdf.Rect{X1: 200, Y1: 100} })
+	refused(t, p, visible, "a visible signature was added in a new field")
+	accepted(t, p, visible, pdf.ChangeOptions{AllowNewVisibleSignatures: true})
 	// A visible signature by someone not trusted may hide signed content.
 	stranger := newParty(t)
 	shown := stranger.sign(t, file, ades.LevelB, func(o *pdf.SignOptions) { o.Rect = &onepdf.Rect{X1: 612, Y1: 792} })
-	if s := p.verify(t, shown).Signatures[0]; s.Valid() || !s.DisallowedChanges {
+	res, _ := pdf.Verify(context.Background(), shown, &pdf.VerifyOptions{VerifyOptions: p.trust, ChangeOptions: pdf.ChangeOptions{AllowNewVisibleSignatures: true}})
+	if s := res.Signatures[0]; s.Valid() || !s.DisallowedChanges {
 		t.Fatal("a visible signature by a stranger was let through")
 	}
 }
@@ -326,7 +325,7 @@ func TestLaterChanges(t *testing.T) {
 		t.Error("the added bytes were not reported")
 	}
 	// Without the analysis nothing is said for a signature with later data.
-	res, _ = pdf.Verify(update(signed, "", map[int]string{90: "<< >>"}), &pdf.VerifyOptions{VerifyOptions: p.trust, SkipChangeAnalysis: true})
+	res, _ = pdf.Verify(context.Background(), update(signed, "", map[int]string{90: "<< >>"}), &pdf.VerifyOptions{VerifyOptions: p.trust, SkipChangeAnalysis: true})
 	if res.AllValid() {
 		t.Error("valid without analysis")
 	}
@@ -380,7 +379,7 @@ func TestByteRange(t *testing.T) {
 	for _, i := range []int{20, int(r[1]) + 40, int(r[2]) + 3} {
 		out := bytes.Clone(signed)
 		out[i] ^= 1
-		if res, _ := pdf.Verify(out, &pdf.VerifyOptions{VerifyOptions: p.trust}); res.AllValid() {
+		if res, _ := pdf.Verify(context.Background(), out, &pdf.VerifyOptions{VerifyOptions: p.trust}); res.AllValid() {
 			t.Errorf("byte %d: still valid", i)
 		}
 	}
@@ -444,7 +443,7 @@ func TestTimestampOnly(t *testing.T) {
 	}
 	stamp := doc.Form().Find("Timestamp1").Dict().Ref().Number
 	catalog := fmt.Sprintf("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [%d 0 R] /SigFlags 3 >> >>", stamp)
-	res, err := pdf.Verify(update(file, "", map[int]string{1: catalog}), &pdf.VerifyOptions{VerifyOptions: p.trust})
+	res, err := pdf.Verify(context.Background(), update(file, "", map[int]string{1: catalog}), &pdf.VerifyOptions{VerifyOptions: p.trust})
 	if !errors.Is(err, pdf.ErrNoSignatures) || res == nil || len(res.Signatures) != 1 || res.AllValid() {
 		t.Fatal(res, err)
 	}
@@ -476,8 +475,8 @@ func TestRefusals(t *testing.T) {
 	}), pdf.ErrTimestamp)
 	_, err := pdf.Augment(ctx, plain(), ades.LevelT, &pdf.AugmentOptions{Timestamper: p.stamps})
 	check("unsigned", err, pdf.ErrUnsupportedFile)
-	_, err = pdf.Verify(plain(), nil)
+	_, err = pdf.Verify(context.Background(), plain(), nil)
 	check("no signatures", err, pdf.ErrNoSignatures)
-	_, err = pdf.Verify([]byte("not a PDF"), nil)
+	_, err = pdf.Verify(context.Background(), []byte("not a PDF"), nil)
 	check("not a PDF", err, onecrypto.ErrFormat)
 }

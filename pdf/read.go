@@ -70,7 +70,9 @@ func (f *Field) DocumentTimestamp() bool { return f.SubFilter == ades.SubFilterD
 
 // reader is an open file and its signatures.
 type reader struct {
-	ctx    context.Context
+	*budget
+	// forms caches the form of each view of the file.
+	forms  map[*onepdf.Document]*onepdf.AcroForm
 	file   []byte
 	opts   ReadOptions
 	doc    *onepdf.Document
@@ -91,8 +93,8 @@ func (r *reader) open(data []byte, edit bool) (*onepdf.Document, error) {
 	return doc, fromPDF(err)
 }
 
-func openReader(ctx context.Context, file []byte, opts *ReadOptions) (*reader, error) {
-	r := &reader{ctx: ctx, file: file, revisions: map[int64]*onepdf.Document{}}
+func openReader(b *budget, file []byte, opts *ReadOptions) (*reader, error) {
+	r := &reader{budget: b, file: file, revisions: map[int64]*onepdf.Document{}, forms: map[*onepdf.Document]*onepdf.AcroForm{}}
 	if opts != nil {
 		r.opts = *opts
 	}
@@ -103,15 +105,19 @@ func openReader(ctx context.Context, file []byte, opts *ReadOptions) (*reader, e
 	if r.doc, err = r.open(file, false); err != nil {
 		return nil, err
 	}
-	signed, err := signatureFields(r.doc, r.opts.MaxSignatures)
+	signed, err := r.signatureFields(r.opts.MaxSignatures)
 	if err != nil {
 		return nil, err
 	}
 	for _, s := range signed {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		// Each is read through its whole Contents string.
+		if !r.charge(1 + len(s.value.Keys())) {
+			break
 		}
 		r.fields = append(r.fields, r.read(s))
+	}
+	if r.err != nil {
+		return nil, r.err
 	}
 	// In the order they were made.
 	slices.SortStableFunc(r.fields, func(a, b *Field) int { return cmp.Compare(a.RevisionEnd, b.RevisionEnd) })
@@ -125,13 +131,26 @@ type signedField struct {
 	field, value *onepdf.Dict
 }
 
-func signatureFields(doc *onepdf.Document, max int) ([]signedField, error) {
-	form := doc.Form()
+// form returns the form of a view of the file, read once.
+func (r *reader) form(doc *onepdf.Document) *onepdf.AcroForm {
+	f, ok := r.forms[doc]
+	if !ok {
+		f = doc.Form()
+		r.forms[doc] = f
+	}
+	return f
+}
+
+func (r *reader) signatureFields(max int) ([]signedField, error) {
+	form := r.form(r.doc)
 	if form == nil {
 		return nil, nil
 	}
 	var out []signedField
 	for f := range form.All() {
+		if !r.step() {
+			return nil, r.err
+		}
 		if f.Kind() != onepdf.FieldSignature {
 			continue
 		}
@@ -208,7 +227,7 @@ func (r *reader) read(s signedField) *Field {
 		return f
 	}
 	f.signed = signed
-	form := signed.Form()
+	form := r.form(signed)
 	if form == nil {
 		f.Err = unreliable("the signed revision has no form")
 		return f
@@ -308,7 +327,7 @@ func parseDate(s string) time.Time {
 // were made, without verifying anything.
 func Signatures(file []byte, opts *ReadOptions) (fields []*Field, err error) {
 	defer guard(&err)
-	r, err := openReader(context.Background(), file, opts)
+	r, err := openReader(newBudget(context.Background(), 0), file, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -324,18 +343,33 @@ const (
 // readStore returns the validation data of the newest document security store
 // (EN 319 142-1 section 5.4). An entry that cannot be read is returned empty,
 // which the verifier treats as data it could not read.
-func readStore(doc *onepdf.Document) (store ades.PDFStore, present bool) {
+func readStore(b *budget, doc *onepdf.Document) (store ades.PDFStore, present bool) {
 	dss := doc.Catalog().Dict("DSS")
 	if dss == nil {
 		return store, false
 	}
 	seen := map[int]bool{}
 	total, count, over := 0, 0, false
-	take := func(to *[][]byte, items *onepdf.Array) {
-		if items == nil || over {
+	// An array that several entries name is taken once.
+	taken := map[onepdf.Ref]bool{}
+	take := func(to *[][]byte, d *onepdf.Dict, key string) {
+		if over || !b.charge(1) {
+			return
+		}
+		if ref, ok := d.Raw(key).(onepdf.Ref); ok {
+			if taken[ref] {
+				return
+			}
+			taken[ref] = true
+		}
+		items := d.Array(key)
+		if items == nil {
 			return
 		}
 		for i := range items.Len() {
+			if !b.charge(1) {
+				return
+			}
 			if ref, ok := items.Raw(i).(onepdf.Ref); ok {
 				if seen[ref.Number] {
 					continue
@@ -357,18 +391,18 @@ func readStore(doc *onepdf.Document) (store ades.PDFStore, present bool) {
 			*to = append(*to, data)
 		}
 	}
-	take(&store.Certificates, dss.Array("Certs"))
-	take(&store.CRLs, dss.Array("CRLs"))
-	take(&store.OCSPResponses, dss.Array("OCSPs"))
+	take(&store.Certificates, dss, "Certs")
+	take(&store.CRLs, dss, "CRLs")
+	take(&store.OCSPResponses, dss, "OCSPs")
 	if vri := dss.Dict("VRI"); vri != nil {
 		for i, k := range vri.Keys() {
-			if i == maxStoreItems || over {
+			if i == maxStoreItems || over || !b.charge(1) {
 				break
 			}
 			if d := vri.Dict(k); d != nil {
-				take(&store.Certificates, d.Array("Cert"))
-				take(&store.CRLs, d.Array("CRL"))
-				take(&store.OCSPResponses, d.Array("OCSP"))
+				take(&store.Certificates, d, "Cert")
+				take(&store.CRLs, d, "CRL")
+				take(&store.OCSPResponses, d, "OCSP")
 			}
 		}
 	}

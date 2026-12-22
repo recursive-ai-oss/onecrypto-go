@@ -36,7 +36,7 @@ func (p party) lifecycle(t *testing.T, file []byte, password string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := pdf.Verify(file, &pdf.VerifyOptions{VerifyOptions: p.trust, Password: password})
+	res, err := pdf.Verify(context.Background(), file, &pdf.VerifyOptions{VerifyOptions: p.trust, Password: password})
 	if err != nil {
 		for _, s := range res.Signatures {
 			t.Log(s.Field, s.Error, s.Changes)
@@ -117,7 +117,7 @@ func TestFields(t *testing.T) {
 		"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Amount) /Rect [10 100 200 130] /P 3 0 R >>")
 	first := p.sign(t, file, ades.LevelB, nil)
 	filled := "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Amount) /Rect [10 100 200 130] /P 3 0 R /V (5) >>"
-	p.expect(t, update(first, "", map[int]string{6: filled}), "Signature1:valid:B-B")
+	accepted(t, p, update(first, "", map[int]string{6: filled}), pdf.ChangeOptions{AllowFormFilling: true})
 	second := p.sign(t, first, ades.LevelB, func(o *pdf.SignOptions) { o.Field = "Second" })
 	p.expect(t, second, "Signature1:valid:B-B Second:valid:B-B")
 
@@ -126,7 +126,7 @@ func TestFields(t *testing.T) {
 
 	locked := p.sign(t, file, ades.LevelB, func(o *pdf.SignOptions) { o.Lock = &lockAll })
 	p.expect(t, locked, "Signature1:valid:B-B")
-	p.expect(t, update(locked, "", map[int]string{6: filled}), "Signature1:invalid:B-B")
+	refused(t, p, update(locked, "", map[int]string{6: filled}), "a locked field", pdf.ChangeOptions{AllowFormFilling: true})
 }
 
 var lockAll = sign.FieldLock{Action: sign.LockAll}
