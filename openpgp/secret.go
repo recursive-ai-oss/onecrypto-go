@@ -13,7 +13,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"hash"
-	"io"
 	"math/big"
 	"slices"
 
@@ -391,86 +390,6 @@ func unprefixed(b []byte, size int) []byte {
 		return b[1:]
 	}
 	return b
-}
-
-// lockSecret sets the secret data of s to fields, encrypted under the
-// passphrase, or plain when there is none. Version 6 keys use Argon2 and OCB
-// (RFC 9580 3.7.2.1), version 4 keys the iterated SHA-256 and CFB that every
-// implementation reads.
-func lockSecret(s *packet.SecretKey, fields, pass []byte, random io.Reader) error {
-	p := &s.Protection
-	*p = packet.Protection{}
-	if pass == nil {
-		s.Data = slices.Clone(fields)
-		if s.Version != 6 {
-			sum := checksum(fields)
-			s.Data = append(s.Data, byte(sum>>8), byte(sum))
-		}
-		return nil
-	}
-	if len(pass) == 0 {
-		return errs.New(errs.ErrPassphrase, "openpgp: an empty passphrase protects nothing; pass nil for no protection")
-	}
-	if s.Version < 4 {
-		return unsupported("protecting a version 3 key")
-	}
-	p.Cipher = packet.AES256
-	var err error
-	if s.Version >= 5 {
-		p.Usage, p.AEAD = 253, packet.OCB
-		kind := packet.S2KArgon2
-		if s.Version == 5 {
-			kind = packet.S2KIterated
-		}
-		if p.S2K, err = newS2K(kind, 0xff, random); err != nil {
-			return err
-		}
-		p.IV = make([]byte, p.AEAD.NonceSize())
-	} else {
-		p.Usage = 254
-		if p.S2K, err = newS2K(packet.S2KIterated, 0xff, random); err != nil {
-			return err
-		}
-		p.IV = make([]byte, p.Cipher.BlockSize())
-	}
-	if _, err := io.ReadFull(random, p.IV); err != nil {
-		return err
-	}
-	derived, err := (&budget{}).deriveKey(p.S2K, pass, keySize(p.Cipher))
-	if err != nil {
-		return err
-	}
-	defer clear(derived)
-	if p.Usage == 253 {
-		a, ad, err := secretAEAD(s, derived, s.Version == 5)
-		if err != nil {
-			return err
-		}
-		s.Data = a.Seal(nil, p.IV, fields, ad)
-		return nil
-	}
-	block, err := modernBlock(p.Cipher, derived)
-	if err != nil {
-		return err
-	}
-	sum := sha1.Sum(fields)
-	s.Data = append(slices.Clone(fields), sum[:]...)
-	//lint:ignore SA1019 OpenPGP defines its data in CFB mode
-	cipher.NewCFBEncrypter(block, p.IV).XORKeyStream(s.Data, s.Data)
-	return nil
-}
-
-// newS2K returns a specifier with a fresh salt: Argon2id with the second
-// parameters of RFC 9106 4, or iterated SHA-256 with the coded count.
-func newS2K(kind, count uint8, random io.Reader) (*packet.S2K, error) {
-	s := &packet.S2K{Type: kind}
-	if kind == packet.S2KArgon2 {
-		s.Salt, s.Passes, s.Parallelism, s.MemoryExponent = make([]byte, 16), 3, 4, 16
-	} else {
-		s.Salt, s.Hash, s.Count = make([]byte, 8), packet.SHA256, count
-	}
-	_, err := io.ReadFull(random, s.Salt)
-	return s, err
 }
 
 func hkdfKey(h func() hash.Hash, secret, salt, info []byte, n int) ([]byte, error) {

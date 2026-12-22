@@ -5,7 +5,7 @@ package openpgp
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/des" //lint:ignore SA1019 old data is still read, never written
+	"crypto/des"
 	"time"
 
 	"recursiveai.org/go/onecrypto/camellia"
