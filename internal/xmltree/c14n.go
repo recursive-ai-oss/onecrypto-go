@@ -242,7 +242,19 @@ func (c *canon) startTag(n *Node, orphan bool) {
 				prefixes = append(prefixes, a.Prefix)
 			}
 		}
-		prefixes = append(prefixes, c.method.Prefixes...)
+		// A listed binding was written at the first element written, and
+		// changes below it only where an element declares it. Looking at no
+		// more than that keeps the cost of a long list from being paid at
+		// every element.
+		if orphan {
+			prefixes = append(prefixes, c.method.Prefixes...)
+		} else {
+			for _, ns := range n.NS {
+				if slices.Contains(c.method.Prefixes, ns.Prefix) {
+					prefixes = append(prefixes, ns.Prefix)
+				}
+			}
+		}
 	case orphan:
 		// Every namespace in scope is written unless the nearest written
 		// ancestor already has it.
