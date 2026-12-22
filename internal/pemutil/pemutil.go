@@ -45,3 +45,56 @@ func Next(data []byte) (*pem.Block, []byte, error) {
 	}
 	return block, data[end:], nil
 }
+
+// Text returns data when the PEM in it may be believed: the file is text up to
+// its first block, as a PEM file with a comment or a dump before it is. For a
+// binary file, a DER structure above all, it returns nil: a BEGIN line in there
+// is part of somebody's field or content, not a block of the file. Whether a
+// file is text or binary is decided here, once, for the whole of it.
+func Text(data []byte) []byte {
+	s := bytes.TrimPrefix(data, []byte("\ufeff"))
+	first := 0
+	if !bytes.HasPrefix(s, begin) {
+		if first = bytes.Index(s, append([]byte{'\n'}, begin...)); first < 0 {
+			return nil
+		}
+	}
+	for _, c := range s[:first] {
+		// Text holds no control characters but white space and the escape of a
+		// terminal; the lengths, versions and tags of DER are full of them.
+		if (c < 0x20 && (c < '\t' || c > '\r') && c != 0x1b) || c == 0x7f {
+			return nil
+		}
+	}
+	if sequence(s) {
+		return nil
+	}
+	return data
+}
+
+// Decode is [pem.Decode] for the whole of a file: a binary file holds no block.
+func Decode(data []byte) (*pem.Block, []byte) { return pem.Decode(Text(data)) }
+
+// sequence reports whether data is one SEQUENCE from its first octet to its
+// last, white space aside (X.690 8.1). It catches a DER file all of whose
+// octets happen to be printable.
+func sequence(data []byte) bool {
+	if len(data) < 2 || data[0] != 0x30 {
+		return false
+	}
+	if data[1] == 0x80 {
+		return true
+	}
+	header, n := 2, int(data[1])
+	if data[1] > 0x80 {
+		octets := int(data[1] & 0x7f)
+		if octets > 4 || len(data) < 2+octets {
+			return false
+		}
+		header, n = 2+octets, 0
+		for _, c := range data[2:header] {
+			n = n<<8 | int(c)
+		}
+	}
+	return n >= 0 && n <= len(data)-header && len(bytes.TrimLeft(data[header+n:], " \t\r\n\x00")) == 0
+}

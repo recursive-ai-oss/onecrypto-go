@@ -10,6 +10,7 @@ import (
 	"io"
 
 	"recursiveai.org/go/onecrypto/cms"
+	"recursiveai.org/go/onecrypto/internal/pemutil"
 	"recursiveai.org/go/onecrypto/openpgp"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -18,13 +19,13 @@ import (
 )
 
 func (f *fixer) reencrypt(data []byte) error {
-	if a, err := packet.DecodeArmor(data, nil); err == nil {
-		if a.Type != "PGP MESSAGE" {
+	if a := armorOf(data); a != nil {
+		if a.Type != "PGP MESSAGE" || !binaryPGP(a.Data) {
 			return refuse(UnsupportedInput, "not an encrypted message")
 		}
-		return f.reencryptPGP(data, true)
+		return f.reencryptPGP(a.Data, true)
 	}
-	if len(data) > 0 && data[0]&0x80 != 0 {
+	if binaryPGP(data) {
 		return f.reencryptPGP(data, false)
 	}
 	return f.reencryptCMS(data)
@@ -33,7 +34,7 @@ func (f *fixer) reencrypt(data []byte) error {
 func (f *fixer) reencryptCMS(data []byte) error {
 	var label string
 	msg := data
-	if b, _ := pem.Decode(data); b != nil {
+	if b, _ := pemutil.Decode(data); b != nil {
 		if b.Type != "CMS" && b.Type != "PKCS7" {
 			return refuse(UnsupportedInput, "not an encrypted message")
 		}
@@ -239,7 +240,7 @@ func pgpRecipientKinds(message []byte, armored bool) (safe, classical bool, err 
 // post-quantum host or user key type, so Ed25519 is as far as one can go.
 // OpenPGP keys go to the post-quantum types, see rotatePGP.
 func (f *fixer) rotate(data []byte) error {
-	if a, err := packet.DecodeArmor(data, nil); err == nil && a.Type != "" || len(data) > 0 && data[0]&0x80 != 0 {
+	if a := armorOf(data); a != nil || binaryPGP(data) {
 		return f.rotatePGP(data)
 	}
 	if f.q.Target != "" && f.q.Target != "ed25519" {
@@ -250,7 +251,7 @@ func (f *fixer) rotate(data []byte) error {
 		return err
 	}
 	comment := ""
-	if b, _ := pem.Decode(data); b != nil && b.Type == "OPENSSH PRIVATE KEY" {
+	if b, _ := pemutil.Decode(data); b != nil && b.Type == "OPENSSH PRIVATE KEY" {
 		old, err := sshkey.ParsePrivateKey(data, f.q.Password)
 		if err != nil {
 			return &FixError{UnsupportedInput, err}

@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 
+	"recursiveai.org/go/onecrypto/internal/pemutil"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -24,6 +25,9 @@ func (in *invocation) material() (data []byte, blockType string, legacy bool, er
 		return nil, "", false, err
 	}
 	if len(data) > 0 && data[0]&0x80 == 0 {
+		if pemutil.Text(data) == nil {
+			return nil, "", false, fail(exitBadData, "neither OpenPGP packets nor armor")
+		}
 		a, err := packet.DecodeArmor(data, nil)
 		if err != nil {
 			return nil, "", false, as(exitBadData, err)

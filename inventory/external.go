@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/pemutil"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -155,6 +156,7 @@ func (r *Report) AddSystemRoots(ctx context.Context) error {
 			r.Issues = append(r.Issues, Issue{location, Unreadable, reason(err)})
 			continue
 		}
+		data = pemutil.Text(data)
 		for n := 1; len(seen) < maxSystemRoots; n++ {
 			var b *pem.Block
 			if b, data = pem.Decode(data); b == nil {

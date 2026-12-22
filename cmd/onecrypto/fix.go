@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"recursiveai.org/go/onecrypto/internal/pemutil"
 	"recursiveai.org/go/onecrypto/inventory"
 	"recursiveai.org/go/onecrypto/online"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -30,7 +31,7 @@ func (e *environment) certificates(name string) ([]*pkix.Certificate, error) {
 		return nil, err
 	}
 	var out []*pkix.Certificate
-	for rest := data; ; {
+	for rest := pemutil.Text(data); ; {
 		var b *pem.Block
 		if b, rest = pem.Decode(rest); b == nil {
 			break
@@ -81,7 +82,7 @@ signature, needs -force. -password-file also opens an encrypted PDF file.
 -acme reissues a certificate by ordering one for the same DNS names and
 addresses from an ACME authority, in place of -ca. Its http-01 challenges are
 answered by writing below -acme-webroot, which -apply needs, as it needs
--agree-tos. Without -apply nothing is sent. The key is the one -to or -policy
+-agree-tos. Without -apply nothing is sent, and the report says what is missing. The key is the one -to or -policy
 choose; when the authority does not certify it and -to was not given, ECDSA
 P-256 is used and the report says so. The account key is not kept.
 

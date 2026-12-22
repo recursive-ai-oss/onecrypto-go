@@ -14,6 +14,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/internal/pemutil"
 	"recursiveai.org/go/onecrypto/openpgp"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -106,6 +107,7 @@ func (f *fixer) acceptSigner(name string, c *pkix.Certificate, valid bool, vouch
 		return refuse(InvalidOriginal, "the original signer "+name+" is not accepted: "+why+
 			"; name the signer's certificate in VerifyCertificates, or force")
 	}
+	f.forcedSigner = true
 	f.say("this signer is not accepted (" + why + "); forced: " + f.q.Force)
 	return nil
 }
@@ -117,6 +119,7 @@ func (f *fixer) original(err error) error {
 	case f.q.Force == "":
 		return &FixError{InvalidOriginal, err}
 	default:
+		f.forcedSigner = true
 		f.say("the old signature does not verify; forced: " + f.q.Force)
 	}
 	return nil
@@ -125,7 +128,7 @@ func (f *fixer) original(err error) error {
 func (f *fixer) resignCMS(data []byte) error {
 	var label string
 	msg := data
-	if b, _ := pem.Decode(data); b != nil {
+	if b, _ := pemutil.Decode(data); b != nil {
 		if b.Type != "CMS" && b.Type != "PKCS7" {
 			return refuse(UnsupportedInput, "nothing here to sign again")
 		}
@@ -151,6 +154,13 @@ func (f *fixer) resignCMS(data []byte) error {
 	if err := f.original(verifyErr); err != nil {
 		return err
 	}
+	vouchers, err := f.signerVouchers()
+	if err != nil {
+		return err
+	}
+	if err := f.originalSigners(sd, result, vouchers); err != nil {
+		return err
+	}
 	// The names of the certificate the signature checked against.
 	var oldSigner *pkix.Certificate
 	if result != nil && len(result.Signers) > 0 {
@@ -158,14 +168,6 @@ func (f *fixer) resignCMS(data []byte) error {
 	}
 	signer, made, err := f.cmsSigner(oldSigner)
 	if err != nil {
-		return err
-	}
-	// Before anything is signed.
-	vouchers, err := f.signerVouchers()
-	if err != nil {
-		return err
-	}
-	if err := f.originalSigners(sd, result, vouchers); err != nil {
 		return err
 	}
 	signed, err := cms.SignBytes(content, []cms.Signer{signer}, &cms.SignOptions{Detached: sd.Detached,
@@ -257,6 +259,11 @@ func (f *fixer) cmsSigner(old *pkix.Certificate) (cms.Signer, *identity, error) 
 	var caKey crypto.Signer
 	var err error
 	if f.q.CACertificate != "" || f.q.CAKey != "" {
+		// Whoever wrote the file chose the certificate in it. What a CA of the
+		// caller signs comes only from one that passed every check.
+		if f.forcedSigner {
+			return none, nil, refuse(InvalidOriginal, "force does not have a CA certify a signer that was not accepted: name a signer")
+		}
 		if ca, caKey, err = f.loadCA(); err != nil {
 			return none, nil, err
 		}
@@ -272,6 +279,8 @@ func (f *fixer) cmsSigner(old *pkix.Certificate) (cms.Signer, *identity, error) 
 	if err != nil {
 		return none, nil, err
 	}
+	f.say(fmt.Sprintf("the new certificate takes the names of the signer %q, certificate SHA-256 %x",
+		old.Subject.String(), sha256.Sum256(old.Raw)))
 	signingKey := key.(crypto.Signer)
 	if ca == nil {
 		caKey = signingKey
@@ -430,11 +439,29 @@ func (f *fixer) pgpSigners(result *openpgp.Result) {
 	}
 }
 
+// binaryPGP reports whether data is binary OpenPGP rather than armor: the first
+// octet of a packet has its top bit set (RFC 9580 4.2).
+func binaryPGP(data []byte) bool { return len(data) > 0 && data[0]&0x80 != 0 }
+
+// armorOf returns the armored block of a text file, or nil. Armor inside binary
+// data, packets or anything else, is part of that data and is not looked for.
+func armorOf(data []byte) *packet.Armor {
+	data = bytes.TrimPrefix(data, []byte("\ufeff"))
+	if binaryPGP(data) || pemutil.Text(data) == nil {
+		return nil
+	}
+	a, err := packet.DecodeArmor(data, nil)
+	if err != nil {
+		return nil
+	}
+	return a
+}
+
 func isPGPSignature(data []byte) bool {
-	if a, err := packet.DecodeArmor(data, nil); err == nil {
+	if a := armorOf(data); a != nil {
 		return a.Type == "PGP SIGNATURE"
 	}
-	if len(data) == 0 || data[0]&0x80 == 0 {
+	if !binaryPGP(data) {
 		return false
 	}
 	p, err := packet.Parse(data, policy.Limits{})
@@ -450,6 +477,11 @@ func (f *fixer) keyring(name string) (openpgp.Keyring, error) {
 	data, err := f.read(name)
 	if err != nil {
 		return nil, err
+	}
+	// The reader takes anything that is not binary OpenPGP for armor, and looks
+	// for a block in it.
+	if !binaryPGP(data) && pemutil.Text(data) == nil {
+		return nil, refuse(UnsupportedInput, name+" holds no OpenPGP key")
 	}
 	ring, err := openpgp.ParseCertificates(data, f.q.Limits)
 	if err != nil {
@@ -468,8 +500,13 @@ func (f *fixer) passphraseFunc() openpgp.PassphraseFunc {
 func (f *fixer) resignPGP(data []byte) error {
 	old := data
 	armored := false
-	if a, err := packet.DecodeArmor(data, nil); err == nil {
+	if a := armorOf(data); a != nil {
 		old, armored = a.Data, true
+	}
+	// What is verified here is what is kept below, octet for octet. Armor
+	// within armor would be decoded once more by the verifier.
+	if !binaryPGP(old) {
+		return refuse(UnsupportedInput, "not an OpenPGP signature")
 	}
 	if f.q.Content == "" {
 		return refuse(MissingInput, "a detached signature needs its content")
@@ -497,7 +534,7 @@ func (f *fixer) resignPGP(data []byte) error {
 	}
 	// Every signature, not just one of them: a stranger's beside a trusted one
 	// would be carried along.
-	result, err := openpgp.VerifyDetached(bytes.NewReader(data), bytes.NewReader(content),
+	result, err := openpgp.VerifyDetached(bytes.NewReader(old), bytes.NewReader(content),
 		&openpgp.VerifyOptions{Certificates: trusted, AllSigners: true, Time: f.q.Time, Policy: f.policy})
 	if err := f.original(err); err != nil {
 		return err
