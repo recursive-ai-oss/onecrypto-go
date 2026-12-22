@@ -161,21 +161,31 @@ func (f *fixer) reissueACME(data []byte) error {
 	if bc != nil && bc.CA || usageOfCertificate(old) == Encryption {
 		return refuse(UnsupportedInput, "an ACME authority issues no CA and no encryption certificate")
 	}
+	// Nobody picked the files of a list one by one, a planted one included.
+	if f.q.listed {
+		if err := f.vouched(nil, old, true); err != nil {
+			return err
+		}
+	}
 	kept, names, err := f.orderedNames(old)
 	if err != nil {
 		return err
 	}
-	if f.q.Apply {
-		switch info, err := os.Stat(a.Webroot); {
-		case a.Order == nil:
-			return refuse(MissingInput, "nothing is given to order with")
-		case !a.AgreeToTerms:
-			return refuse(MissingInput, "the authority's terms of service are not agreed to")
-		case a.Webroot == "":
-			return refuse(MissingInput, "no web root to answer the challenges in")
-		case err != nil || !info.IsDir():
-			return refuse(MissingInput, "the web root is not a directory")
-		}
+	// What the order needs from the caller. A dry run says what is missing, so
+	// that it promises no more than the real run can do.
+	var missing string
+	switch info, err := os.Stat(a.Webroot); {
+	case a.Order == nil:
+		missing = "nothing is given to order with"
+	case !a.AgreeToTerms:
+		missing = "the authority's terms of service are not agreed to"
+	case a.Webroot == "":
+		missing = "no web root to answer the challenges in"
+	case err != nil || !info.IsDir():
+		missing = "the web root is not a directory"
+	}
+	if missing != "" && f.q.Apply {
+		return refuse(MissingInput, missing)
 	}
 	san, err := pkix.SubjectAltNameExtension(kept)
 	if err != nil {
@@ -201,7 +211,10 @@ func (f *fixer) reissueACME(data []byte) error {
 		if err := f.addReplacement(keySuffix, key); err != nil {
 			return nil, err
 		}
-		_, err = f.names()
+		paths, err := f.names()
+		if err == nil && f.q.Apply {
+			err = creatable(paths)
+		}
 		return r, err
 	}
 	request, err := prepare(key)
@@ -211,6 +224,9 @@ func (f *fixer) reissueACME(data []byte) error {
 	what := strings.Join(names, ", ") + " from " + strconv.Quote(a.DirectoryURL)
 	if !f.q.Apply {
 		f.say("would order a certificate for " + what)
+		if missing != "" {
+			f.say("applying would be refused: " + missing)
+		}
 		return nil
 	}
 	order := func(r *pkix.CertificateRequest) ([]*x509.Certificate, error) {
@@ -232,6 +248,9 @@ func (f *fixer) reissueACME(data []byte) error {
 		if f.policy.CheckKey(&fallback.PublicKey, policy.Sign, f.q.Time).Err() == nil {
 			f.report = f.report[:reported]
 			f.say("the authority does not certify the post-quantum key: the new key is ECDSA P-256, which is not post-quantum")
+			// It may have refused the request for another reason: show which.
+			answer := err.Error()
+			f.say("the authority's answer: " + strconv.Quote(answer[:min(len(answer), 500)]))
 			if request, err = prepare(fallback); err != nil {
 				return err
 			}
@@ -253,5 +272,21 @@ func (f *fixer) reissueACME(data []byte) error {
 	f.say("the chain is not validated against a trust anchor")
 	f.say("the account key is not kept: revoke the certificate with its own key")
 	f.say("the old certificate stays valid until it expires or is revoked")
+	return nil
+}
+
+// creatable reports whether the files can be made, by making and removing
+// them. A certificate is not ordered for a key that could then not be kept: the
+// order spends the authority's rate limit.
+func creatable(names []string) error {
+	for _, name := range names {
+		file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return &FixError{MissingInput, err}
+		}
+		if err := errors.Join(file.Close(), os.Remove(name)); err != nil {
+			return &FixError{MissingInput, err}
+		}
+	}
 	return nil
 }

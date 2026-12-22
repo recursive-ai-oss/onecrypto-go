@@ -3,7 +3,9 @@ package main
 // Verifying and signing the PDF files that 'fix re-sign' is given.
 
 import (
+	"cmp"
 	"context"
+	"errors"
 
 	"recursiveai.org/go/onecrypto/ades"
 	"recursiveai.org/go/onecrypto/cms"
@@ -23,6 +25,9 @@ func pdfHooks(password string) *inventory.PDF {
 			var out []inventory.PDFSignature
 			for _, s := range result.Signatures {
 				entry := inventory.PDFSignature{DocumentTimestamp: s.DocumentTimestamp}
+				if !s.Valid() {
+					entry.Err = cmp.Or(s.Error, errors.New("the signature did not pass"))
+				}
 				if s.Integrity == ades.Passed {
 					entry.Certificate = s.PKIXCertificate
 				}

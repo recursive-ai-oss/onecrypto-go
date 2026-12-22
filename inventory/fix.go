@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto"
+	"recursiveai.org/go/onecrypto/internal/pemutil"
 	"recursiveai.org/go/onecrypto/pkcs8"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/sshkey"
@@ -78,7 +79,9 @@ type Request struct {
 	// or although a CA is to sign the names of a certificate of unknown
 	// origin where that is otherwise refused: for a certificate with power
 	// over others and everything FixAll reissues. It is recorded in the
-	// result. It does not widen what is carried over.
+	// result. It does not widen what is carried over, and a CA never certifies
+	// a new identity for a signer that was accepted only because of it: name
+	// the signer then.
 	Force string
 	// Key opens an encrypted message, with KeyCertificate for CMS.
 	Key, KeyCertificate string
@@ -186,6 +189,9 @@ type fixer struct {
 	ctx    context.Context
 	q      Request
 	policy *policy.Policy
+	// forcedSigner says that an old signature, or its signer, was accepted only
+	// because of force.
+	forcedSigner bool
 	// locked says that the file being fixed holds a protected private key.
 	locked bool
 	// mode is the permissions of the file being fixed.
@@ -222,7 +228,13 @@ func (f *fixer) add(suffix string, data []byte, private bool) {
 // is reissued whoever issued it, and the report says so: check its names.
 //
 // A message or PDF file is signed again only for signers the caller vouches
-// for, see [Request.VerifyCertificates], and the report names them. Revocation
+// for, see [Request.VerifyCertificates], and the report names them. Without a
+// named signer the new one takes the names of the first of them, and the report
+// says whose. A CA certifies it only when no signer and no signature was taken
+// on force. Each signature of a PDF file is judged as of [Request.Time]; one
+// that fails and whose certificate has expired is judged as of its expiry, and
+// the report gives that date. PEM and armor are read from text files only,
+// never from inside binary ones. Revocation
 // of an old signer's certificate is not checked: do not vouch for an issuer
 // whose revoked certificates may still be in use.
 //
@@ -232,7 +244,8 @@ func (f *fixer) add(suffix string, data []byte, private bool) {
 // would vouch for what no signer signed.
 //
 // With [Request.ACME], only a certificate is reissued, and it is the authority
-// that decides whether the caller controls its names.
+// that decides whether the caller controls its names. One that [FixAll] found
+// must still be vouched for, as for a CA.
 func Fix(ctx context.Context, q Request) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -317,7 +330,7 @@ func (f *fixer) read(name string) ([]byte, error) {
 // derOf returns the content of the first PEM block with one of the labels, or
 // data itself.
 func derOf(data []byte, labels ...string) []byte {
-	for rest := data; ; {
+	for rest := pemutil.Text(data); ; {
 		var b *pem.Block
 		if b, rest = pem.Decode(rest); b == nil {
 			return data
@@ -358,7 +371,7 @@ func (f *fixer) privateKey(data []byte) (crypto.PrivateKey, bool, error) {
 		}
 		return refuse(WrongKey, "the password does not open the key")
 	}
-	b, _ := pem.Decode(data)
+	b, _ := pemutil.Decode(data)
 	if b != nil && b.Type == "OPENSSH PRIVATE KEY" {
 		h, err := sshkey.Inspect(data)
 		if err != nil {
@@ -406,7 +419,7 @@ func hasProtectedKey(data []byte) bool {
 	if pkcs8.IsEncrypted(data) {
 		return true
 	}
-	for rest := data; ; {
+	for rest := pemutil.Text(data); ; {
 		var b *pem.Block
 		if b, rest = pem.Decode(rest); b == nil {
 			return false
@@ -503,6 +516,9 @@ func (f *fixer) names() ([]string, error) {
 			name = filepath.Join(dir, stem+".private"+suffix)
 		}
 		seen[name] = true
+		if info, err := os.Stat(filepath.Dir(name)); err != nil || !info.IsDir() {
+			return nil, refuse(MissingInput, "there is no directory to write "+name+" in")
+		}
 		if _, err := os.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
 			return nil, refuse(UnsupportedInput, name+" exists, and nothing is overwritten")
 		}

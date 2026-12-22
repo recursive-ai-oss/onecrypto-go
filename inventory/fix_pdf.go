@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"recursiveai.org/go/onecrypto/cms"
@@ -23,11 +24,14 @@ import (
 // signature out, has Fix sign what the caller never vouched for.
 type PDF struct {
 	// Verify checks the signatures of file and everything done to it since,
-	// with o.Roots as the only trust anchors, and accepting an unknown
-	// revocation status. The error is nil only when every signature passes and
-	// no change to the file is one they forbid. The entries, one for each
-	// signature and document time-stamp in the order they were made, are
-	// returned whenever the file can be read, with the error too.
+	// with o.Roots as the only trust anchors, as of o.Time, and accepting an
+	// unknown revocation status. The error is nil only when every signature
+	// passes and no change to the file is one they forbid. The entries, one for
+	// each signature and document time-stamp in the order they were made, are
+	// returned whenever the file can be read, with the error too. Why an entry
+	// did not pass is its Err: [Fix] takes a failure for dealt with when it has
+	// judged every entry that has one again, so a reason that no entry carries
+	// must leave every Err nil.
 	Verify func(ctx context.Context, file []byte, o *PDFVerifyOptions) ([]PDFSignature, error)
 	// Sign returns file with a signature by signer appended as an incremental
 	// update.
@@ -54,6 +58,8 @@ type PDFSignature struct {
 	// Added, when not empty, describes a permitted change made after this
 	// signature that shows on a page: a filled field or an annotation.
 	Added string
+	// Err is why this signature did not pass, nil when it did.
+	Err error
 }
 
 // PDFSignOptions is what the new signature of a PDF file is made with.
@@ -70,34 +76,55 @@ type PDFSignOptions struct {
 // maxPDFSignatures bounds the signatures of a file that is signed again.
 const maxPDFSignatures = 64
 
-// verifyPDF verifies the old signatures. An expired certificate is the usual
-// reason to sign again, so a file that fails only for that is judged once more
-// at the last instant at which all the expired ones were still valid.
+// verifyPDF verifies the old signatures as of the time of the fix. An expired
+// certificate is the usual reason to sign again, so a signature that fails and
+// whose own certificate has expired is judged once more, at the last instant at
+// which that certificate was valid. Every other one keeps the verdict of today:
+// an earlier instant would also bring back algorithms the policy has since
+// refused, and hide later revocations.
 func (f *fixer) verifyPDF(data []byte, vouchers []*pkix.Certificate) ([]PDFSignature, error) {
-	o := PDFVerifyOptions{Time: f.q.Time, Policy: f.policy}
+	var roots []*x509.Certificate
 	for _, v := range vouchers {
 		if c, err := x509.ParseCertificate(v.Raw); err == nil {
-			o.Roots = append(o.Roots, c)
+			roots = append(roots, c)
 		}
 	}
-	first := o
-	found, err := f.q.PDF.Verify(f.ctx, bytes.Clone(data), &first)
-	if err == nil {
-		return found, nil
+	verify := func(at time.Time) ([]PDFSignature, error) {
+		o := &PDFVerifyOptions{Roots: slices.Clone(roots), Time: at, Policy: f.policy}
+		return f.q.PDF.Verify(f.ctx, bytes.Clone(data), o)
 	}
-	expired := false
-	for _, s := range found {
-		if c := s.Certificate; c != nil && !s.DocumentTimestamp && c.NotAfter.Before(o.Time) {
-			o.Time, expired = c.NotAfter, true
-		}
-	}
-	if !expired {
+	found, err := verify(f.q.Time)
+	if err == nil || len(found) > maxPDFSignatures ||
+		!slices.ContainsFunc(found, func(s PDFSignature) bool { return s.Err != nil }) {
 		return found, err
 	}
-	if again, againErr := f.q.PDF.Verify(f.ctx, bytes.Clone(data), &o); againErr == nil {
-		return again, nil
+	// One run for each instant, however many signatures expired then.
+	earlier := map[int64][]PDFSignature{}
+	judged := slices.Clone(found)
+	var remaining error
+	for i, s := range found {
+		if s.Err == nil {
+			continue
+		}
+		if c := s.Certificate; c != nil && c.NotAfter.Before(f.q.Time) {
+			again, ran := earlier[c.NotAfter.Unix()]
+			if !ran {
+				again, _ = verify(c.NotAfter)
+				earlier[c.NotAfter.Unix()] = again
+			}
+			if len(again) == len(found) && again[i].Err == nil && again[i].DocumentTimestamp == s.DocumentTimestamp &&
+				again[i].Certificate != nil && bytes.Equal(again[i].Certificate.Raw, c.Raw) {
+				judged[i] = again[i]
+				f.say(fmt.Sprintf("signature %d is judged as of %s, when its certificate expired",
+					i+1, c.NotAfter.UTC().Format(time.DateOnly)))
+				continue
+			}
+		}
+		if remaining == nil {
+			remaining = s.Err
+		}
 	}
-	return found, err
+	return judged, remaining
 }
 
 func (f *fixer) resignPDF(data []byte) error {

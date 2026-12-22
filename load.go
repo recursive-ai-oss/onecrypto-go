@@ -265,7 +265,7 @@ func (l *loader) load(data []byte) error {
 		return nil
 	}
 	l.consider("SSH wire blob: no key type name")
-	block, rest, err := pemutil.Next(data)
+	block, rest, err := pemutil.Next(pemutil.Text(data))
 	if block != nil || err != nil {
 		l.consider("PEM")
 		return l.pem(block, rest, err)

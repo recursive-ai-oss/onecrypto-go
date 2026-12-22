@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto"
+	"recursiveai.org/go/onecrypto/internal/pemutil"
 	ourmlkem "recursiveai.org/go/onecrypto/mlkem"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
@@ -288,11 +289,11 @@ func (f *fixer) issuedBy(c *pkix.Certificate, vouchers []*pkix.Certificate) bool
 const maxIssuers = 64
 
 // certificatesIn returns the CERTIFICATE blocks of a PEM file, or data itself
-// when it holds no PEM.
+// when it is binary or holds no PEM.
 func certificatesIn(data []byte) [][]byte {
 	var out [][]byte
 	blocks := false
-	for rest := data; len(out) < maxIssuers; {
+	for rest := pemutil.Text(data); len(out) < maxIssuers; {
 		var b *pem.Block
 		if b, rest = pem.Decode(rest); b == nil {
 			break
@@ -350,7 +351,7 @@ func (f *fixer) reissue(data []byte) error {
 	if f.q.ACME != nil {
 		return f.reissueACME(data)
 	}
-	if b, _ := pem.Decode(data); b != nil {
+	if b, _ := pemutil.Decode(data); b != nil {
 		switch b.Type {
 		case "CERTIFICATE":
 			return f.reissueCertificate(b.Bytes)
