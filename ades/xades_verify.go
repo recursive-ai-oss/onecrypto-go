@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"slices"
+	"sync"
 	"time"
 
 	"recursiveai.org/go/onecrypto/ades/trustlist"
@@ -158,18 +159,10 @@ func verifyDocument(d *xmldsig.Document, o *VerifyOptions) (*XAdESResult, error)
 	}
 	var first error
 	// The signatures of a document share one budget of digested octets.
-	budget := o.Limits.MaxDigested
-	if budget <= 0 {
-		budget = 1 << 30
-	}
+	budget := xmldsig.NewBudget(o.Limits)
 	for i, s := range list {
-		c := examine(d, s, o, given)
-		if x := c.out.Signature; x != nil {
-			for _, r := range x.References {
-				budget -= r.Size
-			}
-		}
-		if budget < 0 {
+		c := examine(d, s, o, given, budget)
+		if budget.Exhausted() {
 			return &XAdESResult{Document: d}, limited("digested octets")
 		}
 		if c.out.Indication != TotalPassed {
@@ -198,6 +191,7 @@ type examination struct {
 	err    error // the detail behind out.SubIndication
 	// valueFailed is set when the signature value did not verify.
 	valueFailed bool
+	budget      *xmldsig.Budget
 
 	stamps []*stamp
 }
@@ -220,9 +214,10 @@ func (c *examination) fail(i Indication, sub SubIndication, err error) {
 	}
 }
 
-// examine verifies one signature. given is the evidence of the caller.
-func examine(d *xmldsig.Document, sig xmldsig.Element, o *VerifyOptions, given *evidence) *examination {
-	c := &examination{doc: d, sig: sig, opts: o, ev: given.clone(), out: &XAdESSignature{Element: sig, BestSignatureTime: o.Time, validationTime: o.Time}}
+// examine verifies one signature. given is the evidence of the caller, and
+// budget what is left for the document.
+func examine(d *xmldsig.Document, sig xmldsig.Element, o *VerifyOptions, given *evidence, budget *xmldsig.Budget) *examination {
+	c := &examination{doc: d, sig: sig, opts: o, ev: given.clone(), budget: budget, out: &XAdESSignature{Element: sig, BestSignatureTime: o.Time, validationTime: o.Time}}
 	c.out.ID, _ = sig.Attr("", "Id")
 	c.val = newValidator(o, c.ev)
 	c.run()
@@ -450,7 +445,7 @@ func (c *examination) collect() error {
 func (c *examination) integrity() {
 	o := &xmldsig.VerifyOptions{
 		Policy: c.opts.Policy, Time: c.opts.Time, Resolver: c.opts.Resolver, Transforms: c.opts.Transforms,
-		AllowBrokenManifests: c.opts.AllowBrokenManifests,
+		AllowBrokenManifests: c.opts.AllowBrokenManifests, Budget: c.budget,
 	}
 	if c.signer != nil {
 		o.Keys = []crypto.PublicKey{c.signer.key}
@@ -556,17 +551,17 @@ func stampMethod(e xmldsig.Element) string {
 // imprintInput returns the octets a time-stamp of the kind is computed over.
 // For an archive time-stamp, position bounds the unsigned properties included.
 func (c *examination) imprintInput(kind TimestampKind, method string, position int) ([]byte, error) {
-	budget := c.opts.Limits.MaxDigested
-	if budget <= 0 {
-		budget = 1 << 30
+	// Nothing is canonicalized once the budget is spent.
+	if err := c.budget.Charge(0); err != nil {
+		return nil, err
 	}
 	var out []byte
 	add := func(b []byte, err error) error {
 		if err != nil {
 			return err
 		}
-		if int64(len(out))+int64(len(b)) > budget {
-			return limited("time-stamped octets")
+		if err := c.budget.Charge(int64(len(b))); err != nil {
+			return err
 		}
 		out = append(out, b...)
 		return nil
@@ -628,10 +623,10 @@ func (c *examination) readStamp(s *stamp, proof time.Time) error {
 	if len(tokens) > 4 {
 		return limited("time-stamp token count")
 	}
-	input, err := c.imprintInput(s.kind, stampMethod(s.element), s.position)
-	if err != nil {
-		return err
-	}
+	// The tokens are over the same octets, put together once.
+	input := sync.OnceValues(func() ([]byte, error) {
+		return c.imprintInput(s.kind, stampMethod(s.element), s.position)
+	})
 	// Several tokens are alternatives over the same data: one is enough.
 	var first error
 	for _, t := range tokens {

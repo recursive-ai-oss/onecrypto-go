@@ -89,8 +89,9 @@ func AugmentXAdES(ctx context.Context, data []byte, level Level, opts *AugmentOp
 	// The signature time, and with it the evidence time, moves as time-stamps
 	// are made, so the clock of the options must not predate them.
 	sound := make([]bool, len(before))
+	budget := xmldsig.NewBudget(a.verify.Limits)
 	for i, s := range before {
-		sound[i] = examine(d, s, &a.verify, a.given).out.Integrity == Passed
+		sound[i] = examine(d, s, &a.verify, a.given, budget).out.Integrity == Passed
 	}
 	found := false
 	for i, s := range before {
@@ -107,8 +108,9 @@ func AugmentXAdES(ctx context.Context, data []byte, level Level, opts *AugmentOp
 		return nil, formatError("no signature has this Id")
 	}
 	// Nothing that held may be broken by what was added.
+	budget = xmldsig.NewBudget(a.verify.Limits)
 	for i, s := range a.doc.Signatures() {
-		if i < len(sound) && sound[i] && examine(a.doc, s, &a.verify, a.given).out.Integrity != Passed {
+		if i < len(sound) && sound[i] && examine(a.doc, s, &a.verify, a.given, budget).out.Integrity != Passed {
 			return nil, unsupported("augmenting would break a signature of the document")
 		}
 	}
@@ -123,7 +125,7 @@ func (a *augmenter) examine() *examination {
 		o.AllowUnknownRevocation = false
 		o.Process, o.Proofs = ProcessAutomatic, nil
 	}
-	return examine(a.doc, a.doc.Signatures()[a.index], &o, a.given)
+	return examine(a.doc, a.doc.Signatures()[a.index], &o, a.given, xmldsig.NewBudget(o.Limits))
 }
 
 func (a *augmenter) raise(level Level) error {
@@ -223,7 +225,7 @@ func (a *augmenter) stamp(kind TimestampKind, level Level) error {
 	}
 	// The authority's clock is read now, after it answered.
 	c = a.examine()
-	t, err := c.val.token(der, input, c.opts.Time)
+	t, err := c.val.token(der, func() ([]byte, error) { return input, nil }, c.opts.Time)
 	if err != nil {
 		return err
 	}

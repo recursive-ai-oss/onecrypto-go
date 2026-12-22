@@ -23,7 +23,7 @@ type token struct {
 
 const maxToken = 1 << 20
 
-func (v *standardValidator) token(data, covered []byte, at time.Time) (*token, error) {
+func (v *standardValidator) token(data []byte, covered func() ([]byte, error), at time.Time) (*token, error) {
 	if len(data) > maxToken {
 		return nil, limited("time-stamp token size")
 	}
@@ -67,7 +67,13 @@ func (v *standardValidator) token(data, covered []byte, at time.Time) (*token, e
 	if err := v.opts.Policy.Check(policy.HashAlgorithm(hash), policy.Verify, at).Err(); err != nil {
 		return t, err
 	}
-	if subtle.ConstantTimeCompare(digest(hash, covered), report.Info.Digest) != 1 {
+	// Only a token that reads and verifies is worth the work of putting
+	// together what it should be over.
+	input, err := covered()
+	if err != nil {
+		return t, err
+	}
+	if subtle.ConstantTimeCompare(digest(hash, input), report.Info.Digest) != 1 {
 		return t, tampered("the time-stamp is over other data")
 	}
 	return t, nil

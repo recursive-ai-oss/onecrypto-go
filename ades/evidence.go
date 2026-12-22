@@ -25,10 +25,11 @@ type validator interface {
 	// path judges a certificate and the path to a trust anchor.
 	path(leaf *certificate, q pathQuery) pathResult
 	// token checks a time-stamp token, the signature on it and that it is over
-	// covered, under the algorithms accepted at at. It does not judge the
-	// path of the authority. The token is returned with the error when only
-	// its imprint is wrong.
-	token(der, covered []byte, at time.Time) (*token, error)
+	// what covered returns, under the algorithms accepted at at. It does not
+	// judge the path of the authority. The token is returned with the error
+	// when only its imprint is wrong. covered is called only for a token that
+	// is otherwise in order.
+	token(der []byte, covered func() ([]byte, error), at time.Time) (*token, error)
 }
 
 // Bounds on what one signature may bring along.

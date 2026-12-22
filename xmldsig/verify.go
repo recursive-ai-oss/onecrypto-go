@@ -85,7 +85,38 @@ type VerifyOptions struct {
 	// Transforms implements further transforms, by algorithm URI. The built-in
 	// ones cannot be replaced.
 	Transforms map[string]TransformFunc
+	// Budget, when set, is what this call shares with others, in place of
+	// bounds of its own.
+	Budget *Budget
 }
+
+// Budget lets several calls share the bounds that [Limits] puts on one: the
+// octets digested and canonicalized (MaxDigested), and the content of Manifest
+// entries held in Reference.Data (MaxSize). Without it each call has its own.
+// A Budget is not safe for concurrent use.
+type Budget struct{ digested, held int64 }
+
+// NewBudget returns a budget of the sizes l gives, with its defaults.
+func NewBudget(l Limits) *Budget {
+	l = l.withDefaults()
+	return &Budget{l.MaxDigested, l.MaxSize}
+}
+
+// Charge takes n octets of digesting from the budget, for work the caller does
+// on the same content. It returns an error matching onecrypto.ErrLimit when
+// more has been taken than the budget held.
+func (b *Budget) Charge(n int64) error {
+	if b.digested >= 0 {
+		b.digested -= max(n, 0)
+	}
+	if b.digested < 0 {
+		return limited("digested octets")
+	}
+	return nil
+}
+
+// Exhausted reports whether more was asked of the budget than it held.
+func (b *Budget) Exhausted() bool { return b.digested < 0 }
 
 // Reference is what was found out about one reference.
 type Reference struct {
@@ -105,7 +136,8 @@ type Reference struct {
 	// External is true when the content came from the Resolver.
 	External bool
 	// Data is exactly the octets that were digested. It is nil unless Valid,
-	// and when the content was streamed.
+	// when the content was streamed, and for Manifest entries once those of a
+	// call, or of a shared [Budget], hold Limits.MaxSize octets together.
 	Data []byte
 	// Size is the number of octets digested.
 	Size int64
@@ -135,7 +167,7 @@ func (r *Reference) Octets(methodURI string) ([]byte, error) {
 	}
 	if r.nodes == nil {
 		if r.Data == nil && r.Size > 0 {
-			return nil, unsupported("the content was streamed and is not held")
+			return nil, unsupported("the content is not held")
 		}
 		return slices.Clone(r.Data), nil
 	}
@@ -321,6 +353,7 @@ type verifier struct {
 	// entries counts the Manifest references of all signatures.
 	entries int
 	roots   *x509.CertPool
+	budget  *Budget
 }
 
 func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, error) {
@@ -343,7 +376,11 @@ func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, 
 	if len(nodes) > v.limits.MaxSignatures {
 		return res, limited("signature count")
 	}
-	v.p = processor{doc: d, resolve: v.opts.Resolver, transforms: v.opts.Transforms, budget: d.limits.MaxDigested}
+	v.budget = v.opts.Budget
+	if v.budget == nil {
+		v.budget = NewBudget(d.limits)
+	}
+	v.p = processor{doc: d, resolve: v.opts.Resolver, transforms: v.opts.Transforms, budget: v.budget.digested}
 	if len(v.opts.Roots) > 0 {
 		v.roots = x509.NewCertPool()
 		for _, c := range v.opts.Roots {
@@ -352,6 +389,7 @@ func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, 
 	}
 	for i, n := range nodes {
 		res.Signatures = append(res.Signatures, v.signature(i, n))
+		v.budget.digested = v.p.budget
 	}
 	for _, s := range res.Signatures {
 		if !s.Valid {
@@ -629,6 +667,12 @@ func (v *verifier) manifests(index int, r *Signature, sig *xmltree.Node) *ruleEr
 				} else {
 					v.warn(r, decision)
 					pe = v.reference(ref, sig, entry)
+					// Entries may name one large part many times over.
+					if n := int64(len(entry.Data)); n > v.budget.held {
+						entry.Data = nil
+					} else {
+						v.budget.held -= n
+					}
 				}
 			}
 			if pe != nil {
