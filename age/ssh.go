@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
+	"errors"
 	"math/big"
 	"slices"
 
@@ -98,7 +99,11 @@ func montgomery(pub ed25519.PublicKey) (*ecdh.PublicKey, error) {
 // edTweak is the scalar that binds the exchange to the SSH key, so that the
 // X25519 key derived from a signing key is used for nothing else.
 func edTweak(blob []byte) (*ecdh.PrivateKey, error) {
-	return ecdh.X25519().NewPrivateKey(derive(nil, blob, edInfo))
+	scalar, err := derive(nil, blob, edInfo)
+	if err != nil {
+		return nil, err
+	}
+	return ecdh.X25519().NewPrivateKey(scalar)
 }
 
 // tweaked applies the tweak to a shared secret.
@@ -132,9 +137,16 @@ func (r *SSHRecipient) Wrap(fileKey []byte) ([]*Stanza, error) {
 		return nil, err
 	}
 	if secret, err = tweaked(r.key.Blob, secret); err != nil {
+		if errors.Is(err, errs.ErrPolicy) {
+			return nil, err
+		}
 		return nil, malformed("SSH recipient")
 	}
-	body, err := wrapKey(derive(secret, append(share[:32:32], r.x.Bytes()...), edInfo), fileKey)
+	wrapping, err := derive(secret, append(share[:32:32], r.x.Bytes()...), edInfo)
+	if err != nil {
+		return nil, err
+	}
+	body, err := wrapKey(wrapping, fileKey)
 	if err != nil {
 		return nil, err
 	}
@@ -232,10 +244,16 @@ func (i *SSHIdentity) Unwrap(stanzas []*Stanza) ([]byte, error) {
 			if err == nil {
 				secret, err = tweaked(blob, secret)
 			}
+			if errors.Is(err, errs.ErrPolicy) {
+				return nil, err
+			}
 			if err != nil {
 				return nil, malformed("ssh-ed25519 stanza: a point of small order")
 			}
-			key := derive(secret, append(share, i.x.PublicKey().Bytes()...), edInfo)
+			key, err := derive(secret, append(share, i.x.PublicKey().Bytes()...), edInfo)
+			if err != nil {
+				return nil, err
+			}
 			if fileKey, ok := unwrapKey(key, s.Body); ok {
 				return fileKey, nil
 			}

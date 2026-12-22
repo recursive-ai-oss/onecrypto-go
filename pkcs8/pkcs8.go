@@ -79,6 +79,11 @@ type PrivateKeyInfo struct {
 	// [PrivateKeyInfo.Key] derives the public key from the private one and
 	// does not use this field.
 	PublicKey []byte
+	// Warnings says what was weak or legacy in the password protection of the
+	// encrypted key this was read from: the decisions of policy.Standard that
+	// are not Accepted. Reading enforces none of them, so one may be Rejected.
+	// It is nil for a key that was not encrypted.
+	Warnings []policy.Decision
 }
 
 // String does not show the key, so that printing or logging does not leak it.
