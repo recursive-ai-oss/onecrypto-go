@@ -480,7 +480,8 @@ func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]by
 		if len(encrypted) != pub.Size() || bytes.Compare(encrypted, pub.N.FillBytes(make([]byte, pub.Size()))) >= 0 {
 			return nil, false, nil
 		}
-		if n := len(m.key.StandInSecret); n != 0 && n < minStandInSecret {
+		_, local := m.decrypter.(*rsa.PrivateKey)
+		if n := len(m.key.StandInSecret); !local && n != 0 && n < minStandInSecret {
 			return nil, false, malformed("call: StandInSecret is shorter than 16 octets")
 		}
 		// RFC 3218 2.3.2: a key stands in when the padding is wrong, so that the

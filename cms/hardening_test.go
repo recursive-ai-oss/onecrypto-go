@@ -144,6 +144,12 @@ func TestPKCS1v15StandInSecret(t *testing.T) {
 		t.Error("the stand-in does not depend on the secret")
 	}
 	again.StandInSecret = []byte("short")
+	// An *rsa.PrivateKey has a secret of its own: the field is ignored.
+	local := again
+	local.Key = priv
+	if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{local}, nil); errors.Is(err, onecrypto.ErrFormat) {
+		t.Error("short secret with a local key:", err)
+	}
 	if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{again}, nil); !errors.Is(err, onecrypto.ErrFormat) {
 		t.Error("short secret:", err)
 	}
