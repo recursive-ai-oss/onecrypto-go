@@ -35,13 +35,17 @@ const (
 )
 
 // SignaturePolicy names the signature policy a signer follows (EN 319 132-1
-// section 5.2.9). Its content is not evaluated by this package.
+// section 5.2.9, EN 319 122-1 section 5.2.9). Its content is not evaluated by this package.
 type SignaturePolicy struct {
-	// ID identifies the policy, as a URI.
+	// ID identifies the policy: a URI in XML, an object identifier in dotted
+	// form in CMS.
 	ID string
 	// Hash and Digest are of the policy document.
 	Hash   crypto.Hash
 	Digest []byte
+	// URI, when set, says where the policy document is found. Nothing is
+	// fetched from it.
+	URI string
 }
 
 // XAdESOptions shapes a new signature. The zero value, or nil, makes an
@@ -395,6 +399,13 @@ func prepare(data []byte, plan signingPlan) (*xmldsig.Prepared, error) {
 		w.open("xades:SigPolicyHash")
 		w.digest(p.Hash, p.Digest)
 		w.close("xades:SigPolicyHash")
+		if p.URI != "" {
+			w.open("xades:SigPolicyQualifiers")
+			w.open("xades:SigPolicyQualifier")
+			w.leaf("xades:SPURI", p.URI)
+			w.close("xades:SigPolicyQualifier")
+			w.close("xades:SigPolicyQualifiers")
+		}
 		w.close("xades:SignaturePolicyId")
 		w.close("xades:SignaturePolicyIdentifier")
 	}

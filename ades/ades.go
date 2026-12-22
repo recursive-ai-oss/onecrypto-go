@@ -1,7 +1,9 @@
 // Package ades signs, extends and verifies advanced electronic signatures of
-// the ETSI baseline levels. It implements XAdES (ETSI EN 319 132-1), from B-B
-// to B-LTA, over the XML signatures of package xmldsig, with validation after
-// ETSI EN 319 102-1.
+// the ETSI baseline levels, B-B to B-LTA: XAdES (ETSI EN 319 132-1) over the
+// XML signatures of package xmldsig, CAdES (EN 319 122-1) over the CMS
+// signatures of package cms, and the signatures of PDF files (PAdES, EN 319
+// 142-1) from their octets, without reading PDF. Validation follows ETSI EN
+// 319 102-1.
 //
 // # Trust and evidence
 //
@@ -63,9 +65,10 @@
 //
 // # What is not checked
 //
-// Time-stamps on data objects, counter-signatures, the contents of a signature
-// policy, attribute certificates and the distributed form of the archive
-// time-stamp are not evaluated.
+// XAdES time-stamps on data objects, counter-signatures, the contents of a
+// signature policy, attribute certificates, the distributed form of the XAdES
+// archive time-stamp and the CMS archive time-stamps before version 3 are not
+// evaluated.
 package ades
 
 import (
@@ -332,6 +335,10 @@ type VerifyOptions struct {
 	ClockSkew time.Duration
 	// MaxTimestamps is the most time-stamps of one signature. Zero means 32.
 	MaxTimestamps int
+	// AllowAnyKeyUsage accepts a signer whose certificate has a key usage
+	// extension that allows neither signatures nor content commitment (RFC
+	// 5280 section 4.2.1.3).
+	AllowAnyKeyUsage bool
 }
 
 func (o *VerifyOptions) skew() time.Duration {
