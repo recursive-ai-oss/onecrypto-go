@@ -507,9 +507,6 @@ func (e *engine) fromCRLs(v *evidence, used *int, n, issuer, anchor *node, depth
 			}
 			continue
 		}
-		if !v.more(used) {
-			break
-		}
 		x := e.index(c)
 		if by.signer != nil && (!e.inTime(by.signer, c.ThisUpdate) || !by.revokedAt.IsZero() && !by.revokedAt.After(c.ThisUpdate)) {
 			const why = "a CRL was not used: its signer could not sign it at its thisUpdate"
@@ -529,6 +526,14 @@ func (e *engine) fromCRLs(v *evidence, used *int, n, issuer, anchor *node, depth
 		case !e.o.LenientStructure && (x.noNumber || x.duplicate):
 			v.missed("a CRL was not used: it is not written as RFC 5280 5.2 requires")
 			continue
+		}
+		// Only a list that can say something about this certificate counts,
+		// so that a CA may have any number of partitions.
+		if x.find(c, cert.Issuer, cert.SerialNumber) == nil && scope(c, x, n) == 0 {
+			continue
+		}
+		if !v.more(used) {
+			break
 		}
 		u := usableCRL{list: c, x: x, self: by.self, revokeOnly: by.revokeOnly, signer: by.signer, expired: e.expired(by.signer)}
 		if x.base == nil {

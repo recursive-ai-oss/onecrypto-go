@@ -122,7 +122,7 @@ type Limits struct {
 	MaxPaths          int // complete paths validated. Default 32.
 	MaxPolicyNodes    int // nodes of the policy graph. Default 4000.
 	MaxNameChecks     int // comparisons of names with constraints per path. Default 2000000.
-	MaxRevocationData int // verified CRLs and responses read per certificate. Default 64.
+	MaxRevocationData int // verified CRLs and responses about one certificate. Default 64.
 	MaxSourceRounds   int // rounds of asking a Source. Default 8.
 }
 

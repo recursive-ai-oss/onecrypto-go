@@ -140,6 +140,15 @@ func TestUnreadRevocationData(t *testing.T) {
 	o.CRLs, o.Limits.MaxRevocationData = []*pkix.CRL{good, good}, 1
 	expect(t, "a list twice", leaf.c, o, validate.Valid, validate.Good)
 
+	// A list for other certificates, here CA certificates only, does not
+	// count.
+	other := must(pkix.CreateCRL(&pkix.CRLTemplate{
+		ThisUpdate: now.Add(-time.Hour), NextUpdate: now.Add(day), Number: big.NewInt(1 << 29),
+		Extensions: pkix.Extensions{{ID: asn1.ObjectIdentifier{2, 5, 29, 28}, Critical: true, Value: []byte{0x30, 3, 0x82, 1, 0xff}}},
+	}, root.c, root.k, nil))
+	o.CRLs = []*pkix.CRL{other, good}
+	expect(t, "a list about other certificates", leaf.c, o, validate.Valid, validate.Good)
+
 	// Every limit on the way to a signature.
 	for n := range 4 {
 		o = base
