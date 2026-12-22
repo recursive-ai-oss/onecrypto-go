@@ -85,6 +85,28 @@ func TestBadRSASessionKeyIsDeterministic(t *testing.T) {
 	if other := session(msg(pkesk(3))); bytes.Equal(first.Key, other.Key) {
 		t.Fatal("two encrypted keys share a stand-in session key")
 	}
+	// The same integer written another way, with a leading zero octet or with
+	// a larger bit count, is the same to the private key and to the stand-in.
+	integers := func(bits int, value []byte) []byte {
+		b, err := packet.AppendPacket(nil, &packet.PublicKeySessionKey{
+			Version: 3, KeyID: id, Algorithm: packet.RSA,
+			Fields: append([]byte{byte(bits >> 8), byte(bits)}, value...),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	c := bytes.Repeat([]byte{2}, priv.Size())
+	c[0] = 1
+	for name, packets := range map[string][]byte{
+		"leading zero": integers(8*len(c)+1, append([]byte{0}, c...)),
+		"bit count":    integers(8*len(c), c),
+	} {
+		if k := session(msg(packets)); !bytes.Equal(k.Key, first.Key) {
+			t.Error(name, "changes the stand-in")
+		}
+	}
 	// Another packet after or before does not give the target another key to
 	// be told apart by.
 	if k := session(msg(pkesk(2), pkesk(3))); !bytes.Equal(k.Key, first.Key) {
@@ -99,12 +121,8 @@ func TestBadRSASessionKeyIsDeterministic(t *testing.T) {
 		}
 		return k.Key
 	}
-	p, err := packet.Parse(pkesk(2), policy.Limits{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	public, err := hkdfKey(sha256.New, nil, nil, append(append([]byte("openpgp stand-in session key"),
-		byte(len(ring[0].Fingerprint()))), append(ring[0].Fingerprint(), p[0].Packet.(*packet.PublicKeySessionKey).Fields...)...), 32)
+		byte(len(ring[0].Fingerprint()))), append(ring[0].Fingerprint(), c...)...), 32)
 	if err != nil {
 		t.Fatal(err)
 	}

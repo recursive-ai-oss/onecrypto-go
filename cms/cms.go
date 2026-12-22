@@ -49,6 +49,7 @@ package cms
 
 import (
 	"encoding/asn1"
+	"errors"
 
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
@@ -136,6 +137,31 @@ func ParseContentInfo(data []byte, limits policy.Limits) (*ContentInfo, error) {
 	return ci, err
 }
 
+// members lists the members of e, a structure that has at most max of them.
+// More make it malformed.
+func members(e der.Element, max int, what string) ([]der.Element, error) {
+	f, err := e.ChildrenMax(max)
+	if tooMany(err) {
+		err = malformed(what)
+	}
+	return f, err
+}
+
+// counted lists the members of e, of which a limit allows max. It stops there,
+// so that a long list costs nothing.
+func counted(e der.Element, max int, what string) ([]der.Element, error) {
+	f, err := e.ChildrenMax(max)
+	if tooMany(err) {
+		err = limited(what + " count")
+	}
+	return f, err
+}
+
+func tooMany(err error) bool {
+	var l *der.LimitError
+	return errors.As(err, &l) && l.Limit == "child count"
+}
+
 func parseContentInfo(data []byte, l policy.Limits) (*ContentInfo, der.Element, error) {
 	var none der.Element
 	bad := malformed("ContentInfo")
@@ -143,7 +169,7 @@ func parseContentInfo(data []byte, l policy.Limits) (*ContentInfo, der.Element, 
 	if err != nil {
 		return nil, none, err
 	}
-	f, err := e.Children()
+	f, err := members(e, 2, "ContentInfo")
 	if err != nil {
 		return nil, none, err
 	}
@@ -162,17 +188,14 @@ func parseContentInfo(data []byte, l policy.Limits) (*ContentInfo, der.Element, 
 }
 
 func parseAttributes(e der.Element, max int) ([]Attribute, error) {
-	items, err := e.Children()
+	items, err := counted(e, max, "attribute")
 	if err != nil {
 		return nil, err
-	}
-	if len(items) > max {
-		return nil, limited("attribute count")
 	}
 	bad := malformed("attribute")
 	out := make([]Attribute, 0, len(items))
 	for _, it := range items {
-		f, err := it.Children()
+		f, err := members(it, 2, "attribute")
 		if err != nil {
 			return nil, err
 		}
@@ -183,12 +206,9 @@ func parseAttributes(e der.Element, max int) ([]Attribute, error) {
 		if err != nil {
 			return nil, err
 		}
-		values, err := f[1].Children()
+		values, err := counted(f[1], max, "attribute value")
 		if err != nil {
 			return nil, err
-		}
-		if len(values) > max {
-			return nil, limited("attribute value count")
 		}
 		a := Attribute{Type: t}
 		for _, v := range values {

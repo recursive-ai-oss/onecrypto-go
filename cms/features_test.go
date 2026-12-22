@@ -237,8 +237,11 @@ func TestRFC4134Countersignature(t *testing.T) {
 		}
 		return s, s.Countersignatures[0]
 	}
+	// The countersignature itself holds, but over a signature that cannot be
+	// checked it is not good.
 	s, counter := check(msg)
-	if s.SignatureValid || !counter.SignatureValid || counter.SignatureError != nil {
+	if s.SignatureValid || counter.SignatureValid || rule(counter.SignatureError) != "countersignatures" ||
+		checkStatus(counter, "signature") != cms.CheckPassed || checkStatus(s, "countersignatures") != cms.CheckFailed {
 		t.Errorf("signer %v, countersignature %v", s.SignatureError, counter.SignatureError)
 	}
 	// Changing the countersigned signature value breaks the countersignature.

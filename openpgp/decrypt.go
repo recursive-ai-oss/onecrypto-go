@@ -236,13 +236,13 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 				}
 				return nil
 			}
-			c, err := openPKESK(p, k, o, dataCipher)
+			c, encrypted, err := openPKESK(p, k, o, dataCipher)
 			if err != nil {
 				note(err)
 				return nil
 			}
 			c.recipient = k
-			return add(c, o.seed, k.Fingerprint(), p.Fields)
+			return add(c, o.seed, k.Fingerprint(), encrypted)
 		}
 		for _, x := range d.opts.External {
 			if x.Key == nil {

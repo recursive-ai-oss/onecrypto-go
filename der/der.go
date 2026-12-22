@@ -422,6 +422,13 @@ func (e Element) IsContext(tag uint32) bool { return e.Is(ClassContext, tag) }
 
 // Children returns the elements inside a constructed element.
 func (e Element) Children() ([]Element, error) {
+	return e.ChildrenMax(math.MaxInt)
+}
+
+// ChildrenMax is [Element.Children] for a caller that allows at most max of
+// them. It stops at the first one over, with a *LimitError whose Limit is
+// "child count", so that a long list costs no more than a short one.
+func (e Element) ChildrenMax(max int) ([]Element, error) {
 	if !e.Constructed {
 		return nil, syntax("element is not constructed")
 	}
@@ -435,6 +442,9 @@ func (e Element) Children() ([]Element, error) {
 	for b := e.Content; len(b) > 0; {
 		if len(out) >= e.opts.maxElements() {
 			return nil, errElements
+		}
+		if len(out) >= max {
+			return nil, &LimitError{Limit: "child count"}
 		}
 		c, rest, err := e.opts.parseAt(b, e.depth+1)
 		if err != nil {

@@ -157,7 +157,7 @@ func parseContentAlgorithm(a pkix.AlgorithmIdentifier) (contentAlgorithm, error)
 	case c.aead:
 		// RFC 5084 3.1 and 3.2: the nonce and, by default 12, the length of
 		// the tag.
-		f, err := e.Children()
+		f, err := e.ChildrenMax(2)
 		if err != nil || !e.IsUniversal(der.TagSequence) || len(f) < 1 || len(f) > 2 {
 			return c, bad
 		}
@@ -188,7 +188,7 @@ func parseContentAlgorithm(a pkix.AlgorithmIdentifier) (contentAlgorithm, error)
 		}
 	case c.name == policy.RC2CBC:
 		// RFC 3370 5.2.
-		f, err := e.Children()
+		f, err := e.ChildrenMax(2)
 		if err != nil || !e.IsUniversal(der.TagSequence) || len(f) != 2 || !f[0].IsUniversal(der.TagInteger) {
 			return c, bad
 		}
