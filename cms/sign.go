@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -22,20 +24,23 @@ type Signer struct {
 	// Certificate is the signer's certificate, required.
 	Certificate *x509.Certificate
 	// Key signs. It may be a key held in memory, a hardware token or a remote
-	// service. It may be nil only for [Prepare].
+	// service. It may be nil only for [Prepare]. Every signature it returns is
+	// checked against Certificate before a message is completed.
 	Key crypto.Signer
 	// Chain holds further certificates to carry in the message.
 	Chain []*x509.Certificate
 	// Digest is the digest algorithm. Zero means [DefaultDigest] of the key.
 	// SHA-1 and MD5 are never written.
 	Digest crypto.Hash
-	// PSS selects RSASSA-PSS instead of PKCS #1 v1.5 for an RSA key.
+	// PSS selects RSASSA-PSS, with a salt as long as the digest, instead of
+	// PKCS #1 v1.5 for an RSA key. A certificate with an id-RSASSA-PSS key
+	// gets RSASSA-PSS without it, within the parameters of the key.
 	PSS bool
 	// SubjectKeyID identifies the signer by subject key identifier instead of
 	// issuer and serial number.
 	SubjectKeyID bool
-	// SignedAttributes are added to the signed attributes, for example
-	// SMIMECapabilities or the encryption key preference. The attributes the
+	// SignedAttributes are added to the signed attributes, each value in DER,
+	// for example SMIMECapabilities or the encryption key preference. The attributes the
 	// library writes itself (content type, message digest, signing time,
 	// signing certificate, algorithm protection) may not be given.
 	SignedAttributes []Attribute
@@ -47,7 +52,7 @@ type Signer struct {
 }
 
 // DefaultDigest returns the digest algorithm used for a public key when
-// Signer.Digest is zero: SHA-256 for RSA and for P-256, SHA-384 for P-384,
+// Signer.Digest is zero: SHA-256 for RSA, P-224 and P-256, SHA-384 for P-384,
 // SHA-512 for P-521 and Ed25519 (RFC 8419).
 func DefaultDigest(pub crypto.PublicKey) (crypto.Hash, error) {
 	switch k := pub.(type) {
@@ -55,7 +60,7 @@ func DefaultDigest(pub crypto.PublicKey) (crypto.Hash, error) {
 		return crypto.SHA256, nil
 	case *ecdsa.PublicKey:
 		switch k.Curve {
-		case elliptic.P256():
+		case elliptic.P224(), elliptic.P256():
 			return crypto.SHA256, nil
 		case elliptic.P384():
 			return crypto.SHA384, nil
@@ -75,29 +80,86 @@ func DefaultDigest(pub crypto.PublicKey) (crypto.Hash, error) {
 // belong to the certificate. A policy can still make Sign fail; it never makes
 // Sign use another digest.
 func (s Signer) DigestAlgorithm() (crypto.Hash, error) {
-	if s.Certificate == nil {
-		return 0, errs.New(errs.ErrWrongKey, "cms: signer without a certificate")
+	_, scheme, err := s.scheme()
+	return scheme.hash, err
+}
+
+// writableDigest reports whether new signatures may use h.
+func writableDigest(h crypto.Hash) bool {
+	switch h {
+	case crypto.SHA224, crypto.SHA256, crypto.SHA384, crypto.SHA512, crypto.SHA3_256, crypto.SHA3_384, crypto.SHA3_512:
+		return true
 	}
-	pub := s.Certificate.PublicKey
+	return false
+}
+
+// scheme decides how this signer signs. Everything that writes or announces an
+// algorithm takes it from here.
+func (s Signer) scheme() (signerKey, scheme, error) {
+	var none scheme
+	if s.Certificate == nil || len(s.Certificate.Raw) == 0 {
+		return signerKey{}, none, errs.New(errs.ErrWrongKey, "cms: signer without a certificate")
+	}
+	c, err := pkix.FromX509(s.Certificate)
+	if err != nil {
+		return signerKey{}, none, err
+	}
+	key, err := certificateKey(c)
+	if err != nil {
+		return key, none, err
+	}
 	if s.Key != nil {
 		k, ok := s.Key.Public().(interface{ Equal(crypto.PublicKey) bool })
-		if !ok || !k.Equal(pub) {
-			return 0, errs.New(errs.ErrWrongKey, "cms: the key does not belong to the certificate")
+		if !ok || !k.Equal(key.pub) {
+			return key, none, errs.New(errs.ErrWrongKey, "cms: the key does not belong to the certificate")
 		}
 	}
-	def, err := DefaultDigest(pub)
+	digest, err := DefaultDigest(key.pub)
 	if err != nil {
-		return 0, err
+		return key, none, err
 	}
-	switch _, ed := pub.(ed25519.PublicKey); {
-	case s.Digest == 0:
-		return def, nil
-	case ed && s.Digest != crypto.SHA512:
-		return 0, unsupported("a digest other than SHA-512 with Ed25519")
-	case s.Digest == crypto.SHA224 || s.Digest == crypto.SHA256 || s.Digest == crypto.SHA384 || s.Digest == crypto.SHA512:
-		return s.Digest, nil
+	if key.restriction != nil {
+		digest = key.restriction.hash
 	}
-	return 0, errs.New(errs.ErrPolicy, "cms: digest algorithm not allowed for new signatures")
+	if s.Digest != 0 {
+		digest = s.Digest
+	}
+	_, ed := key.pub.(ed25519.PublicKey)
+	switch {
+	case ed && digest != crypto.SHA512:
+		return key, none, unsupported("a digest other than SHA-512 with Ed25519")
+	case !writableDigest(digest):
+		return key, none, errs.New(errs.ErrPolicy, "cms: digest algorithm not allowed for new signatures")
+	}
+
+	out := scheme{hash: digest}
+	switch pub := key.pub.(type) {
+	case ed25519.PublicKey:
+		out.kind = kindEd25519
+	case *ecdsa.PublicKey:
+		out.kind = kindECDSA
+	case *rsa.PublicKey:
+		out.kind = kindRSA
+		if s.PSS || key.pssOnly {
+			out.kind, out.mgf, out.salt = kindPSS, digest, digest.Size()
+			if r := key.restriction; r != nil {
+				out.salt = max(out.salt, r.salt)
+				switch {
+				case r.hash != digest:
+					return key, none, errs.New(errs.ErrWrongKey, "cms: the certificate key does not allow this digest algorithm")
+				case r.mgf != digest:
+					return key, none, unsupported("an RSASSA-PSS key with two hash algorithms")
+				}
+			}
+			if out.salt > pub.Size()-digest.Size()-2 {
+				return key, none, errs.New(errs.ErrWrongKey, "cms: the RSA key is too small for this digest and salt")
+			}
+		}
+	}
+	if s.PSS && out.kind != kindPSS {
+		return key, none, unsupported("RSASSA-PSS with a key that is not RSA")
+	}
+	return key, out, nil
 }
 
 // MICAlg returns the value of the micalg parameter of a multipart/signed
@@ -143,29 +205,23 @@ func checkExtraAttributes(attrs []Attribute, signed bool) error {
 		if len(a.Values) == 0 {
 			return errs.New(errs.ErrFormat, "cms: attribute without a value")
 		}
+		for _, v := range a.Values {
+			if _, err := (der.Options{DER: true}).Decode(v); err != nil {
+				return errs.Wrap(errs.ErrFormat, "cms: attribute "+a.Type.String()+": a value is not DER", err)
+			}
+		}
 	}
 	return nil
 }
 
-func checkSigners(signers []Signer) error {
-	if len(signers) == 0 {
-		return ErrNoSigners
+func checkSigner(s Signer) error {
+	if s.NoSignedAttributes && len(s.SignedAttributes) > 0 {
+		return errs.New(errs.ErrFormat, "cms: signed attributes given with NoSignedAttributes")
 	}
-	for _, s := range signers {
-		if _, err := s.DigestAlgorithm(); err != nil {
-			return err
-		}
-		if s.NoSignedAttributes && len(s.SignedAttributes) > 0 {
-			return errs.New(errs.ErrFormat, "cms: signed attributes given with NoSignedAttributes")
-		}
-		if err := checkExtraAttributes(s.SignedAttributes, true); err != nil {
-			return err
-		}
-		if err := checkExtraAttributes(s.UnsignedAttributes, false); err != nil {
-			return err
-		}
+	if err := checkExtraAttributes(s.SignedAttributes, true); err != nil {
+		return err
 	}
-	return nil
+	return checkExtraAttributes(s.UnsignedAttributes, false)
 }
 
 // SignOptions controls signing. A nil *SignOptions is the zero value.
@@ -179,7 +235,8 @@ type SignOptions struct {
 	Certificates []*x509.Certificate
 	// CRLs are encoded certificate lists to carry.
 	CRLs [][]byte
-	// NoCertificates carries no certificate at all.
+	// NoCertificates carries no certificate at all. A reader then needs the
+	// signers' certificates from elsewhere.
 	NoCertificates bool
 	// SigningTime is written as the signing-time attribute. Zero means now.
 	SigningTime time.Time
@@ -197,78 +254,69 @@ type SignOptions struct {
 // content is written with indefinite lengths (BER), because its size is not
 // known when it starts; use [SignBytes] for DER.
 //
-// Not implemented yet: it checks the signers and returns an error matching
-// onecrypto.ErrUnsupported without writing.
+// Every signer must have a Key. Nothing is written when a signer, an option or
+// the policy is at fault. When an error comes after writing has started (from
+// content, w or a key), what was written is an unfinished message that no
+// reader accepts; discard it.
+//
+// The signers of a message form a SET, which DER orders by encoding: the
+// order of [Result].Signers is not the order of signers.
+//
+// Ed25519 without signed attributes signs the content itself and needs all of
+// it: Sign returns an error matching onecrypto.ErrUnsupported, use
+// [SignBytes]. A signer without signed attributes is also refused, with an
+// error matching onecrypto.ErrFormat, when the content is itself a set of
+// signed attributes, since the message would be refused on verification.
 func Sign(w io.Writer, content io.Reader, signers []Signer, opts *SignOptions) error {
-	if err := checkSigners(signers); err != nil {
+	p, err := newPlan(signers, opts, true)
+	if err != nil {
 		return err
 	}
-	return notImplemented("signing")
+	if p.needsContent() {
+		return unsupported("Ed25519 without signed attributes over a stream")
+	}
+	if p.detached {
+		if err := p.read(io.Discard, content); err != nil {
+			return err
+		}
+		signatures, err := p.sign(signers, nil)
+		if err != nil {
+			return err
+		}
+		msg, err := p.encode(signatures, nil)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(msg)
+		return err
+	}
+	return p.stream(w, func(dst io.Writer) ([][]byte, error) {
+		if err := p.read(dst, content); err != nil {
+			return nil, err
+		}
+		return p.sign(signers, nil)
+	})
 }
 
-// SignBytes signs content and returns a DER SignedData.
-//
-// Not implemented yet: see [Sign].
+// SignBytes signs content and returns a DER SignedData, which carries the
+// content unless SignOptions.Detached is set. See [Sign].
 func SignBytes(content []byte, signers []Signer, opts *SignOptions) ([]byte, error) {
-	var out bytes.Buffer
-	//lint:ignore SA4023 Sign always fails until signing is implemented.
-	if err := Sign(&out, bytes.NewReader(content), signers, opts); err != nil {
+	p, err := newPlan(signers, opts, true)
+	if err != nil {
 		return nil, err
 	}
-	return out.Bytes(), nil
-}
-
-// ToBeSigned is what one signer of a [Prepared] message has to sign.
-type ToBeSigned struct {
-	// Data is the signed message: the DER signed attributes. Ed25519 signs
-	// these octets.
-	Data []byte
-	// Hash and Digest are what RSA and ECDSA keys sign.
-	Hash   crypto.Hash
-	Digest []byte
-}
-
-// Prepared is a SignedData awaiting its signature values, for signing that
-// happens elsewhere or later. It serializes with MarshalBinary.
-type Prepared struct{}
-
-// Prepare builds everything but the signatures. The signers need no Key.
-//
-// Not implemented yet: returns an error matching onecrypto.ErrUnsupported.
-func Prepare(content io.Reader, signers []Signer, opts *SignOptions) (*Prepared, error) {
-	if err := checkSigners(signers); err != nil {
+	if err := p.read(io.Discard, bytes.NewReader(content)); err != nil {
 		return nil, err
 	}
-	return nil, notImplemented("two-phase signing")
-}
-
-// ToBeSigned returns what each signer has to sign, in the order of the
-// signers.
-func (p *Prepared) ToBeSigned() []ToBeSigned { return nil }
-
-// MarshalBinary serializes the state.
-//
-// Not implemented yet: returns an error matching onecrypto.ErrUnsupported.
-func (p *Prepared) MarshalBinary() ([]byte, error) { return nil, notImplemented("two-phase signing") }
-
-// UnmarshalBinary restores a state made by MarshalBinary.
-//
-// Not implemented yet: returns an error matching onecrypto.ErrUnsupported.
-func (p *Prepared) UnmarshalBinary([]byte) error { return notImplemented("two-phase signing") }
-
-// Complete writes the message with the given signatures, one for each signer.
-// content is nil for a detached message.
-//
-// Not implemented yet: returns an error matching onecrypto.ErrUnsupported.
-func (p *Prepared) Complete(w io.Writer, content io.Reader, signatures [][]byte) error {
-	return notImplemented("two-phase signing")
-}
-
-// Countersign adds a countersignature (RFC 5652 11.4) to the signer with the
-// given index and returns the new message.
-//
-// Not implemented yet: returns an error matching onecrypto.ErrUnsupported.
-// Verification does not check countersignatures either.
-func Countersign(msg []byte, index int, signer Signer, opts *SignOptions) ([]byte, error) {
-	return nil, notImplemented("countersigning")
+	if content == nil {
+		content = []byte{}
+	}
+	signatures, err := p.sign(signers, content)
+	if err != nil {
+		return nil, err
+	}
+	if p.detached {
+		content = nil
+	}
+	return p.encode(signatures, content)
 }

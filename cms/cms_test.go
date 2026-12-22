@@ -307,10 +307,8 @@ func TestLimitsAndPolicy(t *testing.T) {
 }
 
 func TestNotImplemented(t *testing.T) {
-	signer := cms.Signer{Certificate: cert(t, "openssl/rsa.cer")}
 	var out bytes.Buffer
 	for name, err := range map[string]error{
-		"Sign":       cms.Sign(&out, strings.NewReader("x"), []cms.Signer{signer}, nil),
 		"Encrypt":    cms.Encrypt(&out, strings.NewReader("x"), nil, nil),
 		"Compress":   cms.Compress(&out, strings.NewReader("x")),
 		"Decompress": cms.Decompress(&out, strings.NewReader("x"), nil),
@@ -347,12 +345,12 @@ func TestDigestAlgorithmAndAttributes(t *testing.T) {
 		"no value": {{Type: cms.OIDAttributeSMIMECapabilities}},
 	} {
 		s.SignedAttributes = attrs
-		if err := cms.Sign(io.Discard, strings.NewReader(""), []cms.Signer{s}, nil); !errors.Is(err, onecrypto.ErrFormat) {
+		if _, err := cms.Prepare(strings.NewReader(""), []cms.Signer{s}, nil); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Error(name, err)
 		}
 	}
 	s.SignedAttributes = []cms.Attribute{{Type: cms.OIDAttributeSMIMECapabilities, Values: [][]byte{{0x30, 0}}}}
-	if err := cms.Sign(io.Discard, strings.NewReader(""), []cms.Signer{s}, nil); !errors.Is(err, onecrypto.ErrUnsupported) {
+	if _, err := cms.Prepare(strings.NewReader(""), []cms.Signer{s}, nil); err != nil {
 		t.Error("allowed attribute:", err)
 	}
 
