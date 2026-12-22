@@ -15,7 +15,7 @@ import (
 	"math/big"
 	"strings"
 
-	"recursiveai.org/go/onecrypto/internal/bcryptpbkdf"
+	"recursiveai.org/go/onecrypto/bcryptpbkdf"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/pbe"
 	"recursiveai.org/go/onecrypto/internal/pemutil"
