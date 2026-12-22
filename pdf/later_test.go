@@ -466,3 +466,33 @@ func TestAlteredState(t *testing.T) {
 	moved["hole_start"], moved["hole_end"] = start-8, end-8
 	complete("moved hole", one.File(), moved)
 }
+
+// A form filled in by an ordinary tool passes with the option, and only then.
+func TestFilledByTool(t *testing.T) {
+	p := newParty(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	box := func(content string) string {
+		return stream("/Type /XObject /Subtype /Form /BBox [0 0 18 18]", content)
+	}
+	file := objects("",
+		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /DA (/F1 12 Tf 0 g) /DR << /Font << /F1 4 0 R >> >> >> >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 6 0 R] >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /P 3 0 R /Rect [72 700 300 724] >>",
+		"<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /P 3 0 R /Rect [72 660 90 678] /V /Off /AS /Off /AP << /N << /Yes 7 0 R /Off 8 0 R >> >> >>",
+		box("0 0 18 18 re f"), box(""))
+	signed := p.sign(t, file, ades.LevelB, nil)
+	doc, err := onepdf.OpenBytes(signed, onepdf.WithEditing())
+	must(err)
+	must(doc.Form().Fill(map[string]any{"name": "Ada Lovelace", "agree": true}))
+	var out bytes.Buffer
+	must(doc.SaveIncremental(&out))
+	refused(t, p, out.Bytes(), "changed after signing")
+	accepted(t, p, out.Bytes(), pdf.ChangeOptions{AllowFormFilling: true})
+}

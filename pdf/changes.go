@@ -87,7 +87,7 @@ type ChangeOptions struct {
 	// anything on the page.
 	AllowAnnotations bool
 	// MaxSteps bounds the work of one call, counted in elements visited: array
-	// and dictionary entries, as often as they are read. Zero means 1<<25. A
+	// and dictionary entries, as often as they are read. Zero means 1<<26. A
 	// file over it is an error matching onecrypto.ErrLimit.
 	MaxSteps int
 }
@@ -313,12 +313,24 @@ func (a *analysis) equal(x, y onepdf.Object) bool {
 			}
 			stack = append(stack, pair{v.Dict(), w.Dict()})
 		default:
-			if p.x != p.y {
+			// A long string costs as much each time it is compared.
+			if !a.charge(length(p.x)/64) || p.x != p.y {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// length is the length of a string or name, 0 for anything else.
+func length(o onepdf.Object) int {
+	switch v := o.(type) {
+	case onepdf.String:
+		return len(v)
+	case onepdf.Name:
+		return len(v)
+	}
+	return 0
 }
 
 // reach gives every object of s that o leads to the role of page content,
@@ -778,7 +790,7 @@ func (a *analysis) locked(f fieldState) bool {
 		listed := l.names[f.name]
 		for i := 0; !listed && i < len(f.name); i++ {
 			if f.name[i] == '.' {
-				listed = !a.step() || l.names[f.name[:i]]
+				listed = !a.charge(1+i/64) || l.names[f.name[:i]]
 			}
 		}
 		switch l.action {
@@ -797,16 +809,35 @@ func (a *analysis) locked(f fieldState) bool {
 	return false
 }
 
-// compare returns the changes made to the signed revision s, whose form is
-// form, in the file n. The second result is the first change that is not
-// allowed. The error is the budget's.
-func compare(b *budget, opts ChangeOptions, s, n *onepdf.Document, form *onepdf.AcroForm) ([]Change, *Change, error) {
+// analyse is the whole judgement of what was done to a signed revision, and
+// all that the rest of the package knows of it. s is that revision and n the
+// file, whose bytes are given too; form is the form of s. It returns the
+// changes and the first that is not allowed. A change that depends on a later
+// signature verifying is returned as allowed, for the caller to settle. The
+// error is the budget's.
+func analyse(b *budget, opts ChangeOptions, file []byte, s, n *onepdf.Document, form *onepdf.AcroForm) ([]Change, *Change, error) {
 	a := &analysis{
 		budget: b, opts: opts, s: s, n: n,
 		roles: map[int]role{}, fields: map[int]fieldState{}, fillable: map[int]bool{},
 		inS: map[int]bool{}, referenced: map[int]bool{}, reached: map[int]bool{}, added: map[int]bool{},
 	}
+	// What a reader could take differently from the parser used here is not
+	// compared, but refused.
+	revisions := n.Revisions()
+	if slices.ContainsFunc(revisions, func(v onepdf.Revision) bool { return v.XRefOffset() < 0 }) {
+		a.refuse(0, ChangeOther, "the file is damaged, so later changes cannot be ruled out")
+		return a.changes, a.refused, b.err
+	}
+	if last := revisions[len(revisions)-1].EndOffset(); last >= 0 && last < int64(len(file)) && !blank(file[last:]) {
+		a.refuse(0, ChangeOther, "data follows the last revision")
+	}
 	a.run(form)
+	for _, d := range []*onepdf.Document{s, n} {
+		if slices.ContainsFunc(d.Diagnostics(), func(x onepdf.Diagnostic) bool { return x.Severity != onepdf.DiagInfo }) {
+			a.refuse(0, ChangeOther, "the file is damaged, so later changes cannot be ruled out")
+			break
+		}
+	}
 	return a.changes, a.refused, b.err
 }
 

@@ -13,7 +13,7 @@ import (
 )
 
 // defaultMaxSteps is the budget when the caller names none.
-const defaultMaxSteps = 1 << 25
+const defaultMaxSteps = 1 << 26
 
 type budget struct {
 	ctx  context.Context
