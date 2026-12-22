@@ -3,7 +3,9 @@ package openpgp_test
 import (
 	"bytes"
 	"fmt"
+	"log"
 	"os"
+	"strings"
 	"time"
 
 	"recursiveai.org/go/onecrypto/openpgp"
@@ -85,4 +87,79 @@ func ExampleMICAlg() {
 	alg, err := openpgp.MICAlg(nil, signer)
 	fmt.Println(alg, err)
 	// Output: pgp-sha384 <nil>
+}
+
+func ExampleEncrypt() {
+	keys := certificates("a4-v6-secret.asc")
+	message, err := openpgp.EncryptBytes([]byte("meet at noon"), keys, &openpgp.EncryptOptions{Armor: true})
+	if err != nil {
+		log.Fatal(err)
+	}
+	content, result, err := openpgp.DecryptBytes(message, keys, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("%s (%s)\n", content, result.Protection)
+	// Output: meet at noon (aead)
+}
+
+func ExampleSign() {
+	keys := certificates("a4-v6-secret.asc")
+	signed, err := openpgp.SignBytes([]byte("I agree"), []openpgp.Signer{{Certificate: keys[0]}}, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	content, _, err := openpgp.VerifyBytes(signed, &openpgp.VerifyOptions{Certificates: keys})
+	fmt.Printf("%s %v\n", content, err)
+	// Output: I agree <nil>
+}
+
+func ExampleSignDetached() {
+	keys := certificates("a4-v6-secret.asc")
+	var signature bytes.Buffer
+	err := openpgp.SignDetached(&signature, strings.NewReader("release 1.0"), []openpgp.Signer{{Certificate: keys[0]}}, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	_, err = openpgp.VerifyDetached(&signature, strings.NewReader("release 1.0"), &openpgp.VerifyOptions{Certificates: keys})
+	fmt.Println(err)
+	// Output: <nil>
+}
+
+func ExampleSignCleartext() {
+	keys := certificates("a4-v6-secret.asc")
+	var message, text bytes.Buffer
+	err := openpgp.SignCleartext(&message, strings.NewReader("- one\n- two\n"), []openpgp.Signer{{Certificate: keys[0]}}, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := openpgp.VerifyCleartext(&text, &message, &openpgp.VerifyOptions{Certificates: keys}); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(text.String())
+	// Output:
+	// - one
+	// - two
+}
+
+func ExamplePrepareDetached() {
+	keys := certificates("a4-v6-secret.asc")
+	prepared, err := openpgp.PrepareDetached(strings.NewReader("release 1.0"), []openpgp.Signer{{Certificate: keys[0]}}, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// The state goes wherever the signature is completed.
+	state, err := prepared.MarshalBinary()
+	if err != nil {
+		log.Fatal(err)
+	}
+	var restored openpgp.Prepared
+	if err := restored.UnmarshalBinary(state); err != nil {
+		log.Fatal(err)
+	}
+	for _, t := range restored.ToBeSigned() {
+		// An Ed25519 key signs t.Digest as its message.
+		fmt.Println(t.Hash, len(t.Digest))
+	}
+	// Output: SHA-256 32
 }

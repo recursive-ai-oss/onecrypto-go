@@ -34,6 +34,9 @@ type Signer struct {
 type SignOptions struct {
 	// Armor writes ASCII armor. Cleartext signatures are always armored.
 	Armor bool
+	// LibrePGP allows signing with version 5 keys, whose signatures only
+	// implementations of LibrePGP read.
+	LibrePGP bool
 	// Text makes a signature of canonical text, in which every line ends in
 	// CR LF, instead of one of the octets.
 	Text bool
@@ -251,6 +254,24 @@ type DecryptResult struct {
 	SessionKey *SessionKey
 }
 
+// MessageFormat is the form of encrypted data.
+type MessageFormat uint8
+
+// The message formats.
+const (
+	// FormatAuto is FormatSEIPD2 when every recipient reads it, and
+	// FormatSEIPD1 otherwise.
+	FormatAuto MessageFormat = iota
+	// FormatSEIPD1 is CFB with a Modification Detection Code (RFC 9580
+	// 5.13.1).
+	FormatSEIPD1
+	// FormatSEIPD2 is AEAD encryption (RFC 9580 5.13.2).
+	FormatSEIPD2
+	// FormatLibrePGP is the OCB Encrypted Data packet of LibrePGP, which only
+	// its implementations read. It is never chosen by itself.
+	FormatLibrePGP
+)
+
 // EncryptOptions configures encryption. The zero value is usable.
 type EncryptOptions struct {
 	// Passwords add password recipients.
@@ -261,14 +282,27 @@ type EncryptOptions struct {
 	HideRecipients bool
 	// Signers sign inside the encryption.
 	Signers []Signer
-	// Sign configures those signatures.
+	// Sign configures those signatures. Its FileName, ModTime and Text apply to
+	// the literal data with or without signers.
 	Sign SignOptions
 	// Armor writes ASCII armor.
 	Armor bool
 	// Cipher and AEAD override what the recipients' preferences select.
-	Cipher      packet.CipherAlgorithm
-	AEAD        packet.AEADAlgorithm
+	Cipher packet.CipherAlgorithm
+	AEAD   packet.AEADAlgorithm
+	// Compression compresses inside the encryption: ZIP or ZLIB. The length
+	// of compressed data says something about its content, so leave it off
+	// where a sender of part of the content can watch the sizes.
 	Compression packet.CompressionAlgorithm
+	// Format selects the form of the encrypted data.
+	Format MessageFormat
+	// S2KCount is the coded count of the iterated hashing of passwords in
+	// version 1 and LibrePGP messages (RFC 9580 3.7.1.3). Zero means 255, the
+	// most; below 96 is refused.
+	S2KCount uint8
+	// OnSessionKey, when set, is given the session key of the message after it
+	// has been written. It is as secret as the message.
+	OnSessionKey func(SessionKey)
 	// Time selects the recipients' keys. Zero means now.
 	Time   time.Time
 	Policy *policy.Policy
