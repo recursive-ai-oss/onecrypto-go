@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"strings"
 
@@ -42,7 +43,7 @@ func OpenHome(fsys fs.FS, l Limits) (*Home, error) {
 			return nil, err
 		}
 		defer f.Close()
-		b, err := io.ReadAll(io.LimitReader(f, size+1))
+		b, err := io.ReadAll(io.LimitReader(f, min(size, math.MaxInt64-1)+1))
 		if err != nil {
 			return nil, err
 		}

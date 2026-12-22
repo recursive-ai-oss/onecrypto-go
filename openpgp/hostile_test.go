@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 	"slices"
 	"testing"
 
@@ -166,6 +167,28 @@ func TestManyHiddenRecipients(t *testing.T) {
 		t.Fatal(err)
 	}
 	if content, _, err := DecryptBytes(msg, Keyring{mine}, nil); err != nil || string(content) != "x" {
+		t.Error(err)
+	}
+}
+
+// The largest limits a caller can set mean no limit, not an empty one.
+func TestLargestLimits(t *testing.T) {
+	c := newCertificate(t, Curve25519)
+	msg, err := EncryptBytes([]byte("x"), Keyring{c}, &EncryptOptions{Compression: packet.ZLIB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := policy.Standard()
+	p.Limits.MaxContentSize, p.Limits.MaxDecompressedSize = math.MaxInt64, math.MaxInt64
+	p.Limits.MaxMessageOverhead = math.MaxInt
+	if content, _, err := DecryptBytes(msg, Keyring{c}, &DecryptOptions{Policy: p}); err != nil || string(content) != "x" {
+		t.Error(err)
+	}
+	var b bytes.Buffer
+	if _, err := c.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseCertificates(b.Bytes(), p.Limits); err != nil {
 		t.Error(err)
 	}
 }

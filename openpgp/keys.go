@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"math"
 	"slices"
 	"strings"
 
@@ -37,7 +38,7 @@ func ReadCertificates(r io.Reader, l policy.Limits) (Keyring, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(in, l.MaxContentSize+1))
+	data, err := io.ReadAll(io.LimitReader(in, min(l.MaxContentSize, math.MaxInt64-1)+1))
 	if err != nil {
 		return nil, err
 	}

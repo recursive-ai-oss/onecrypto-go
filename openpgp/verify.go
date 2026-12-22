@@ -9,6 +9,7 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"math"
 	"slices"
 	"time"
 
@@ -235,7 +236,7 @@ func (v *verifier) next(r packetSource, skipped *int) (*packet.Header, io.Reader
 
 // small reads a whole packet that is not message content.
 func (v *verifier) small(tag packet.Tag, body io.Reader, budget *int) (packet.Packet, error) {
-	b, err := io.ReadAll(io.LimitReader(body, int64(*budget)+1))
+	b, err := io.ReadAll(io.LimitReader(body, min(int64(*budget), math.MaxInt64-1)+1))
 	if err != nil {
 		return nil, err
 	}
@@ -531,7 +532,7 @@ func (c *countedReader) Read(p []byte) (int, error) {
 }
 
 func (b *boundedReader) Read(p []byte) (int, error) {
-	if int64(len(p)) > b.left+1 {
+	if int64(len(p))-1 > b.left {
 		p = p[:b.left+1]
 	}
 	n, err := b.r.Read(p)
