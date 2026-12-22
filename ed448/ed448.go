@@ -53,6 +53,12 @@ func (pub PublicKey) Equal(x crypto.PublicKey) bool {
 // implements crypto.Signer.
 type PrivateKey []byte
 
+// String does not show the key, so that printing or logging does not leak it.
+func (PrivateKey) String() string { return "Ed448 private key" }
+
+// GoString does the same for %#v.
+func (v PrivateKey) GoString() string { return v.String() }
+
 // Public returns the [PublicKey] stored in priv, or nil if priv has the wrong
 // length.
 func (priv PrivateKey) Public() crypto.PublicKey {
@@ -100,10 +106,13 @@ func check(message []byte, opts crypto.SignerOpts) (Options, error) {
 		if opts != nil {
 			o = *opts
 		}
-	default:
-		if opts.HashFunc() != 0 {
+	case crypto.Hash:
+		if opts != 0 {
 			return o, errs.New(errs.ErrUnsupported, "ed448: the message must not be hashed; use Options for Ed448ph")
 		}
+	default:
+		// Accepting them would silently drop a context they carry.
+		return o, errs.New(errs.ErrUnsupported, "ed448: the options must be nil, crypto.Hash(0) or *Options")
 	}
 	if len(o.Context) > MaxContextSize {
 		return o, errs.New(errs.ErrFormat, "ed448: context too long")
@@ -115,7 +124,8 @@ func check(message []byte, opts crypto.SignerOpts) (Options, error) {
 }
 
 // Sign signs message with priv. Signatures are deterministic and rand is not
-// used. opts may be crypto.Hash(0) for Ed448, or an [*Options].
+// used. opts may be nil or crypto.Hash(0) for Ed448, or an [*Options]; the
+// options of another package are refused rather than losing their context.
 func (priv PrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if len(priv) != PrivateKeySize {
 		return nil, errs.New(errs.ErrWrongKey, "ed448: bad private key length")

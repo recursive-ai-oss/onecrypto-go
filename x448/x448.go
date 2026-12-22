@@ -57,7 +57,14 @@ func (k *PublicKey) Equal(x crypto.PublicKey) bool {
 type PrivateKey struct {
 	k   [PrivateKeySize]byte
 	pub PublicKey
+	set bool // false in a zero value, which is not a key
 }
+
+// String does not show the key, so that printing or logging does not leak it.
+func (PrivateKey) String() string { return "X448 private key" }
+
+// GoString does the same for %#v.
+func (v PrivateKey) GoString() string { return v.String() }
 
 // GenerateKey makes a key. A nil random means crypto/rand.Reader, which every
 // use outside tests should keep.
@@ -81,6 +88,7 @@ func NewPrivateKey(key []byte) (*PrivateKey, error) {
 	}
 	k := new(PrivateKey)
 	copy(k.k[:], key)
+	k.set = true
 	base := [PublicKeySize]byte{5}
 	k.pub.u = scalarMult(&k.k, &base)
 	return k, nil
@@ -106,8 +114,13 @@ func (k *PrivateKey) Equal(x crypto.PrivateKey) bool {
 
 // ECDH returns the shared secret of k and remote. It fails, with an error
 // matching onecrypto.ErrFormat, if the secret is all zero, which happens
-// exactly when remote is a point of small order (RFC 7748 6.2).
+// exactly when remote is a point of small order (RFC 7748 6.2). A zero-value
+// PrivateKey fails with an error matching onecrypto.ErrWrongKey.
 func (k *PrivateKey) ECDH(remote *PublicKey) ([]byte, error) {
+	// Clamping would turn the zero scalar into one that everybody knows.
+	if !k.set {
+		return nil, errs.New(errs.ErrWrongKey, "x448: the private key is not initialised")
+	}
 	if remote == nil {
 		return nil, errs.New(errs.ErrFormat, "x448: no public key")
 	}

@@ -50,6 +50,12 @@ type ocb struct {
 	l [64]block
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (ocb) String() string { return "OCB" }
+
+// GoString does the same for %#v.
+func (v ocb) GoString() string { return v.String() }
+
 // New returns OCB over b with a 12-byte nonce, which RFC 7253 recommends, and a
 // 16-byte tag. b must have 16-byte blocks and be safe for concurrent use if the
 // result is to be.
@@ -192,7 +198,7 @@ func (o *ocb) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
 		panic("ocb: incorrect nonce length")
 	}
 	ret, out := alias.Grow(dst, len(plaintext)+o.tagSize)
-	if alias.InexactOverlap(out, plaintext) {
+	if alias.InexactOverlap(out, plaintext) || alias.AnyOverlap(out, additionalData) {
 		panic("ocb: invalid buffer overlap")
 	}
 	s := new(state)
@@ -212,7 +218,7 @@ func (o *ocb) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, error
 	var tag block
 	copy(tag[:], ciphertext[len(body):])
 	ret, out := alias.Grow(dst, len(body))
-	if alias.InexactOverlap(out, ciphertext) {
+	if alias.InexactOverlap(out, ciphertext) || alias.AnyOverlap(out, additionalData) {
 		panic("ocb: invalid buffer overlap")
 	}
 	s := new(state)

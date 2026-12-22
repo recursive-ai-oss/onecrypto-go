@@ -186,6 +186,12 @@ type PrivateKey struct {
 	enc  []byte
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (PrivateKey) String() string { return "composite ML-DSA private key" }
+
+// GoString does the same for %#v.
+func (v PrivateKey) GoString() string { return v.String() }
+
 // NewPrivateKey decodes a private key: the 32-byte ML-DSA seed followed by the
 // traditional private key (section 4.2).
 func NewPrivateKey(alg SignatureAlgorithm, encoded []byte) (*PrivateKey, error) {
@@ -285,7 +291,8 @@ func digest(h crypto.Hash, message []byte) []byte {
 
 // Sign signs message, which is the message itself and not a digest of it. opts
 // may be nil or crypto.Hash(0) for an empty context, or an [*Options]; any
-// other hash is refused. The result is the ML-DSA signature followed by the
+// other hash is refused, as are the options of another package, whose context
+// would be lost. The result is the ML-DSA signature followed by the
 // traditional one. The rand argument is not used: randomness comes from
 // crypto/rand.
 func (sk *PrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
@@ -296,10 +303,13 @@ func (sk *PrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) 
 		if o != nil {
 			context = o.Context
 		}
-	default:
-		if o.HashFunc() != 0 {
+	case crypto.Hash:
+		if o != 0 {
 			return nil, errs.New(errs.ErrUnsupported, "composite: sign the message, not a digest of it")
 		}
+	default:
+		// Accepting them would silently drop a context they carry.
+		return nil, errs.New(errs.ErrUnsupported, "composite: the options must be nil, crypto.Hash(0) or *Options")
 	}
 	i, err := sk.pub.alg.info()
 	if err != nil {

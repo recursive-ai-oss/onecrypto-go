@@ -25,6 +25,12 @@ type Identity struct {
 	PrivateKey  crypto.Signer
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (Identity) String() string { return "pkix.Identity" }
+
+// GoString does the same for %#v.
+func (v Identity) GoString() string { return v.String() }
+
 const rootDays = 3650
 
 func newKey() (crypto.Signer, error) {

@@ -75,6 +75,12 @@ type PrivateKey struct {
 	KeyHandle []byte
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (PrivateKey) String() string { return "sshkey.PrivateKey" }
+
+// GoString does the same for %#v.
+func (v PrivateKey) GoString() string { return v.String() }
+
 // Header is what a private key file shows without its passphrase. Nothing
 // protects it from alteration until the key is opened.
 type Header struct {

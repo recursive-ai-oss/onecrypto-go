@@ -124,6 +124,12 @@ type Secret struct {
 	Value []byte
 }
 
+// String does not show the value, so that printing or logging does not leak it.
+func (Secret) String() string { return "pkcs12.Secret" }
+
+// GoString does the same for %#v.
+func (v Secret) GoString() string { return v.String() }
+
 // File is the content of a PKCS #12 file, with nested safe contents
 // flattened.
 type File struct {

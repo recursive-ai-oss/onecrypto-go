@@ -82,18 +82,28 @@ type Params struct {
 	Data   []byte // X, optional associated data
 }
 
+// String shows the variant and cost parameters, never Secret or Data.
+func (p Params) String() string {
+	return fmt.Sprintf("%s m=%d t=%d p=%d", p.Mode, p.Memory, p.Passes, p.Lanes)
+}
+
+// GoString does the same for %#v.
+func (p Params) GoString() string { return p.String() }
+
 // Limits bounds the cost of a derivation. A zero field means the default, so
 // the zero Limits is the default policy and a caller raises or lowers only the
 // fields it names.
 //
-// The limits bound each parameter on its own. Running time grows with Passes
-// times Memory, so a program that derives keys from untrusted parameters under
-// load should set limits close to what it expects.
+// Running time grows with Passes times Memory, which MaxWork bounds: each
+// factor alone may be within its limit while the product is not. A program that
+// derives keys from untrusted parameters under load should set limits close to
+// what it expects.
 type Limits struct {
 	MaxPasses uint32 // default DefaultMaxPasses
 	MaxMemory uint32 // in KiB; default DefaultMaxMemory
 	MaxLanes  uint32 // default DefaultMaxLanes
 	MaxKeyLen int    // in bytes; default DefaultMaxKeyLen
+	MaxWork   uint64 // Passes times Memory in KiB; default DefaultMaxWork
 }
 
 // The default limits.
@@ -104,6 +114,9 @@ const (
 	DefaultMaxMemory = 1 << 21
 	DefaultMaxLanes  = 64
 	DefaultMaxKeyLen = 1024
+	// DefaultMaxWork, in passes times KiB, is four passes over 2 GiB or 128
+	// over 64 MiB.
+	DefaultMaxWork = 1 << 23
 )
 
 var (
@@ -119,7 +132,7 @@ var (
 // onecrypto.ErrLimit.
 type LimitError struct {
 	Mode  Mode   // the variant asked for
-	Param string // "passes", "memory", "lanes" or "key length"
+	Param string // "passes", "memory", "lanes", "work" or "key length"
 	Value uint64 // the value asked for
 	Max   uint64 // the limit in force
 }
@@ -180,6 +193,9 @@ func (l Limits) check(password, salt []byte, p *Params, keyLen int) error {
 	if l.MaxKeyLen == 0 {
 		l.MaxKeyLen = DefaultMaxKeyLen
 	}
+	if l.MaxWork == 0 {
+		l.MaxWork = DefaultMaxWork
+	}
 	switch {
 	case p.Mode > D:
 		return fmt.Errorf("%w: unknown mode %d", ErrParams, p.Mode)
@@ -204,6 +220,8 @@ func (l Limits) check(password, salt []byte, p *Params, keyLen int) error {
 		return &LimitError{p.Mode, "memory", uint64(p.Memory), uint64(l.MaxMemory)}
 	case p.Lanes > l.MaxLanes:
 		return &LimitError{p.Mode, "lanes", uint64(p.Lanes), uint64(l.MaxLanes)}
+	case uint64(p.Passes)*uint64(p.Memory) > l.MaxWork:
+		return &LimitError{p.Mode, "work", uint64(p.Passes) * uint64(p.Memory), l.MaxWork}
 	case keyLen > l.MaxKeyLen:
 		return &LimitError{p.Mode, "key length", uint64(keyLen), uint64(max(l.MaxKeyLen, 0))}
 	}

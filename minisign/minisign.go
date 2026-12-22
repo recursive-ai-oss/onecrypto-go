@@ -136,6 +136,12 @@ type PrivateKey struct {
 	Signer crypto.Signer
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (PrivateKey) String() string { return "minisign.PrivateKey" }
+
+// GoString does the same for %#v.
+func (v PrivateKey) GoString() string { return v.String() }
+
 // GenerateKey makes a new key pair.
 func GenerateKey() (*PrivateKey, error) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)

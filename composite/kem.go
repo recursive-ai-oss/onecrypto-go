@@ -230,6 +230,12 @@ type DecapsulationKey struct {
 	enc  []byte
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (DecapsulationKey) String() string { return "composite ML-KEM decapsulation key" }
+
+// GoString does the same for %#v.
+func (v DecapsulationKey) GoString() string { return v.String() }
+
 // NewDecapsulationKey decodes a private key: the 64-byte ML-KEM seed followed
 // by the traditional private key (section 4.2).
 func NewDecapsulationKey(alg KEMAlgorithm, encoded []byte) (*DecapsulationKey, error) {

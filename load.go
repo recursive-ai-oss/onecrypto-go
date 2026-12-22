@@ -44,6 +44,12 @@ type LoadOptions struct {
 	Limits         policy.Limits
 }
 
+// String does not show the passphrase, so that printing or logging does not leak it.
+func (LoadOptions) String() string { return "onecrypto.LoadOptions" }
+
+// GoString does the same for %#v.
+func (v LoadOptions) GoString() string { return v.String() }
+
 // PrivateKey is a private key found by [Load].
 type PrivateKey struct {
 	// Key is the key: a type of [pkcs8.PrivateKeyInfo.Key]. It is nil when
@@ -59,6 +65,12 @@ type PrivateKey struct {
 	// SSHPublicKey is set for keys read from the OpenSSH form.
 	SSHPublicKey *sshkey.PublicKey
 }
+
+// String does not show the key, so that printing or logging does not leak it.
+func (PrivateKey) String() string { return "onecrypto.PrivateKey" }
+
+// GoString does the same for %#v.
+func (v PrivateKey) GoString() string { return v.String() }
 
 // Public returns the public key, or nil when it is not known.
 func (k *PrivateKey) Public() crypto.PublicKey {

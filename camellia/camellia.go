@@ -47,6 +47,12 @@ type block struct {
 	enc, dec [longKeys]uint64
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (block) String() string { return "Camellia" }
+
+// GoString does the same for %#v.
+func (v block) GoString() string { return v.String() }
+
 // NewCipher returns Camellia keyed with 16, 24 or 32 bytes. The result is safe
 // for concurrent use. Any other length is a [KeySizeError].
 func NewCipher(key []byte) (cipher.Block, error) {

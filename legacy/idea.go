@@ -19,6 +19,12 @@ type IDEA struct {
 	enc, dec [ideaSubkeys]uint16
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (IDEA) String() string { return "legacy.IDEA" }
+
+// GoString does the same for %#v.
+func (v IDEA) GoString() string { return v.String() }
+
 var _ Cipher = (*IDEA)(nil)
 
 // NewIDEA expands a key of 16 bytes. Any other length is a [KeySizeError].

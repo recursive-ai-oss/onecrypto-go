@@ -195,3 +195,19 @@ func Example() {
 	fmt.Println(len(a), bytes.Equal(a, b))
 	// Output: 56 true
 }
+
+// Clamping turns the zero scalar of a zero value into a usable one that
+// everybody knows.
+func TestZeroPrivateKey(t *testing.T) {
+	peer, err := x448.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var zero x448.PrivateKey
+	if _, err := zero.ECDH(peer.PublicKey()); !errors.Is(err, onecrypto.ErrWrongKey) {
+		t.Errorf("ECDH: got %v, want ErrWrongKey", err)
+	}
+	if _, err := zero.SharedSecret(peer.PublicKey().Bytes()); !errors.Is(err, onecrypto.ErrWrongKey) {
+		t.Errorf("SharedSecret: got %v, want ErrWrongKey", err)
+	}
+}

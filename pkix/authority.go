@@ -148,6 +148,12 @@ type Authority struct {
 	options     AuthorityOptions
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (Authority) String() string { return "pkix.Authority" }
+
+// GoString does the same for %#v.
+func (v Authority) GoString() string { return v.String() }
+
 // NewAuthority refuses a certificate that may not issue certificates and a
 // signer that does not hold its key. A nil signer serves two-phase use only.
 func NewAuthority(ca *Certificate, signer crypto.Signer, opts *AuthorityOptions) (*Authority, error) {

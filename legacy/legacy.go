@@ -120,6 +120,12 @@ type cfb struct {
 	used int    // bytes of out consumed (full-block mode)
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (cfb) String() string { return "legacy CFB stream" }
+
+// GoString does the same for %#v.
+func (v cfb) GoString() string { return v.String() }
+
 func newCFB(c Cipher, iv []byte) (*cfb, error) {
 	n := c.BlockSize()
 	if len(iv) != n {

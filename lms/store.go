@@ -34,6 +34,8 @@ import (
 //
 // A transactional database does this with one statement, for example
 // "UPDATE ... SET owner = ?, next = ? WHERE next = ? AND owner IN (zero, ?)".
+// Report true when the row matched, even if nothing in it changed: some
+// databases count only changed rows unless told otherwise.
 type Store interface {
 	// Load returns the owner, zero if no key has claimed the state yet, and
 	// the first unreserved leaf.

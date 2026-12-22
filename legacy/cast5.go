@@ -22,6 +22,12 @@ type CAST5 struct {
 	rounds int
 }
 
+// String does not show the key, so that printing or logging does not leak it.
+func (CAST5) String() string { return "legacy.CAST5" }
+
+// GoString does the same for %#v.
+func (v CAST5) GoString() string { return v.String() }
+
 var _ Cipher = (*CAST5)(nil)
 
 // NewCAST5 expands a key of 5 to 16 bytes (RFC 2144 2.5). Any other length is a
