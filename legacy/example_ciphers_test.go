@@ -3,7 +3,7 @@ package legacy_test
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/dsa"
+	"crypto/dsa" //lint:ignore SA1019 the keys this package reads are of this type
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -64,6 +64,7 @@ func ExampleFromBlock() {
 	}
 	iv := make([]byte, 16)
 	data := []byte("old data")
+	//lint:ignore SA1019 this writes the old data the example then reads
 	cipher.NewCFBEncrypter(aesBlock, iv).XORKeyStream(data, data)
 
 	stream, err := legacy.NewCFBDecrypter(legacy.FromBlock(aesBlock), iv)

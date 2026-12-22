@@ -1,7 +1,7 @@
 package legacy_test
 
 import (
-	"crypto/dsa"
+	"crypto/dsa" //lint:ignore SA1019 the keys this package reads are of this type
 	"crypto/sha256"
 	"errors"
 	"math/big"

@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/dsa"
+	"crypto/dsa" //lint:ignore SA1019 the keys this package reads are of this type
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
