@@ -1,12 +1,15 @@
 package cms_test
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"math"
 	"math/big"
 	"testing"
 	"time"
@@ -184,5 +187,58 @@ func TestCNSA2MLKEM1024(t *testing.T) {
 	plain, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: leaf, Key: key}}, &cms.DecryptOptions{Policy: policy.CNSA2()})
 	if err != nil || string(plain) != "a letter" {
 		t.Error(err)
+	}
+}
+
+// A limit of the largest integer is no limit, not an empty content.
+func TestLargestLimits(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := policy.Standard()
+	p.Limits.MaxContentSize, p.Limits.MaxMessageOverhead = math.MaxInt64, math.MaxInt
+	content := []byte("a letter of more than one cipher block")
+
+	ca, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := certifyWith(t, "root", nil, ca, 1, true)
+	publicInfo, err := pkix.NewPublicKeyInfo(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := pkix.ParseNameString("CN=bare")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := pkix.CreateCertificate(&pkix.CertificateTemplate{Subject: name, PublicKey: publicInfo,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}, root.c, root.k, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature, err := cms.SignBytes(content, []cms.Signer{{PKIXCertificate: leaf, Key: private, NoSignedAttributes: true}}, &cms.SignOptions{Detached: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cms.VerifyDetached(bytes.NewReader(signature), bytes.NewReader(content), &cms.VerifyOptions{SignatureOnly: true, Policy: p}); err != nil {
+		t.Error("detached:", err)
+	}
+
+	mlk, err := mlkem.GenerateKey(mlkem.MLKEM768())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient, _ := pqCertificate(t, mlk.Public(), x509.KeyUsageKeyEncipherment)
+	for _, cipher := range []policy.Algorithm{policy.AES128CCM, policy.AES256CBC} {
+		msg, err := cms.EncryptBytes(content, []cms.Recipient{{PKIXCertificate: recipient}}, &cms.EncryptOptions{Cipher: cipher, Policy: p})
+		if err != nil {
+			t.Fatal(cipher, err)
+		}
+		plain, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: recipient, Key: mlk}}, &cms.DecryptOptions{Policy: p})
+		if err != nil || !bytes.Equal(plain, content) {
+			t.Errorf("%v: %d octets, %v", cipher, len(plain), err)
+		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"encoding/asn1"
 	"encoding/binary"
 	"io"
+	"math"
 	"math/big"
 	"slices"
 	"sync"
@@ -860,7 +861,7 @@ func (d *decryption) openCBC(w io.Writer, r *envelopeReader, c contentAlgorithm,
 	}
 	bs := mode.BlockSize()
 	// The longest ciphertext of a content within the limit.
-	most := (d.limits.MaxContentSize/int64(bs) + 1) * int64(bs)
+	most := min(d.limits.MaxContentSize/int64(bs), math.MaxInt64/int64(bs)-1)*int64(bs) + int64(bs)
 	buf := make([]byte, chunkSize)
 	have, total := 0, int64(0)
 	for {

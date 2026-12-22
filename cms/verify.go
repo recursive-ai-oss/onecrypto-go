@@ -1014,7 +1014,7 @@ func (sd *SignedData) VerifyDetached(content io.Reader, opts *VerifyOptions) (*R
 	var held bytes.Buffer
 	if hold {
 		limit := v.limits.MaxContentSize
-		n, err := io.Copy(io.MultiWriter(w, &held), io.LimitReader(content, limit+1))
+		n, err := io.Copy(io.MultiWriter(w, &held), io.LimitReader(content, oneOver(limit)))
 		if err != nil {
 			return nil, err
 		}
@@ -1037,7 +1037,7 @@ func (sd *SignedData) VerifyDetached(content io.Reader, opts *VerifyOptions) (*R
 // [SignedData.VerifyDetached] for memory use.
 func VerifyDetached(msg, content io.Reader, opts *VerifyOptions) (*Result, error) {
 	l := newVerifier(opts).limits
-	data, err := io.ReadAll(io.LimitReader(msg, int64(l.MaxMessageOverhead)+1))
+	data, err := io.ReadAll(io.LimitReader(msg, oneOver(int64(l.MaxMessageOverhead))))
 	if err != nil {
 		return nil, err
 	}
