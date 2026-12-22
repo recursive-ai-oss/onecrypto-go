@@ -13,7 +13,9 @@ import (
 
 	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/ed448"
+	"recursiveai.org/go/onecrypto/mldsa"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
+	"recursiveai.org/go/onecrypto/slhdsa"
 )
 
 // DigestAlgorithm returns the digest the signer's signatures use, so that it
@@ -49,6 +51,14 @@ func defaultDigest(pub crypto.PublicKey) crypto.Hash {
 		}
 	case ed448.PublicKey:
 		return crypto.SHA512
+	case *pqVerifyKey:
+		if k.pq.Parameters() == mldsa.MLDSA87() {
+			return crypto.SHA512
+		}
+	case *slhdsa.PublicKey:
+		if k.ParameterSet() == slhdsa.SHAKE_256s {
+			return crypto.SHA512
+		}
 	}
 	return crypto.SHA256
 }

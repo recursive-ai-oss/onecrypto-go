@@ -221,8 +221,13 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 			if operations++; operations > maxKeyOperations {
 				return limited("private key operation count")
 			}
+			// RFC 9980 4.3.1: never with data that has no integrity check.
+			if isPostQuantum(p.Algorithm) && s.data.Tag == packet.TagSymmetricallyEncrypted {
+				note(errs.New(errs.ErrPolicy, "openpgp: a post-quantum recipient of data without integrity protection"))
+				return nil
+			}
 			if pub, err := publicEncryptionKey(k.Public); err == nil {
-				if err := d.policy.CheckKey(pub, policy.Decrypt, d.v.now).Err(); err != nil {
+				if err := checkKey(d.policy, pub, policy.Decrypt, d.v.now).Err(); err != nil {
 					note(err)
 					return nil
 				}

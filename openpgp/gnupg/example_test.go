@@ -156,3 +156,34 @@ func ExampleCompileRegexp() {
 	fmt.Println(re.MatchString("A <a@example.org>"), re.MatchString("A <a@example.net>"))
 	// Output: true false
 }
+
+func ExampleMerge() {
+	merged, changed, err := gnupg.Merge(certificates("merge-base.pub")[0], certificates("merge-uid.pub")[0])
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(changed, len(merged.UserIDs) > 1)
+	// Output: true true
+}
+
+func ExampleOpenHome() {
+	home, err := gnupg.OpenHome(os.DirFS("testdata"), gnupg.Limits{})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(home.KeyFile(certificates("plain.pub")[0].Primary.Public) != nil)
+	// Output: true
+}
+
+func ExampleParseKeyFile() {
+	b, err := os.ReadFile("testdata/cbc.key")
+	if err != nil {
+		panic(err)
+	}
+	file, err := gnupg.ParseKeyFile(b, gnupg.Limits{})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(file.Protection)
+	// Output: sha1-aes-cbc
+}

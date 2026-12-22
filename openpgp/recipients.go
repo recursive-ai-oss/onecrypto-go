@@ -46,10 +46,23 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 	}
 	var best *recipient
 	var refused error
+	classical := slices.ContainsFunc(o.ClassicalOnly, func(other *Certificate) bool {
+		return other != nil && slices.Equal(other.Fingerprint(), c.Fingerprint())
+	})
+	// A post-quantum key is taken before a classical one, however new.
+	rank := func(k *Key) int {
+		if a := k.Public.Algorithm; a == packet.Kyber || isPostQuantum(a) {
+			return 1
+		}
+		return 0
+	}
 	for _, k := range c.EncryptionKeys(o.Time, o.Policy, o.Revokers...) {
+		if classical && rank(k) != 0 {
+			continue
+		}
 		pub, err := writableRecipient(k.Public)
 		if err == nil {
-			err = o.Policy.CheckKey(pub, policy.Encrypt, o.Time).Err()
+			err = checkKey(o.Policy, pub, policy.Encrypt, o.Time).Err()
 		}
 		if err == nil && k.Public.Version == 5 && o.Format != FormatLibrePGP {
 			err = errLibrePGPKey
@@ -58,7 +71,7 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 			refused = err
 			continue
 		}
-		if best == nil || k.Public.Created >= best.key.Public.Created {
+		if best == nil || rank(k) > rank(best.key) || rank(k) == rank(best.key) && k.Public.Created >= best.key.Public.Created {
 			best = &recipient{key: k, pub: pub, hidden: hidden}
 		}
 	}
@@ -72,7 +85,21 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 	best.ciphers = c.preference(o.Time, o.Policy, packet.SubPreferredSymmetric)
 	best.hashes = c.preference(o.Time, o.Policy, packet.SubPreferredHash)
 	best.suites = c.preference(o.Time, o.Policy, packet.SubPreferredAEADSuites)
+	if rank(best.key) != 0 || rank(c.Primary) != 0 {
+		best.impliesAES256()
+	}
 	return best, nil
+}
+
+// impliesAES256 adds what a certificate with a post-quantum key supports
+// whether it says so or not, after what it lists (RFC 9980 7.1).
+func (r *recipient) impliesAES256() {
+	if !slices.Contains(r.ciphers, byte(packet.AES256)) {
+		r.ciphers = append(slices.Clip(r.ciphers), byte(packet.AES256))
+	}
+	if !hasPair(r.suites, packet.AES256, packet.OCB) {
+		r.suites = append(slices.Clip(r.suites[:len(r.suites)&^1]), byte(packet.AES256), byte(packet.OCB))
+	}
 }
 
 func writableRecipient(k *packet.PublicKey) (crypto.PublicKey, error) {
@@ -80,7 +107,8 @@ func writableRecipient(k *packet.PublicKey) (crypto.PublicKey, error) {
 		return nil, unsupported("encrypting to a version 3 key")
 	}
 	switch k.Algorithm {
-	case packet.RSA, packet.RSAEncryptOnly, packet.ECDH, packet.X25519, packet.X448:
+	case packet.RSA, packet.RSAEncryptOnly, packet.ECDH, packet.X25519, packet.X448, packet.Kyber,
+		packet.MLKEM768X25519, packet.MLKEM1024X448:
 		return publicEncryptionKey(k)
 	}
 	return nil, unsupported("encrypting with this algorithm")
@@ -190,7 +218,60 @@ func (r *recipient) sessionPacket(c packet.CipherAlgorithm, key []byte, v6 bool,
 	}
 	defer func() { clear(value) }()
 
+	// RFC 9980 4.3.1 and draft-koch-librepgp 5.1: the cipher of a composite
+	// packet is AES.
+	if (k.Algorithm == packet.Kyber || isPostQuantum(k.Algorithm)) && !v6 && (c < packet.AES128 || c > packet.AES256) {
+		return nil, errs.New(errs.ErrPolicy, "openpgp: this key takes AES session keys only")
+	}
+
 	switch k.Algorithm {
+	case packet.MLKEM768X25519, packet.MLKEM1024X448:
+		pub := r.pub.(*kemPublicKey)
+		ephemeral, shared, err := ephemeralAgreement(pub.ecc, random)
+		if err != nil {
+			return nil, err
+		}
+		defer clear(shared)
+		quantum, ciphertext := pub.pq.Encapsulate()
+		defer clear(quantum)
+		kek := compositeKEK(k.Algorithm, quantum, shared, ephemeral, pub.point)
+		defer clear(kek)
+		wrapped, err := wrap(kek, key)
+		if err != nil {
+			return nil, err
+		}
+		p.Fields = slices.Concat(ephemeral, ciphertext)
+		if v6 {
+			p.Fields = append(p.Fields, byte(len(wrapped)))
+		} else {
+			p.Fields = append(p.Fields, byte(len(wrapped)+1), byte(c))
+		}
+		p.Fields = append(p.Fields, wrapped...)
+
+	case packet.Kyber:
+		if v6 {
+			return nil, unsupported("a LibrePGP key in this format")
+		}
+		pub := r.pub.(*kemPublicKey)
+		ephemeral, shared, err := kyberEncapsulate(kyberCurve(k.Curve), pub, random)
+		if err != nil {
+			return nil, err
+		}
+		defer clear(shared)
+		quantum, ciphertext := pub.pq.Encapsulate()
+		defer clear(quantum)
+		kek := kyberKEK(kyberCurve(k.Curve), shared, ephemeral, pub.point, quantum, ciphertext, c, r.key.Fingerprint())
+		defer clear(kek)
+		wrapped, err := wrap(kek, key)
+		if err != nil {
+			return nil, err
+		}
+		// The point is a string of octets whose length the bit count gives.
+		bits := 8 * len(ephemeral)
+		p.Fields = append([]byte{byte(bits >> 8), byte(bits)}, ephemeral...)
+		p.Fields = append(append(p.Fields, be32(uint32(len(ciphertext)))...), ciphertext...)
+		p.Fields = append(append(p.Fields, byte(c), byte(len(wrapped))), wrapped...)
+
 	case packet.RSA, packet.RSAEncryptOnly:
 		pub := r.pub.(*rsa.PublicKey)
 		m, err := rsa.EncryptPKCS1v15(random, pub, value)

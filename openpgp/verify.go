@@ -611,7 +611,7 @@ func (v *verifier) judge(p *pending, literal []byte, tried *int) *Signature {
 	}
 	keyDecision := v.opts.Policy.Check(policy.DSA, policy.Verify, v.now)
 	if pub, err := publicKey(key.Public); err == nil && key.Public.Algorithm != packet.DSA {
-		keyDecision = v.opts.Policy.CheckKey(pub, policy.Verify, v.now)
+		keyDecision = checkKey(v.opts.Policy, pub, policy.Verify, v.now)
 	}
 	if keyDecision.Verdict == policy.Flagged {
 		out.Warnings = append(out.Warnings, keyDecision)

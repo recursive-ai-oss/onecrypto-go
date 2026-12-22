@@ -41,6 +41,7 @@ type privateOps struct {
 	agreer    keyapi.KeyAgreer
 	// seed derives the stand-in session keys.
 	seed []byte
+	kem  *kemPrivateKey
 }
 
 // processSeed serves where no private key is at hand to derive from.
@@ -79,6 +80,9 @@ func opsFor(priv any) (privateOps, error) {
 		defer clear(d)
 		seed := sha256.Sum256(d)
 		return privateOps{rsa: k, seed: seed[:]}, nil
+	}
+	if k, ok := priv.(*kemPrivateKey); ok {
+		return privateOps{kem: k, seed: k.seed}, nil
 	}
 	a, err := keyapi.Agreer(priv)
 	return privateOps{agreer: a, seed: processSeed()}, err
@@ -310,6 +314,77 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		defer clear(kek)
 		key, ok := unwrap(kek, wrapped)
 		out = candidate{cipher: c, key: key, ok: ok && len(key) == keySize(c) && len(key) != 0}
+	case packet.MLKEM768X25519, packet.MLKEM1024X448:
+		if p.Algorithm != k.Public.Algorithm || ops.kem == nil {
+			return out, nil, unsupported("this key for this algorithm")
+		}
+		params, size := mlkemParameters(p.Algorithm)
+		n := size + params.CiphertextSize()
+		f := p.Fields
+		if len(f) < n+1 || int(f[n]) != len(f)-n-1 {
+			return out, nil, bad
+		}
+		ephemeral, ciphertext, wrapped := f[:size], f[size:n], f[n+1:]
+		c := dataCipher
+		if v3 {
+			if len(wrapped) < 1 {
+				return out, nil, bad
+			}
+			if c, wrapped = packet.CipherAlgorithm(wrapped[0]), wrapped[1:]; c < packet.AES128 || c > packet.AES256 {
+				return out, nil, bad
+			}
+		}
+		shared, err := ops.kem.ecc.SharedSecret(ephemeral)
+		if err != nil {
+			return out, encrypted, nil
+		}
+		defer clear(shared)
+		// ML-KEM rejects a bad ciphertext implicitly; only its length fails.
+		quantum, err := ops.kem.pq.Decapsulate(ciphertext)
+		if err != nil {
+			return out, nil, bad
+		}
+		defer clear(quantum)
+		kek := compositeKEK(p.Algorithm, quantum, shared, ephemeral, ops.kem.point)
+		defer clear(kek)
+		key, ok := unwrap(kek, wrapped)
+		out = candidate{cipher: c, key: key, ok: ok && len(key) == keySize(c) && len(key) != 0}
+	case packet.Kyber:
+		if p.Algorithm != k.Public.Algorithm || ops.kem == nil || !v3 {
+			return out, nil, unsupported("this key for this algorithm")
+		}
+		m, rest, err := packet.ParseMPIs(p.Fields, 1, policy.Limits{})
+		if err != nil || len(rest) < 4 {
+			return out, nil, bad
+		}
+		size := ops.kem.pq.Parameters().CiphertextSize()
+		if len(rest) < 4+size+2 || rest[0] != 0 || rest[1] != 0 || int(rest[2])<<8|int(rest[3]) != size {
+			return out, nil, bad
+		}
+		ciphertext, tail := rest[4:4+size], rest[4+size:]
+		c, wrapped := packet.CipherAlgorithm(tail[0]), tail[2:]
+		if c < packet.AES128 || c > packet.AES256 || int(tail[1]) != len(wrapped) {
+			return out, nil, bad
+		}
+		curve := kyberCurve(k.Public.Curve)
+		ephemeral := nativePoint(curve, m[0].Bytes)
+		// Without the bit count and any prefix, so that one point has one form.
+		encrypted = slices.Concat(ephemeral, rest)
+		shared, err := kyberShared(curve, ops.kem.ecc, ephemeral)
+		if err != nil {
+			return out, encrypted, nil
+		}
+		defer clear(shared)
+		quantum, err := ops.kem.pq.Decapsulate(ciphertext)
+		if err != nil {
+			return out, nil, bad
+		}
+		defer clear(quantum)
+		kek := kyberKEK(curve, shared, ephemeral, ops.kem.point, quantum, ciphertext, c, k.Fingerprint())
+		defer clear(kek)
+		key, ok := unwrap(kek, wrapped)
+		out = candidate{cipher: c, key: key, ok: ok && len(key) == keySize(c) && len(key) != 0}
+		return out, encrypted, nil
 	default:
 		return out, nil, unsupported("this public-key encryption algorithm")
 	}

@@ -33,6 +33,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/keyapi"
 	"recursiveai.org/go/onecrypto/internal/weierstrass"
 )
 
@@ -230,6 +231,24 @@ func (k *PrivateKey) ECDH(remote *PublicKey) ([]byte, error) {
 		return nil, errs.New(errs.ErrFormat, "brainpool: the shared point is at infinity")
 	}
 	return s, nil
+}
+
+func init() {
+	keyapi.SharedPoint = func(priv keyapi.KeyAgreer, point []byte) ([]byte, error) {
+		k, ok := priv.(*PrivateKey)
+		if !ok || !k.pub.curve.valid() {
+			return nil, errs.New(errs.ErrUnsupported, "brainpool: not a Brainpool private key")
+		}
+		remote, err := NewPublicKey(k.pub.curve, point)
+		if err != nil {
+			return nil, err
+		}
+		s, ok := k.pub.curve.c().SharedPoint(&remote.p, k.d)
+		if !ok {
+			return nil, errs.New(errs.ErrFormat, "brainpool: the shared point is at infinity")
+		}
+		return s, nil
+	}
 }
 
 // SharedSecret is [PrivateKey.ECDH] with the sender's public key as an

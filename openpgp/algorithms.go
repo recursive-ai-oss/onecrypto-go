@@ -26,6 +26,7 @@ import (
 	"recursiveai.org/go/onecrypto/legacy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
+	"recursiveai.org/go/onecrypto/slhdsa"
 	"recursiveai.org/go/onecrypto/x448"
 )
 
@@ -205,6 +206,9 @@ func publicKey(k *packet.PublicKey) (crypto.PublicKey, error) {
 			return nil, bad
 		}
 		return ed448.PublicKey(k.Raw), nil
+	case packet.MLDSA65Ed25519, packet.MLDSA87Ed448, packet.SLHDSASHAKE128s, packet.SLHDSASHAKE128f,
+		packet.SLHDSASHAKE256s:
+		return signingPublicKey(k)
 	}
 	return nil, unsupported("this signature algorithm")
 }
@@ -237,7 +241,7 @@ func checkValue(key *packet.PublicKey, s *packet.Signature, digest []byte, p *po
 	if _, isDSA := pub.(*dsa.PublicKey); isDSA {
 		err = p.Check(policy.DSA, policy.Verify, now).Err()
 	} else {
-		err = p.CheckKey(pub, policy.Verify, now).Err()
+		err = checkKey(p, pub, policy.Verify, now).Err()
 	}
 	if err != nil {
 		return err
@@ -299,6 +303,18 @@ func checkValue(key *packet.PublicKey, s *packet.Signature, digest []byte, p *po
 			}
 		}
 		valid = len(sig) == ed25519.SignatureSize && ed25519.Verify(pub, digest, sig)
+	case *pqVerifyKey:
+		// RFC 9980 5.3.1.
+		if len(digest) < 32 {
+			return errs.New(errs.ErrPolicy, "openpgp: the digest is too short for a post-quantum signature")
+		}
+		valid = pub.verify(digest, s.Raw)
+	case *slhdsa.PublicKey:
+		// RFC 9980 6.2.1.
+		if len(digest) < 32 {
+			return errs.New(errs.ErrPolicy, "openpgp: the digest is too short for a post-quantum signature")
+		}
+		valid = slhdsa.Verify(pub, digest, s.Raw, nil) == nil
 	}
 	if !valid {
 		return fail
@@ -409,6 +425,8 @@ func publicEncryptionKey(k *packet.PublicKey) (crypto.PublicKey, error) {
 		return ecdh.X25519().NewPublicKey(k.Raw)
 	case packet.X448:
 		return x448.NewPublicKey(k.Raw)
+	case packet.Kyber, packet.MLKEM768X25519, packet.MLKEM1024X448:
+		return encapsulationKey(k)
 	case packet.ECDH:
 		switch {
 		case slices.Equal(k.Curve, oidCurve25519):

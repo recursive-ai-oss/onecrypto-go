@@ -129,7 +129,8 @@ func (s *Signature) AppendBody(dst []byte) ([]byte, error) {
 // Known reports whether the signature value was decoded.
 func (s *Signature) Known() bool {
 	switch s.Algorithm {
-	case RSA, RSAEncryptOnly, RSASignOnly, DSA, Elgamal, ECDSA, EdDSALegacy, Ed25519, Ed448:
+	case RSA, RSAEncryptOnly, RSASignOnly, DSA, Elgamal, ECDSA, EdDSALegacy, Ed25519, Ed448,
+		MLDSA65Ed25519, MLDSA87Ed448, SLHDSASHAKE128s, SLHDSASHAKE128f, SLHDSASHAKE256s:
 		return true
 	}
 	return false

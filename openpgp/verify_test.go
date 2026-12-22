@@ -185,7 +185,8 @@ func TestWriteCertificate(t *testing.T) {
 }
 
 func FuzzReadCertificates(f *testing.F) {
-	for _, n := range []string{"a3-v6-cert.asc", "gpg-rsa3072.pub.asc", "sq-v4-subkey-revoked.pub.asc"} {
+	for _, n := range []string{"a3-v6-cert.asc", "gpg-rsa3072.pub.asc", "sq-v4-subkey-revoked.pub.asc",
+		"pq/a1.pub.asc", "pq/a7.sec.asc", "pq/ky1024_bp384.sec.asc"} {
 		f.Add(read(f, n))
 	}
 	p := policy.Standard()

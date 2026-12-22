@@ -26,11 +26,15 @@ type PublicKey struct {
 	// The key material, by algorithm:
 	//   RSA: MPIs n, e. DSA: p, q, g, y. Elgamal: p, g, y.
 	//   ECDSA, EdDSALegacy: Curve, MPIs point. ECDH: also KDF.
-	//   X25519, X448, Ed25519, Ed448 and unknown algorithms: Raw.
+	//   Kyber: Curve, MPIs point, KEM.
+	//   X25519, X448, Ed25519, Ed448, those of RFC 9980 and unknown
+	//   algorithms: Raw.
 	Curve []byte // the curve OID contents, without tag and length
 	MPIs  []MPI
 	KDF   []byte // ECDH KDF parameters, without the length octet
 	Raw   []byte
+	// KEM is the ML-KEM public key of a LibrePGP Kyber key.
+	KEM []byte
 }
 
 // Tag returns the packet type.
@@ -73,6 +77,9 @@ func (k *PublicKey) appendMaterial(dst []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if k.Algorithm == Kyber && k.Curve != nil {
+		return append(be32(dst, uint32(len(k.KEM))), k.KEM...), nil
+	}
 	if k.Algorithm == ECDH && k.Curve != nil {
 		if len(k.KDF) >= 255 {
 			return nil, malformed("KDF parameters")
@@ -82,8 +89,8 @@ func (k *PublicKey) appendMaterial(dst []byte) ([]byte, error) {
 	return dst, nil
 }
 
-// nativeSize is the public and secret key size of the algorithms with fixed
-// size keys (RFC 9580 5.5.5).
+// nativeSize is the public key size of the algorithms with fixed size keys
+// (RFC 9580 5.5.5 and RFC 9980).
 func nativeSize(a PublicKeyAlgorithm) int {
 	switch a {
 	case X25519, Ed25519:
@@ -92,6 +99,18 @@ func nativeSize(a PublicKeyAlgorithm) int {
 		return 56
 	case Ed448:
 		return 57
+	case MLDSA65Ed25519:
+		return 32 + 1952
+	case MLDSA87Ed448:
+		return 57 + 2592
+	case SLHDSASHAKE128s, SLHDSASHAKE128f:
+		return 32
+	case SLHDSASHAKE256s:
+		return 64
+	case MLKEM768X25519:
+		return 32 + 1184
+	case MLKEM1024X448:
+		return 56 + 1568
 	}
 	return 0
 }
@@ -125,8 +144,19 @@ func (k *PublicKey) readMaterial(c *cursor, l policy.Limits) (known bool, err er
 			}
 			k.KDF = c.take(int(n))
 		}
-	case X25519, X448, Ed25519, Ed448:
+	case X25519, X448, Ed25519, Ed448, MLDSA65Ed25519, MLDSA87Ed448, SLHDSASHAKE128s, SLHDSASHAKE128f,
+		SLHDSASHAKE256s, MLKEM768X25519, MLKEM1024X448:
 		k.Raw = c.take(nativeSize(k.Algorithm))
+	case Kyber:
+		curve()
+		if err = c.mpis(1, l, &k.MPIs); err == nil {
+			n := c.uint32()
+			if int64(n) > int64(len(c.b)) {
+				c.bad = true
+			} else {
+				k.KEM = c.take(int(n))
+			}
+		}
 	default:
 		return false, nil
 	}
@@ -189,7 +219,9 @@ func readPublic(c *cursor, subkey bool, l policy.Limits) (*PublicKey, error) {
 // Known reports whether the key material was decoded.
 func (k *PublicKey) Known() bool {
 	switch k.Algorithm {
-	case RSA, RSAEncryptOnly, RSASignOnly, DSA, Elgamal, ECDSA, EdDSALegacy, ECDH, X25519, X448, Ed25519, Ed448:
+	case RSA, RSAEncryptOnly, RSASignOnly, DSA, Elgamal, ECDSA, EdDSALegacy, ECDH, X25519, X448, Ed25519, Ed448,
+		Kyber, MLDSA65Ed25519, MLDSA87Ed448, SLHDSASHAKE128s, SLHDSASHAKE128f, SLHDSASHAKE256s, MLKEM768X25519,
+		MLKEM1024X448:
 		return true
 	}
 	return false
@@ -338,7 +370,7 @@ func (k *SecretKey) AppendBody(dst []byte) ([]byte, error) {
 		// LibrePGP: a count of the parameters even when there are none, and a
 		// count of the secret data.
 		dst = append(append(dst, byte(len(params))), params...)
-		n := len(k.Data) - checksumSize(p.Usage)
+		n := len(k.Data) - checksumSize(p)
 		if n < 0 {
 			return nil, malformed("secret key: no checksum")
 		}
@@ -353,8 +385,9 @@ func (k *SecretKey) AppendBody(dst []byte) ([]byte, error) {
 
 // checksumSize is the size of the checksum that follows the secret fields,
 // which the LibrePGP version 5 count leaves out.
-func checksumSize(usage uint8) int {
-	if usage == 0 || usage == 255 {
+func checksumSize(p *Protection) int {
+	// What GnuPG's own string-to-key type holds has none.
+	if (p.Usage == 0 || p.Usage == 255) && (p.S2K == nil || p.S2K.Type != S2KGNU) {
 		return 2
 	}
 	return 0
@@ -366,15 +399,13 @@ func readSecret(c *cursor, pub *PublicKey, l policy.Limits) (Packet, error) {
 	p := &k.Protection
 	p.Usage = c.byte()
 	var params *cursor
+	var count uint32 // of the version 5 secret data
 	switch {
 	case c.bad:
 		return nil, bad
 	case k.Version == 5:
 		params = &cursor{b: c.take(int(c.byte()))}
-		n := c.uint32()
-		if int64(n)+int64(checksumSize(p.Usage)) != int64(len(c.b)) {
-			return nil, bad
-		}
+		count = c.uint32()
 	case k.Version == 6 && p.Usage != 0:
 		params = &cursor{b: c.take(int(c.byte()))}
 	default:
@@ -446,6 +477,9 @@ func readSecret(c *cursor, pub *PublicKey, l policy.Limits) (Packet, error) {
 		return nil, bad
 	}
 	k.Data = c.rest()
+	if k.Version == 5 && int64(count)+int64(checksumSize(p)) != int64(len(k.Data)) {
+		return nil, bad
+	}
 	if p.Usage == 0 && len(k.Data) == 0 {
 		return nil, bad
 	}

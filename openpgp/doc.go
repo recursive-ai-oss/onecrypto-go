@@ -1,6 +1,12 @@
 // Package openpgp reads and writes OpenPGP keys and messages (RFC 9580,
 // with version 3 and LibrePGP version 5 as read).
 //
+// The post-quantum algorithms of RFC 9980 are read and written; a certificate
+// that has a post-quantum encryption key is encrypted to with it. LibrePGP's
+// ML-KEM keys, as GnuPG makes them, are read and encrypted to but never made,
+// those over the NIST curves excepted. This library's post-quantum code is not
+// part of the Go Cryptographic Module.
+//
 // Certificates (transferable keys) can be read, generated, edited, merged and
 // judged at a given time. Messages are signed inline, detached or as
 // cleartext, encrypted to certificates and passwords, decrypted and verified.

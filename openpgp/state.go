@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -59,6 +60,11 @@ func verifyKeySignature(signer, primary *Key, s *packet.Signature, sub *Key, use
 		if _, err := judgeDigest(s, p, now); err != nil {
 			return err
 		}
+	}
+	// RFC 9980 7.2: whenever it was made.
+	if s.Type == packet.SigSubkeyBinding && sub != nil && isPostQuantum(sub.Public.Algorithm) &&
+		(s.Hash == packet.MD5 || s.Hash == packet.SHA1 || s.Hash == packet.RIPEMD160) {
+		return errs.New(errs.ErrPolicy, "openpgp: a post-quantum subkey bound with a broken digest")
 	}
 	h, err := newDigest(s)
 	if err != nil {
@@ -428,9 +434,12 @@ func usage(k *Key, s *packet.Signature) Usage {
 	switch k.Public.Algorithm {
 	case packet.RSA:
 		can = UsageCertify | UsageSign | UsageEncryptCommunications | UsageEncryptStorage | UsageAuthenticate
-	case packet.RSASignOnly, packet.DSA, packet.ECDSA, packet.EdDSALegacy, packet.Ed25519, packet.Ed448:
+	case packet.RSASignOnly, packet.DSA, packet.ECDSA, packet.EdDSALegacy, packet.Ed25519, packet.Ed448,
+		packet.MLDSA65Ed25519, packet.MLDSA87Ed448, packet.SLHDSASHAKE128s, packet.SLHDSASHAKE128f,
+		packet.SLHDSASHAKE256s:
 		can = UsageCertify | UsageSign | UsageAuthenticate
-	case packet.RSAEncryptOnly, packet.Elgamal, packet.ECDH, packet.X25519, packet.X448:
+	case packet.RSAEncryptOnly, packet.Elgamal, packet.ECDH, packet.X25519, packet.X448, packet.Kyber,
+		packet.MLKEM768X25519, packet.MLKEM1024X448:
 		can = UsageEncryptCommunications | UsageEncryptStorage
 	}
 	if s == nil {

@@ -78,6 +78,11 @@ func (u *unlocker) private(k *Key) (any, error) {
 // fields returns a copy of the plain secret fields of k, without checksum.
 func (u *unlocker) fields(k *Key) ([]byte, error) {
 	s := k.Secret
+	// GnuPG exports the unprotected secret of a Kyber key in a form of its own,
+	// its mode 1003.
+	if s != nil && s.Algorithm == packet.Kyber && isGnuPGComposite(s.Protection.S2K) {
+		return gnupgCompositeFields(&s.PublicKey, s.Data)
+	}
 	if s == nil || s.Protection.S2K != nil && s.Protection.S2K.Type == packet.S2KGNU {
 		return nil, errNoSecret
 	}
@@ -102,6 +107,10 @@ func (u *unlocker) fields(k *Key) ([]byte, error) {
 		return nil, errNoPassphrase
 	}
 	return openSecret(s, pass, u.budget)
+}
+
+func isGnuPGComposite(s *packet.S2K) bool {
+	return s != nil && s.Type == packet.S2KGNU && len(s.Extra) == 5 && s.Extra[4] == 3
 }
 
 // cutChecksum checks and removes the two octet sum that ends b.
@@ -380,6 +389,11 @@ func parsePrivate(pub *packet.PublicKey, fields []byte) (any, error) {
 			return nil, bad
 		}
 		return k, match(k.PublicKey().Bytes(), pub.Raw)
+	case packet.MLDSA65Ed25519, packet.MLDSA87Ed448, packet.SLHDSASHAKE128s, packet.SLHDSASHAKE128f,
+		packet.SLHDSASHAKE256s:
+		return parseSigningKey(pub, fields)
+	case packet.Kyber, packet.MLKEM768X25519, packet.MLKEM1024X448:
+		return parseDecapsulationKey(pub, fields)
 	}
 	return nil, unsupported("this secret key algorithm")
 }
