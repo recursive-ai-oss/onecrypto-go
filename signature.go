@@ -132,7 +132,8 @@ func keyOf(pub crypto.PublicKey) (crypto.PublicKey, *pkix.PublicKeyInfo, error) 
 }
 
 // DefaultScheme returns the scheme a key signs with when none is chosen: RSA
-// with PKCS #1 v1.5 and SHA-256 (RSASSA-PSS for an RSA-PSS key), ECDSA in DER
+// with PKCS #1 v1.5 and SHA-256 (RSASSA-PSS for an RSA-PSS key, with the hash
+// its parameters name), ECDSA in DER
 // with the hash of the size of the curve, and otherwise the one algorithm of the
 // key.
 func DefaultScheme(pub crypto.PublicKey) (SignatureScheme, error) {
@@ -143,7 +144,19 @@ func DefaultScheme(pub crypto.PublicKey) (SignatureScheme, error) {
 	switch k.(type) {
 	case *rsa.PublicKey:
 		if info != nil && info.KeyType() == pkix.KeyRSAPSS {
-			return SignatureScheme{Algorithm: RSAPSS, Hash: crypto.SHA256}, nil
+			hash, _, _, restricted, err := info.PSSRestriction()
+			if err != nil {
+				return SignatureScheme{}, err
+			}
+			if !restricted {
+				hash = crypto.SHA256
+			}
+			s := SignatureScheme{Algorithm: RSAPSS, Hash: hash}
+			// A scheme cannot say another mask hash or a longer salt.
+			if hash == crypto.SHA1 || !s.Fits(*info) {
+				return SignatureScheme{}, errs.New(errs.ErrUnsupported, "onecrypto: no signature scheme signs within the restriction of the key")
+			}
+			return s, nil
 		}
 		return SignatureScheme{Algorithm: RSAPKCS1v15, Hash: crypto.SHA256}, nil
 	case *ecdsa.PublicKey, *brainpool.PublicKey:
@@ -214,6 +227,18 @@ func (s SignatureScheme) resolve(pub crypto.PublicKey) (crypto.PublicKey, error)
 	}
 	if !fits {
 		return nil, unfit
+	}
+	if info != nil && s.Algorithm == RSAPSS {
+		// RFC 4055 3.3: the parameters of an RSASSA-PSS key restrict the hash,
+		// the mask function and the least salt length of its signatures. The
+		// scheme always has MGF1 on the same hash and a salt as long as it.
+		hash, mgf, salt, restricted, err := info.PSSRestriction()
+		if err != nil {
+			return nil, err
+		}
+		if restricted && (s.Hash != hash || s.Hash != mgf || s.Hash.Size() < salt) {
+			return nil, unfit
+		}
 	}
 	return k, nil
 }

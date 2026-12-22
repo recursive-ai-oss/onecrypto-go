@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -476,7 +477,9 @@ func (f *Fetcher) read(ctx context.Context, u *url.URL, res *http.Response, meth
 		if res.ContentLength > limit {
 			return nil, failure(ResponseTooLarge, u, nil)
 		}
-		data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+		// One past the limit shows that there is more; no body is larger than
+		// the largest one.
+		data, err := io.ReadAll(io.LimitReader(res.Body, min(limit, math.MaxInt64-1)+1))
 		if err != nil {
 			return nil, f.classify(ctx, u, err, TruncatedBody)
 		}

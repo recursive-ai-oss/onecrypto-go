@@ -106,7 +106,7 @@ func byOID(oid asn1.ObjectIdentifier, role policy.Role) []AlgorithmUse {
 				role = sig
 			}
 		}
-		name := a.Family
+		var name string
 		if p, ok := a.Params.(fmt.Stringer); ok {
 			name = p.String()
 		} else {

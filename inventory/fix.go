@@ -59,18 +59,21 @@ type Request struct {
 	SignerCertificate, SignerKey string
 	// Content is what a detached signature signs.
 	Content string
-	// VerifyCertificates hold the signers an OpenPGP signature is checked
-	// against. Where a CA issues a certificate for the names of an old one,
-	// they also hold other issuers whose certificates may be taken over.
+	// VerifyCertificates say whom the caller vouches for. A message is signed
+	// again only when every signer of it is one of these certificates, or was
+	// issued by a CA among them or by CACertificate; for OpenPGP, only when
+	// every signature is made by one of these keys. Where a CA issues a
+	// certificate for the names of an old one, they also name the old
+	// certificates, or the other CAs, whose names may be taken over.
 	VerifyCertificates []string
 	// Replace drops the old signatures instead of keeping them.
 	Replace bool
 	// Force, when not empty, is the reason to go on although the original
-	// does not verify, or although a CA is to sign the names of a
-	// certificate that neither it nor one of VerifyCertificates issued,
-	// where that is otherwise refused: for a certificate with power over
-	// others, a message's signer, and everything FixAll reissues. It is
-	// recorded in the result. It does not widen what is carried over.
+	// does not verify, although its signer is not one the caller vouches for,
+	// or although a CA is to sign the names of a certificate of unknown
+	// origin where that is otherwise refused: for a certificate with power
+	// over others and everything FixAll reissues. It is recorded in the
+	// result. It does not widen what is carried over.
 	Force string
 	// Key opens an encrypted message, with KeyCertificate for CMS.
 	Key, KeyCertificate string
@@ -82,8 +85,11 @@ type Request struct {
 	// NewPassphrase protects the private keys that are written. Without it, a
 	// key that replaces a protected one is protected with Password.
 	NewPassphrase []byte
-	// AllowUnencryptedKey writes a new private key in the clear although the
-	// one it replaces was protected and no NewPassphrase is given.
+	// AllowUnencryptedKey writes a new private key in the clear although no
+	// NewPassphrase is given and the one it replaces was protected, or is not
+	// at hand: reissuing from a certificate or request, or making a new
+	// signer. Without it, such a fix needs a NewPassphrase. A key that
+	// replaces one read unprotected is written unprotected.
 	AllowUnencryptedKey bool
 
 	// Timestamp, when set, obtains an RFC 3161 token over the digest of a new
@@ -168,7 +174,9 @@ type fixer struct {
 	q      Request
 	policy *policy.Policy
 	// locked says that the file being fixed holds a protected private key.
-	locked  bool
+	locked bool
+	// mode is the permissions of the file being fixed.
+	mode    fs.FileMode
 	outputs []output
 	report  []string
 }
@@ -181,7 +189,8 @@ func (f *fixer) add(suffix string, data []byte, private bool) {
 
 // Fix runs one fix. It reads the files the request names, and, with Apply,
 // writes new ones: never over an existing file, private keys readable by
-// their owner only, and none at all when something fails.
+// their owner only, the file that takes the place of the input no more widely
+// readable than the input, and none at all when something fails.
 //
 // Rotate replaces an SSH key with an Ed25519 one. For an OpenPGP secret key,
 // a key-encapsulation target (the default) adds a post-quantum encryption
@@ -194,10 +203,15 @@ func (f *fixer) add(suffix string, data []byte, private bool) {
 // their constraints, TLS features, S/MIME capabilities); another critical
 // extension refuses the fix, and another one is left out and reported.
 //
-// A CA reissues a certificate with power over others, a message's signer, or
-// anything [FixAll] found only when that CA or one of VerifyCertificates
-// issued it, or Force is given. Another certificate the caller names is
-// reissued whoever issued it, and the report says so: check its names.
+// A CA reissues a certificate with power over others, or anything [FixAll]
+// found, only when that CA or one of VerifyCertificates issued it, it is one of
+// VerifyCertificates, or Force is given. Another certificate the caller names
+// is reissued whoever issued it, and the report says so: check its names.
+//
+// A message is signed again only for signers the caller vouches for, see
+// [Request.VerifyCertificates], and the report names them. Revocation of an
+// old signer's certificate is not checked: do not vouch for an issuer whose
+// revoked certificates may still be in use.
 func Fix(ctx context.Context, q Request) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -220,6 +234,11 @@ func Fix(ctx context.Context, q Request) (*Result, error) {
 	if q.Timestamp != nil && q.Verb != ReSign {
 		return nil, refuse(UnsupportedInput, "only a new CMS signature is time-stamped")
 	}
+	info, err := os.Stat(q.Path)
+	if err != nil {
+		return nil, &FixError{MissingInput, err}
+	}
+	f.mode = info.Mode().Perm()
 	switch q.Verb {
 	case Reissue:
 		err = f.reissue(data)
@@ -387,12 +406,23 @@ func (f *fixer) passphrase(wasProtected bool) ([]byte, error) {
 	case len(f.q.NewPassphrase) > 0:
 		return f.q.NewPassphrase, nil
 	case !wasProtected || f.q.AllowUnencryptedKey:
+		f.say("the new private key is written unencrypted")
 		return nil, nil
 	case len(f.q.Password) == 0:
 		return nil, refuse(MissingInput, "the old key is protected: give a new passphrase, or allow an unencrypted key")
 	}
 	f.say("the new private key is protected with the password of the old one")
 	return f.q.Password, nil
+}
+
+// addReplacement writes the new private key that goes with a certificate or
+// request. Unless the file read holds a protected key, nothing shows how the
+// old one was kept, so writing this one in the clear takes the caller's word.
+func (f *fixer) addReplacement(suffix string, key crypto.PrivateKey) error {
+	if !f.locked && len(f.q.NewPassphrase) == 0 && !f.q.AllowUnencryptedKey {
+		return refuse(MissingInput, "how the old private key is protected is not known: give a new passphrase, or allow an unencrypted key")
+	}
+	return f.addKey(suffix, key, f.locked)
 }
 
 // addKey writes a new private key as PKCS #8.
@@ -483,6 +513,10 @@ func (f *fixer) write() (result *Result, err error) {
 	}()
 	for i, o := range f.outputs {
 		mode := fs.FileMode(0o644)
+		// It may hold what the input holds in the clear.
+		if o.suffix == sameSuffix {
+			mode = f.mode
+		}
 		if o.private {
 			mode = 0o600
 		}

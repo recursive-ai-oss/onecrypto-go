@@ -138,11 +138,25 @@ func Token(token string) TokenSource {
 	return func(context.Context, bool) (string, error) { return token, nil }
 }
 
+// TokenOption changes how [ClientCredentials] reaches the token endpoint.
+type TokenOption func(*tokenConfig)
+
+type tokenConfig struct{ http bool }
+
+// TokenOverHTTP permits an http token URL, which shows the client secret and
+// the token to the network. For an endpoint on the same host.
+func TokenOverHTTP() TokenOption { return func(c *tokenConfig) { c.http = true } }
+
 // ClientCredentials returns a source that gets tokens from an OAuth 2.0 token
 // endpoint with the client credentials grant (RFC 6749 4.4), and keeps each
 // until it expires or is refused. A nil f is the default fetcher. tokenURL is
-// the program's own configuration.
-func ClientCredentials(f *online.Fetcher, tokenURL, id, secret string) TokenSource {
+// the program's own configuration. It must be an https URL, since the request
+// carries the client secret, unless [TokenOverHTTP] is given.
+func ClientCredentials(f *online.Fetcher, tokenURL, id, secret string, options ...TokenOption) TokenSource {
+	var cfg tokenConfig
+	for _, o := range options {
+		o(&cfg)
+	}
 	var mu sync.Mutex
 	var token string
 	var until time.Time
@@ -155,7 +169,7 @@ func ClientCredentials(f *online.Fetcher, tokenURL, id, secret string) TokenSour
 		form := url.Values{"grant_type": {"client_credentials"}, "client_id": {id}, "client_secret": {secret}}
 		res, err := f.Do(ctx, &online.Request{Method: http.MethodPost, URL: tokenURL, Body: []byte(form.Encode()),
 			Header:  http.Header{"Content-Type": {"application/x-www-form-urlencoded"}},
-			Trusted: true, MaxRedirects: -1, MaxResponseBytes: 64 << 10, Timeout: defaultTimeout})
+			Trusted: true, RequireHTTPS: !cfg.http, MaxRedirects: -1, MaxResponseBytes: 64 << 10, Timeout: defaultTimeout})
 		if err != nil {
 			return "", failure(ctx, res, err)
 		}

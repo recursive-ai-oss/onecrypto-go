@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -15,8 +17,10 @@ import (
 	"net/http/httptest"
 	"path"
 	"testing"
+	"time"
 
-	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto"
+	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/online"
 	"recursiveai.org/go/onecrypto/online/azurekv"
 )
@@ -80,8 +84,8 @@ func TestDecryptRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := key.Decrypt(nil, ciphertext, sessionKey); !errors.Is(err, errs.ErrFormat) {
-		t.Fatal("a session key without a stand-in secret:", err)
+	if _, err := key.Decrypt(nil, ciphertext, sessionKey); err != rsa.ErrDecryption {
+		t.Fatal("a refused ciphertext without a stand-in secret:", err)
 	}
 	if _, err := key.Decrypt(nil, ciphertext, &rsa.OAEPOptions{Hash: crypto.SHA256}); err != rsa.ErrDecryption {
 		t.Fatal(err)
@@ -96,5 +100,66 @@ func TestDecryptRefused(t *testing.T) {
 	b, errB := key.Decrypt(nil, ciphertext, sessionKey)
 	if errA != nil || errB != nil || len(a) != 16 || string(a) != string(b) {
 		t.Fatal(a, b, errA, errB)
+	}
+}
+
+// An honest PKCS #1 v1.5 message opens through cms whether or not the vault key
+// has a stand-in secret of its own, and a damaged one looks like any failure.
+func TestCMSWithVaultKey(t *testing.T) {
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "vault"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageKeyEncipherment}
+	raw, err := x509.CreateCertificate(rand.Reader, template, template, &private.PublicKey, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := x509.ParseCertificate(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := cms.EncryptBytes([]byte("content"), []cms.Recipient{{Certificate: certificate, PKCS1v15: true}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	refuse := false
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if path.Base(r.URL.Path) != "decrypt" {
+			json.NewEncoder(w).Encode(map[string]any{"key": map[string]any{"kid": "https://x/keys/mine/1", "kty": "RSA",
+				"key_ops": []string{"decrypt"}, "n": encode(private.N.Bytes()), "e": encode(big.NewInt(int64(private.E)).Bytes())}})
+			return
+		}
+		var in struct{ Value string }
+		json.NewDecoder(r.Body).Decode(&in)
+		ciphertext, _ := base64.RawURLEncoding.DecodeString(in.Value)
+		plain, err := rsa.DecryptPKCS1v15(nil, private, ciphertext)
+		if err != nil || refuse {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"value": encode(plain)})
+	}))
+	defer server.Close()
+	for _, secret := range [][]byte{nil, make([]byte, 32)} {
+		key, err := azurekv.Open(context.Background(), server.URL+"/keys/mine", azurekv.Options{StandInSecret: secret,
+			Token:   func(context.Context) (string, error) { return "token", nil },
+			Fetcher: online.New(&online.Options{Transport: server.Client().Transport})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recipient := []cms.RecipientKey{{Certificate: certificate, Key: key}}
+		refuse = false
+		got, _, err := cms.DecryptBytes(message, recipient, nil)
+		if err != nil || string(got) != "content" {
+			t.Fatal(secret != nil, err)
+		}
+		refuse = true
+		got, _, err = cms.DecryptBytes(message, recipient, nil)
+		if !errors.Is(err, onecrypto.ErrWrongKey) || got != nil {
+			t.Fatal(secret != nil, err)
+		}
 	}
 }

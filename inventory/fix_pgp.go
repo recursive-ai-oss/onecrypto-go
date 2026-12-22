@@ -95,6 +95,9 @@ func (f *fixer) addEncryptionSubkey(c *openpgp.Certificate, t openpgp.KeyType, p
 		}
 		options.NewPassphrase = f.q.Password
 	}
+	if !protected && len(f.q.NewPassphrase) == 0 {
+		f.say("the new private key is written unencrypted, as the old ones are")
+	}
 	added, err := c.AddSubkey(t, openpgp.UsageEncryptCommunications|openpgp.UsageEncryptStorage, options)
 	if err != nil {
 		return f.pgpRefused(err)

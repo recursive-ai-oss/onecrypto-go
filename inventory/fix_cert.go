@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"slices"
+	"strconv"
 
 	"recursiveai.org/go/onecrypto"
 	ourmlkem "recursiveai.org/go/onecrypto/mlkem"
@@ -163,36 +164,19 @@ func powerful(old *pkix.Certificate) (bool, error) {
 }
 
 // vouched checks that the certificate old, whose names and powers ca is about
-// to sign, comes from ca or from an issuer the caller named. A file's own
-// say-so is not enough: anyone can write a certificate. Without required, a
+// to sign, comes from ca or from someone the caller named. A file's own say-so
+// is not enough: anyone can write a certificate. Without required, a
 // certificate of unknown origin passes and the report says so.
 func (f *fixer) vouched(ca, old *pkix.Certificate, required bool) error {
-	// Where old came from is a fact about it, not a question of which
-	// algorithms the caller accepts for new data: Standard judges it, as of
-	// when it was issued, since an expired certificate is the usual thing to
-	// reissue. Only the FIPS restriction is the caller's.
-	origin := policy.Standard()
-	origin.FIPS = f.policy.FIPS
-	issuedBy := func(issuer pkix.PublicKeyInfo) bool {
-		_, err := old.VerifySignature(issuer, &pkix.VerifyOptions{Policy: origin, At: old.NotBefore})
-		return err == nil
+	vouchers, err := f.vouchers(ca)
+	if err != nil {
+		return err
 	}
-	if issuedBy(ca.PublicKey) {
+	if f.vouchedFor(old, vouchers) {
 		return nil
 	}
-	for _, name := range f.q.VerifyCertificates {
-		data, err := f.read(name)
-		if err != nil {
-			return err
-		}
-		for _, raw := range certificatesIn(data) {
-			if issuer, err := pkix.ParseCertificate(raw); err == nil && issuedBy(issuer.PublicKey) {
-				return nil
-			}
-		}
-	}
 	if !required {
-		f.say("neither this CA nor a named issuer issued the old certificate: check the names the new one carries, those of " + old.Subject.String())
+		f.say("neither this CA nor a named issuer issued the old certificate: check the names the new one carries, those of " + strconv.Quote(old.Subject.String()))
 		return nil
 	}
 	if f.q.Force == "" {
@@ -200,6 +184,53 @@ func (f *fixer) vouched(ca, old *pkix.Certificate, required bool) error {
 	}
 	f.say("forced: " + f.q.Force)
 	return nil
+}
+
+// vouchers are the certificates the caller vouches with: those of
+// VerifyCertificates and the CA, when there is one.
+func (f *fixer) vouchers(ca *pkix.Certificate) ([]*pkix.Certificate, error) {
+	var out []*pkix.Certificate
+	if ca != nil {
+		out = append(out, ca)
+	}
+	for _, name := range f.q.VerifyCertificates {
+		data, err := f.read(name)
+		if err != nil {
+			return nil, err
+		}
+		for _, raw := range certificatesIn(data) {
+			if c, err := pkix.ParseCertificate(raw); err == nil {
+				out = append(out, c)
+			}
+		}
+	}
+	return out, nil
+}
+
+// vouchedFor reports whether c is one of the vouchers, or was issued by one of
+// them that is a CA. A named certificate of anyone else says nothing about the
+// names its key may put in certificates.
+func (f *fixer) vouchedFor(c *pkix.Certificate, vouchers []*pkix.Certificate) bool {
+	// Where c came from is a fact about it, not a question of which
+	// algorithms the caller accepts for new data: Standard judges it, as of
+	// when it was issued, since an expired certificate is the usual thing to
+	// replace. Only the FIPS restriction is the caller's.
+	origin := policy.Standard()
+	origin.FIPS = f.policy.FIPS
+	for _, v := range vouchers {
+		if bytes.Equal(v.Raw, c.Raw) {
+			return true
+		}
+		usage, present, usageErr := v.KeyUsage()
+		if bc, err := v.Extensions.BasicConstraints(); err != nil || bc == nil || !bc.CA ||
+			usageErr != nil || present && usage&x509.KeyUsageCertSign == 0 {
+			continue
+		}
+		if _, err := c.VerifySignature(v.PublicKey, &pkix.VerifyOptions{Policy: origin, At: c.NotBefore}); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // maxIssuers bounds the certificates tried from one file.
@@ -328,7 +359,7 @@ func (f *fixer) request(subject pkix.Name, extensions pkix.Extensions, key crypt
 		return failed(UnsupportedTarget, err)
 	}
 	f.add(sameSuffix, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: r.Raw}), false)
-	return f.addKey(keySuffix, key, f.locked)
+	return f.addReplacement(keySuffix, key)
 }
 
 func (f *fixer) reissueCertificate(data []byte) error {
@@ -373,7 +404,7 @@ func (f *fixer) reissueCertificate(data []byte) error {
 	if ca == nil && !old.SelfSigned() {
 		if encrypts {
 			f.say("no request is written: a KEM key cannot sign one, so enrol its public key with a protocol that proves possession another way")
-			return f.addKey(keySuffix, key, f.locked)
+			return f.addReplacement(keySuffix, key)
 		}
 		return f.request(old.Subject, extensions, key)
 	}
@@ -406,5 +437,5 @@ func (f *fixer) reissueCertificate(data []byte) error {
 	}
 	f.say("the old certificate stays valid until it expires or is revoked")
 	f.add(sameSuffix, c.PEM(), false)
-	return f.addKey(keySuffix, key, f.locked)
+	return f.addReplacement(keySuffix, key)
 }

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -24,6 +25,10 @@ import (
 	"recursiveai.org/go/onecrypto/policy"
 )
 
+// onePast is one more than a limit, to see whether there is more than it
+// allows, and the limit itself when there is nothing above it.
+func onePast(limit int64) int64 { return min(limit, math.MaxInt64-1) + 1 }
+
 // member reads one member of the container it and scans it.
 func (s *scanner) member(it *Item, name string, r io.Reader) {
 	if it.depth >= s.o.MaxDepth {
@@ -31,7 +36,7 @@ func (s *scanner) member(it *Item, name string, r io.Reader) {
 		return
 	}
 	limit := min(s.o.MaxMember, s.o.MaxExpanded-s.expanded)
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	data, err := io.ReadAll(io.LimitReader(r, onePast(limit)))
 	if err != nil {
 		s.expanded += min(int64(len(data)), limit)
 		s.readError(it.Location, err)
