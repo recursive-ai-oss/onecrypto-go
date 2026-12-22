@@ -441,7 +441,6 @@ func (e *encryption) pkcs1v15Recipient(b *der.Builder, r *Recipient, pub *rsa.Pu
 	if err := e.allow(policy.RSAPKCS1v15); err != nil {
 		return 0, err
 	}
-	//lint:ignore SA1019 written only when the caller asks for it by name
 	encrypted, err := rsa.EncryptPKCS1v15(e.random, pub, key)
 	if err != nil {
 		return 0, errs.Wrap(errs.ErrUnsupported, "cms: PKCS #1 v1.5", err)
