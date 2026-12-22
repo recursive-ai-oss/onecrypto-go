@@ -115,7 +115,7 @@ func planDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOption
 	for _, s := range p.signers {
 		switch {
 		case s.scheme.hash != want:
-			return nil, malformed("call: a signer uses another digest algorithm than that of the digest")
+			return nil, malformed("call: a signer uses " + digestName(s.scheme.hash) + " and the digest is " + digestName(want))
 		case s.bare:
 			return nil, malformed("call: signing a digest needs signed attributes")
 		}
@@ -132,18 +132,20 @@ func planDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOption
 	return p, nil
 }
 
+// digestName names a digest algorithm for an error.
+func digestName(h crypto.Hash) string {
+	if h == hashSHAKE256 {
+		return "SHAKE256"
+	}
+	return h.String()
+}
+
 // digestLength says what was wrong with a digest of n octets for h.
 func digestLength(h crypto.Hash, n int) string {
-	name := func(h crypto.Hash) string {
-		if h == hashSHAKE256 {
-			return "SHAKE256"
-		}
-		return h.String()
-	}
-	what := fmt.Sprintf("the digest has %d octets and %s gives %d", n, name(h), hashSize(h))
+	what := fmt.Sprintf("the digest has %d octets and %s gives %d", n, digestName(h), hashSize(h))
 	for _, other := range []crypto.Hash{crypto.SHA1, crypto.SHA224, crypto.SHA256, crypto.SHA384, crypto.SHA512} {
 		if other != h && hashSize(other) == n {
-			return what + "; " + name(other) + " gives that many"
+			return what + "; " + digestName(other) + " gives that many"
 		}
 	}
 	return what

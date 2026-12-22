@@ -47,7 +47,8 @@ func (s CheckStatus) String() string {
 // a countersignature that could not be read, "countersignature". A rule that
 // does not apply, or was never reached, has no entry.
 //
-// A failed "key-usage" or "countersignatures" check does not by itself make
+// "countersignatures" fails when one of them is not valid or, where trust is
+// decided, not trusted. A failed "key-usage" or "countersignatures" check does not by itself make
 // verification fail when no trust is decided, and countersignatures never do:
 // a caller that depends on either must look here.
 type Check struct {

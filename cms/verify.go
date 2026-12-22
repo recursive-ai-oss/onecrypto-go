@@ -323,7 +323,7 @@ func (v *verifier) run(sd *SignedData, d *digests) (*Result, error) {
 			return nil, err
 		}
 	}
-	noteOutcomes(res.Signers, trust)
+	noteOutcomes(res.Signers, trust, v.opts.SignatureOnly)
 
 	for _, r := range res.Signers {
 		if !r.SignatureValid {
@@ -346,10 +346,13 @@ func (v *verifier) run(sd *SignedData, d *digests) (*Result, error) {
 
 // noteOutcomes records the checks that need the whole verification: the chain
 // of every signer and countersigner, and their countersignatures.
-func noteOutcomes(signers []*SignerResult, trust bool) {
+func noteOutcomes(signers []*SignerResult, trust, signatureOnly bool) {
 	for todo := slices.Clone(signers); len(todo) > 0; todo = todo[1:] {
 		r := todo[0]
 		todo = append(todo, r.Countersignatures...)
+		if !trust && !signatureOnly && r.SignatureValid {
+			r.note("chain", "RFC 5280 6", CheckUnsupported, ErrNoTrustAnchors)
+		}
 		if trust && r.SignatureValid {
 			switch r.Chain {
 			case ChainTrusted:
@@ -362,10 +365,14 @@ func noteOutcomes(signers []*SignerResult, trust bool) {
 		}
 		for _, c := range r.Countersignatures {
 			status := CheckPassed
-			if !c.SignatureValid {
+			err := c.SignatureError
+			if !c.SignatureValid || trust && !c.Trusted() {
+				if err == nil {
+					err = c.ChainError
+				}
 				status = CheckFailed
 			}
-			r.note("countersignatures", "RFC 5652 11.4", status, c.SignatureError)
+			r.note("countersignatures", "RFC 5652 11.4", status, err)
 		}
 	}
 }
@@ -488,10 +495,17 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 		return reject()
 	}
 	var unverified *ruleError
-	verified := false
+	verified, holds := false, false
 	warnings := slices.Clip(r.Warnings)
 	for _, c := range candidates {
+		// A signature can hold under a certificate the signer did not name,
+		// which the checks tell apart.
+		bound := v.checkSigningCertificate(si, c)
 		decision, e := v.checkSignature(si, c, s, signed, d)
+		if bound != nil {
+			holds = holds || e == nil
+			e = bound
+		}
 		if e != nil {
 			if unverified == nil {
 				unverified = e
@@ -515,6 +529,9 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 	}
 	if !verified {
 		judge(unverified.rule, unverified.reference, unverified)
+		if holds {
+			r.note("signature", "RFC 5652 5.6", CheckPassed, nil)
+		}
 		return reject()
 	}
 	v.noteVerified(r, si)
@@ -776,9 +793,6 @@ func (v *verifier) checkSigningCertificate(si *SignerInfo, c *pkix.Certificate) 
 func (v *verifier) checkSignature(si *SignerInfo, c *pkix.Certificate, s scheme, signed []byte, d *digests) (policy.Decision, *ruleError) {
 	var none policy.Decision
 	const rule, ref = "signature", "RFC 5652 5.6"
-	if e := v.checkSigningCertificate(si, c); e != nil {
-		return none, e
-	}
 	key, err := certificateKey(c)
 	if err != nil {
 		return none, &ruleError{rule, ref, err}
