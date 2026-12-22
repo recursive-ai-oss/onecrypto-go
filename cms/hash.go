@@ -67,20 +67,20 @@ func signerDigestHash(a pkix.AlgorithmIdentifier) (crypto.Hash, bool) {
 	case a.Algorithm.Equal(oidSHAKE256Len):
 		return hashSHAKE256, string(a.Parameters) == string(shake256Bits)
 	case a.Algorithm.Equal(oidSHAKE256):
-		// RFC 8419 2.3 gives this one no parameters. With signed attributes
-		// RFC 8419 3.1 asks for the other form, but OpenSSL writes this one.
+		// RFC 8419 2.3 gives this one no parameters.
 		return hashSHAKE256, a.Parameters == nil
 	}
 	return digestHash(a)
 }
 
-// digestAlgorithm is written without parameters (RFC 5754 2), but for
-// SHAKE256, whose identifier with a length carries it (RFC 8419 3.1).
+// digestAlgorithm is written without parameters (RFC 5754 2). For SHAKE256
+// that is id-shake256, whose output here is always 64 octets (RFC 8702 2). RFC
+// 8419 3.1 names id-shake256-len for Ed448 with signed attributes; that form
+// is read but not written, because OpenSSL reads only the other.
 func digestAlgorithm(b *der.Builder, h crypto.Hash) {
 	b.Sequence(func(b *der.Builder) {
 		if h == hashSHAKE256 {
-			b.OID(oidSHAKE256Len)
-			b.Raw(shake256Bits)
+			b.OID(oidSHAKE256)
 			return
 		}
 		for _, d := range digestOIDs {

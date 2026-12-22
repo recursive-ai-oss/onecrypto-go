@@ -337,16 +337,6 @@ func (p *plan) attributes(s *signerPlan, contentType asn1.ObjectIdentifier, dige
 	return out.Bytes()
 }
 
-// digestIdentifier writes the digest algorithm of the signer. Without signed
-// attributes Ed448 takes SHAKE256 under its plain identifier (RFC 8419 3.2).
-func (s *signerPlan) digestIdentifier(b *der.Builder) {
-	if s.bare && s.scheme.hash == hashSHAKE256 {
-		b.Sequence(func(b *der.Builder) { b.OID(oidSHAKE256) })
-		return
-	}
-	digestAlgorithm(b, s.scheme.hash)
-}
-
 // toBeSigned returns what a signer signs: the signed attributes, or else the
 // content, of which data is nil when it is not held. digests are those of the
 // content.
@@ -424,7 +414,7 @@ func (s *signerPlan) signerInfo(b *der.Builder, signature []byte) {
 				b.BigInt(s.certificate.SerialNumber)
 			})
 		}
-		s.digestIdentifier(b)
+		digestAlgorithm(b, s.scheme.hash)
 		if s.signedAttributes != nil {
 			tagged := bytes.Clone(s.signedAttributes)
 			tagged[0] = 0xa0
@@ -454,14 +444,11 @@ func (p *plan) version() int64 {
 func (p *plan) head(b *der.Builder) {
 	b.Int64(p.version())
 	b.Set(func(b *der.Builder) {
-		var seen [][]byte
+		var seen []crypto.Hash
 		for _, s := range p.signers {
-			var one der.Builder
-			s.digestIdentifier(&one)
-			id, err := one.Bytes()
-			if err == nil && !slices.ContainsFunc(seen, func(o []byte) bool { return bytes.Equal(o, id) }) {
-				seen = append(seen, id)
-				b.Raw(id)
+			if !slices.Contains(seen, s.scheme.hash) {
+				seen = append(seen, s.scheme.hash)
+				digestAlgorithm(b, s.scheme.hash)
 			}
 		}
 	})

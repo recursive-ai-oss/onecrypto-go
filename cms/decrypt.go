@@ -32,7 +32,8 @@ type RecipientKey struct {
 	// when the message has exactly one recipient of its kind.
 	Certificate *x509.Certificate
 	// Key is an RSA crypto.Decrypter (an *rsa.PrivateKey or a key held
-	// elsewhere), an *ecdh.PrivateKey or *ecdsa.PrivateKey, or a
+	// elsewhere), an *ecdh.PrivateKey or *ecdsa.PrivateKey, a private key of
+	// the x448 or brainpool package, or a
 	// onecrypto.KeyAgreer for an elliptic-curve key held elsewhere.
 	//
 	// For PKCS #1 v1.5 key transport, a Decrypter that is not an

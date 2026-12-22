@@ -101,7 +101,7 @@ func TestEd448(t *testing.T) {
 			if err != nil {
 				t.Fatal(name, err)
 			}
-			res := verified(t, msg, content, detached, false)
+			res := verified(t, msg, content, detached, name == "attributes")
 			if res.Signers[0].DigestAlgorithm != policy.SHAKE256 || res.Signers[0].KeyAlgorithm != policy.Ed448 {
 				t.Error(name, res.Signers[0].DigestAlgorithm, res.Signers[0].KeyAlgorithm)
 			}
