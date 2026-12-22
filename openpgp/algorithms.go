@@ -373,8 +373,14 @@ func checkPrefix(key *packet.PublicKey, s *packet.Signature, digest []byte, p *p
 // knownCritical reports whether every critical subpacket the signature covers
 // is one that is understood (RFC 9580 5.2.3.7). No notation is.
 func knownCritical(s *packet.Signature) bool {
+	// Trust and regular expression subpackets (RFC 9580 5.2.3.21 and
+	// 5.2.3.22) have a meaning on certifications of keys only.
+	certifies := s.Type == packet.SigDirectKey || slices.Contains(certificationTypes, s.Type)
 	for _, p := range s.Hashed {
 		if !p.Critical {
+			continue
+		}
+		if certifies && (p.Type == packet.SubTrust || p.Type == packet.SubRegularExpression) {
 			continue
 		}
 		switch p.Type {
