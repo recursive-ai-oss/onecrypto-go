@@ -92,6 +92,12 @@ type Request struct {
 	// replaces one read unprotected is written unprotected.
 	AllowUnencryptedKey bool
 
+	// Timestamp, when set, obtains an RFC 3161 token over the digest of a new
+	// CMS signature, which is added to it; a tsp.Client's Timestamp method
+	// fits. It is called only with Apply. A fix that cannot time-stamp what it
+	// signs refuses.
+	Timestamp func(ctx context.Context, h crypto.Hash, digest []byte) ([]byte, error)
+
 	// Limits bounds the parsing of the files read.
 	Limits policy.Limits
 
@@ -164,6 +170,7 @@ type output struct {
 }
 
 type fixer struct {
+	ctx    context.Context
 	q      Request
 	policy *policy.Policy
 	// locked says that the file being fixed holds a protected private key.
@@ -208,7 +215,7 @@ func Fix(ctx context.Context, q Request) (*Result, error) {
 		q.Time = time.Now()
 	}
 	q.Time = q.Time.UTC().Truncate(time.Second)
-	f := &fixer{q: q, policy: q.Policy}
+	f := &fixer{ctx: ctx, q: q, policy: q.Policy}
 	if f.policy == nil {
 		f.policy = policy.Standard()
 	}
@@ -218,6 +225,9 @@ func Fix(ctx context.Context, q Request) (*Result, error) {
 	data, err := f.read(q.Path)
 	if err != nil {
 		return nil, err
+	}
+	if q.Timestamp != nil && q.Verb != ReSign {
+		return nil, refuse(UnsupportedInput, "only a new CMS signature is time-stamped")
 	}
 	info, err := os.Stat(q.Path)
 	if err != nil {
@@ -567,6 +577,11 @@ func FixAll(ctx context.Context, findings []Finding, template Request) []Outcome
 			q := template
 			q.Verb, q.Path, q.Target, q.Out = finding.Verb, filepath.FromSlash(finding.Location), "", ""
 			q.listed = true
+			// Only a new signature is time-stamped; the other fixes of the list
+			// run without.
+			if q.Verb != ReSign {
+				q.Timestamp = nil
+			}
 			o.Result, o.Err = Fix(ctx, q)
 		}
 		out = append(out, o)

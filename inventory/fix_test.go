@@ -539,6 +539,50 @@ func TestRotate(t *testing.T) {
 	refused(t, dir, q, UnsupportedTarget)
 }
 
+func TestReSignTimestamp(t *testing.T) {
+	dir, _, leaf, _ := withCA(t)
+	signed, err := cms.SignBytes([]byte("content\n"), []cms.Signer{signer(t, leaf)}, &cms.SignOptions{SigningTime: fixTime})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := []byte{0x30, 0x03, 0x02, 0x01, 0x01}
+	calls := 0
+	s := Request{Verb: ReSign, Path: put(t, dir, "s.p7m", signed), Time: fixTime,
+		SignerCertificate: put(t, dir, "s.pem", leaf.cert.PEM()), SignerKey: put(t, dir, "s.key", keyPEM(t, leaf.key, "")),
+		VerifyCertificates: []string{put(t, dir, "v.pem", leaf.cert.PEM())},
+		Replace:            true, Timestamp: func(_ context.Context, h crypto.Hash, digest []byte) ([]byte, error) {
+			if calls++; h != crypto.SHA256 || len(digest) != 32 {
+				t.Errorf("asked over %v, %d octets", h, len(digest))
+			}
+			return token, nil
+		}}
+	if _, err := Fix(context.Background(), s); err != nil || calls != 0 {
+		t.Fatalf("a dry run: %v, %d calls", err, calls)
+	}
+	s.Apply = true
+	result, err := Fix(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := cms.ParseSignedData(readFile(t, result.Files[0]), s.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := sd.Signers[0].UnsignedAttribute(oidTimeStampToken); !ok || !bytes.Equal(v[0], token) {
+		t.Errorf("token %x, %v", v, ok)
+	}
+
+	s.Out = filepath.Join(dir, "other.p7m")
+	s.Timestamp = func(context.Context, crypto.Hash, []byte) ([]byte, error) { return nil, errors.New("unreachable") }
+	var refused *FixError
+	if _, err := Fix(context.Background(), s); !errors.As(err, &refused) {
+		t.Errorf("%v", err)
+	}
+	if _, err := os.Stat(s.Out); err == nil {
+		t.Error("a refused fix wrote a file")
+	}
+}
+
 func readKey(t *testing.T, name string) crypto.PrivateKey {
 	t.Helper()
 	info, err := (pkcs8.Options{}).ParsePEM(readFile(t, name), nil)

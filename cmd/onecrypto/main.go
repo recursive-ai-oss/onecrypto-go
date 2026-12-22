@@ -1,16 +1,23 @@
-// Command onecrypto is the command line of the onecrypto library. Each command
-// lives in files of its own and registers itself. Today there are sop and
-// sopv, the stateless OpenPGP command line of
-// draft-dkg-openpgp-stateless-cli and its verification-only subset:
+// Command onecrypto is the command line of the onecrypto library:
 //
-//	onecrypto sop generate-key 'Alice <alice@example.org>' > alice.key
-//	onecrypto sop extract-cert < alice.key > alice.cert
+//	onecrypto scan     lists cryptographic assets and says which to replace
+//	onecrypto fix      moves them to post-quantum algorithms
+//	onecrypto pgp      asks the OpenPGP web of trust about user IDs
+//	onecrypto sop      the stateless OpenPGP command line
+//	onecrypto sopv     its verification-only subset
+//
+// Each explains itself with -help, sop with the subcommands of
+// draft-dkg-openpgp-stateless-cli:
+//
+//	onecrypto scan -cbom out.cdx.json -fail-on high ./certs
+//	onecrypto fix reissue -ca ca.pem -ca-key ca.key -apply web.pem
+//	onecrypto pgp authenticate -root FINGERPRINT certs.pgp
 //	onecrypto sop sign alice.key < message > message.sig
 //
 // Run under the name sop or sopv, the program is that command.
 //
-// Decryption and the verification of inline signatures write nothing until the
-// data has been checked, so they hold it in memory, up to 1 GiB.
+// sop decryption and the verification of inline signatures write nothing until
+// the data has been checked, so they hold it in memory, up to 1 GiB.
 package main
 
 import (
@@ -47,7 +54,7 @@ func run(ctx context.Context, env *environment, name string, args []string) int 
 			return c(ctx, env, args[1:])
 		}
 	}
-	fmt.Fprintln(env.stderr, "usage: onecrypto sop|sopv SUBCOMMAND [options]")
+	fmt.Fprintln(env.stderr, "usage: onecrypto scan|fix|pgp|sop|sopv [arguments]; each takes -help, sop its subcommands")
 	return exitUnsupportedSubcommand
 }
 

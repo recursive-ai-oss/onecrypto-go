@@ -20,6 +20,9 @@ import (
 )
 
 func (f *fixer) resign(data []byte) error {
+	if f.q.Timestamp != nil && (bytes.HasPrefix(data, []byte("%PDF-")) || isPGPSignature(data)) {
+		return refuse(UnsupportedInput, "only a new CMS signature is time-stamped")
+	}
 	switch {
 	case bytes.HasPrefix(data, []byte("%PDF-")):
 		return f.resignPDF(data)
@@ -144,6 +147,13 @@ func (f *fixer) resignCMS(data []byte) error {
 	if err != nil {
 		return failed(UnsupportedTarget, err)
 	}
+	if f.q.Timestamp != nil {
+		if !f.q.Apply {
+			f.say("the new signature would be time-stamped")
+		} else if signed, err = f.timestamp(signed); err != nil {
+			return err
+		}
+	}
 	if f.q.Replace {
 		f.say("the old signatures are removed")
 	} else {
@@ -161,6 +171,27 @@ func (f *fixer) resignCMS(data []byte) error {
 		return f.addReplacement(keySuffix, made.key)
 	}
 	return nil
+}
+
+// timestamp adds a signature time-stamp (RFC 3161 Appendix A) to the one
+// signer of a new message.
+func (f *fixer) timestamp(msg []byte) ([]byte, error) {
+	sd, err := cms.ParseSignedData(msg, f.q.Limits)
+	if err != nil {
+		return nil, &FixError{UnsupportedTarget, err}
+	}
+	digest := sha256.Sum256(sd.Signers[0].Signature)
+	token, err := f.q.Timestamp(f.ctx, crypto.SHA256, digest[:])
+	if err != nil {
+		return nil, &FixError{MissingInput, err}
+	}
+	msg, err = cms.Augment(msg, cms.Additions{UnsignedAttributes: []cms.Attribute{
+		{Type: oidTimeStampToken, Values: [][]byte{token}}}}, f.q.Limits)
+	if err != nil {
+		return nil, &FixError{UnsupportedTarget, err}
+	}
+	f.say("the new signature is time-stamped; this fix does not itself judge trust in the authority")
+	return msg, nil
 }
 
 type identity struct {
