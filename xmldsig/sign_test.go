@@ -143,6 +143,13 @@ func TestManifest(t *testing.T) {
 	if len(m) != 1 || len(m[0].References) != 2 || !bytes.Equal(m[0].References[1].Data, parts["/word/media/a.bin"]) || !m[0].References[0].External {
 		t.Fatalf("%+v", m)
 	}
+	limited, err := xmldsig.Parse(out, xmldsig.Limits{MaxManifestReferences: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := limited.Verify(verify); !errors.Is(err, onecrypto.ErrLimit) {
+		t.Fatal("manifest limit:", err)
+	}
 	parts["/word/media/a.bin"] = []byte{1, 2, 4}
 	if _, err := xmldsig.Verify(out, verify); !errors.Is(err, onecrypto.ErrTampered) {
 		t.Fatal("a changed part was accepted:", err)
@@ -277,4 +284,42 @@ func TestSignRefusals(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+}
+
+func FuzzParsePrepared(f *testing.F) {
+	s := ecSigner(f)
+	for _, doc := range [][]byte{nil, []byte("<a/>")} {
+		var d *xmldsig.Document
+		opts := &xmldsig.SignOptions{References: []xmldsig.SignReference{{URI: "#o"}}, Objects: []xmldsig.Object{{ID: "o"}}}
+		if doc != nil {
+			var err error
+			if d, err = xmldsig.Parse(doc, xmldsig.Limits{}); err != nil {
+				f.Fatal(err)
+			}
+			opts = nil
+		}
+		p, err := xmldsig.Prepare(d, s, opts)
+		if err != nil {
+			f.Fatal(err)
+		}
+		state, err := p.MarshalBinary()
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(state)
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		p, err := xmldsig.ParsePrepared(data, xmldsig.Limits{MaxSize: 1 << 16, MaxNodes: 1 << 12})
+		if err != nil {
+			return
+		}
+		state, err := p.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := xmldsig.ParsePrepared(state, xmldsig.Limits{})
+		if err != nil || !bytes.Equal(p.SignedInfo(), again.SignedInfo()) {
+			t.Fatal(err)
+		}
+	})
 }

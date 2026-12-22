@@ -282,9 +282,9 @@ type verifier struct {
 	at     time.Time
 	limits Limits
 	p      processor
-	// references counts those of all signatures.
-	references int
-	roots      *x509.CertPool
+	// entries counts the Manifest references of all signatures.
+	entries int
+	roots   *x509.CertPool
 }
 
 func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, error) {
@@ -398,9 +398,6 @@ func (v *verifier) signature(index int, n *xmltree.Node) *Signature {
 	}
 
 	// Everything that needs no content and no key comes first.
-	if v.references += len(s.references); v.references > v.limits.MaxReferences {
-		return reject(-1, &ruleError{"limits", "XML Signature 1.1 section 4.4", limited("reference count")})
-	}
 	for i, ref := range s.references {
 		if e := v.checkReference(ref); e != nil {
 			return reject(i, e)
@@ -531,8 +528,8 @@ func (v *verifier) manifests(r *Signature, sig *xmltree.Node) *ruleError {
 				e = broken("structure", clause, "unexpected element in Manifest")
 				break
 			}
-			if v.references++; v.references > v.limits.MaxReferences {
-				return &ruleError{"limits", clause, limited("reference count")}
+			if v.entries++; v.entries > v.limits.MaxManifestReferences {
+				return &ruleError{"limits", clause, limited("manifest reference count")}
 			}
 			ref, pe := v.parseReference(k)
 			entry := &Reference{ID: ref.id, URI: ref.uri, Type: ref.typ}

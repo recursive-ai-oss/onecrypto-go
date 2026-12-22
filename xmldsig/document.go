@@ -69,9 +69,12 @@ type Limits struct {
 	MaxAttributes int
 	// MaxSignatures is the most signatures one call verifies. Default 64.
 	MaxSignatures int
-	// MaxReferences is the most references, manifest entries included, one
-	// call verifies. Default 4096.
+	// MaxReferences is the most references of one SignedInfo. Default 512;
+	// raise it for packages that list each of very many files there.
 	MaxReferences int
+	// MaxManifestReferences is the most Manifest entries one call verifies.
+	// Default 10,000.
+	MaxManifestReferences int
 	// MaxTransforms is the most transforms of one reference. Default 8.
 	MaxTransforms int
 	// MaxDigested bounds the canonical and digested octets of one call, all
@@ -89,7 +92,8 @@ func (l Limits) withDefaults() Limits {
 	def(&l.MaxNodes, 2_000_000)
 	def(&l.MaxAttributes, 256)
 	def(&l.MaxSignatures, 64)
-	def(&l.MaxReferences, 4096)
+	def(&l.MaxReferences, 512)
+	def(&l.MaxManifestReferences, 10_000)
 	def(&l.MaxTransforms, 8)
 	if l.MaxSize <= 0 {
 		l.MaxSize = 64 << 20
