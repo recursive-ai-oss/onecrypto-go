@@ -1,0 +1,182 @@
+package ades_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
+	"testing"
+
+	"recursiveai.org/go/onecrypto"
+	"recursiveai.org/go/onecrypto/ades"
+)
+
+// zipEntry is one entry of a ZIP file written by hand, with the ways it can
+// lie about itself.
+type zipEntry struct {
+	name, data string
+	localName  string // of the local header, when it differs
+	flags      uint16
+	extra      []byte
+	gap        string // ahead of the local header
+	localSize  int    // added to the size in the local header
+}
+
+func zipFile(comment string, entries ...zipEntry) []byte {
+	var out, directory []byte
+	le := binary.LittleEndian
+	for _, e := range entries {
+		out = append(out, e.gap...)
+		at := len(out)
+		local := e.localName
+		if local == "" {
+			local = e.name
+		}
+		fields := func(b []byte, size int, name string) []byte {
+			b = le.AppendUint16(b, 20)
+			b = le.AppendUint16(b, e.flags)
+			b = le.AppendUint16(b, zip.Store)
+			b = le.AppendUint32(b, 0)
+			b = le.AppendUint32(b, crc32.ChecksumIEEE([]byte(e.data)))
+			b = le.AppendUint32(b, uint32(size))
+			b = le.AppendUint32(b, uint32(size))
+			b = le.AppendUint16(b, uint16(len(name)))
+			return le.AppendUint16(b, uint16(len(e.extra)))
+		}
+		out = fields(le.AppendUint32(out, 0x04034b50), len(e.data)+e.localSize, local)
+		out = append(append(append(out, local...), e.extra...), e.data...)
+		directory = fields(le.AppendUint16(le.AppendUint32(directory, 0x02014b50), 20), len(e.data), e.name)
+		directory = append(directory, make([]byte, 10)...)
+		directory = le.AppendUint32(directory, uint32(at))
+		directory = append(append(directory, e.name...), e.extra...)
+	}
+	at := len(out)
+	out = append(out, directory...)
+	out = le.AppendUint32(out, 0x06054b50)
+	out = le.AppendUint32(out, 0)
+	out = le.AppendUint16(out, uint16(len(entries)))
+	out = le.AppendUint16(out, uint16(len(entries)))
+	out = le.AppendUint32(out, uint32(len(directory)))
+	out = le.AppendUint32(out, uint32(at))
+	out = le.AppendUint16(out, uint16(len(comment)))
+	return append(out, comment...)
+}
+
+var mimetype = zipEntry{name: "mimetype", data: "application/vnd.etsi.asic-e+zip"}
+
+func TestReadASiCRefusals(t *testing.T) {
+	a := zipEntry{name: "a.txt", data: "one"}
+	if c, err := ades.ReadASiC(zipFile("note", mimetype, a), ades.ASiCLimits{}); err != nil || len(c.Files) != 2 || len(c.Findings) != 0 {
+		t.Fatal(err)
+	}
+	with := func(change func(*zipEntry)) []byte {
+		e := a
+		change(&e)
+		return zipFile("", mimetype, e)
+	}
+	good := zipFile("", mimetype, a)
+	// A second end record inside the comment of the first.
+	fake := zipFile(string(zipFile("")), mimetype, a)
+	for name, c := range map[string]struct {
+		data     []byte
+		category error
+	}{
+		"not a ZIP":             {[]byte("junk"), onecrypto.ErrFormat},
+		"empty":                 {nil, onecrypto.ErrFormat},
+		"truncated":             {good[:len(good)-1], onecrypto.ErrFormat},
+		"followed by data":      {append(bytes.Clone(good), 0), onecrypto.ErrFormat},
+		"data ahead":            {append([]byte("#!"), good...), onecrypto.ErrFormat},
+		"record in comment":     {fake, onecrypto.ErrFormat},
+		"same name":             {zipFile("", mimetype, a, a), onecrypto.ErrFormat},
+		"same name, other case": {zipFile("", mimetype, a, zipEntry{name: "A.TXT"}), onecrypto.ErrFormat},
+		"parent directory":      {with(func(e *zipEntry) { e.name = "../a" }), onecrypto.ErrFormat},
+		"absolute":              {with(func(e *zipEntry) { e.name = "/a" }), onecrypto.ErrFormat},
+		"backslash":             {with(func(e *zipEntry) { e.name = `a\b` }), onecrypto.ErrFormat},
+		"local name differs":    {with(func(e *zipEntry) { e.localName = "b.txt" }), onecrypto.ErrFormat},
+		"local size differs":    {with(func(e *zipEntry) { e.localSize = 1 }), onecrypto.ErrFormat},
+		"gap":                   {with(func(e *zipEntry) { e.gap = "hidden" }), onecrypto.ErrFormat},
+		"second name":           {with(func(e *zipEntry) { e.extra = []byte{0x75, 0x70, 0, 0} }), onecrypto.ErrFormat},
+		"short data descriptor": {with(func(e *zipEntry) { e.flags = 8 }), onecrypto.ErrFormat},
+		"encrypted":             {with(func(e *zipEntry) { e.flags = 1 }), onecrypto.ErrUnsupported},
+		"other mimetype":        {zipFile("", zipEntry{name: "mimetype", data: "text/plain"}, a), onecrypto.ErrFormat},
+	} {
+		if _, err := ades.ReadASiC(c.data, ades.ASiCLimits{}); !errors.Is(err, c.category) {
+			t.Error(name, err)
+		}
+	}
+	for name, limits := range map[string]ades.ASiCLimits{
+		"entries":  {Entries: 1},
+		"entry":    {EntryBytes: 2},
+		"total":    {TotalBytes: 32},
+		"name":     {NameLength: 3},
+		"metadata": {MetadataBytes: 3},
+	} {
+		if _, err := ades.ReadASiC(good, limits); !errors.Is(err, onecrypto.ErrLimit) {
+			t.Error(name, err)
+		}
+	}
+}
+
+// Archives as archive/zip writes them: data descriptors and deflate.
+func TestReadASiCDeflated(t *testing.T) {
+	var out bytes.Buffer
+	w := zip.NewWriter(&out)
+	for _, name := range []string{"a.txt", "b.txt"} {
+		e, err := w.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Write(make([]byte, 2<<20))
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ades.ReadASiC(out.Bytes(), ades.ASiCLimits{}); !errors.Is(err, onecrypto.ErrLimit) {
+		t.Error("expansion:", err)
+	}
+	if _, err := ades.ReadASiC(out.Bytes(), ades.ASiCLimits{Ratio: -1}); !errors.Is(err, onecrypto.ErrLimit) {
+		t.Error("no room to expand:", err)
+	}
+	if c, err := ades.ReadASiC(out.Bytes(), ades.ASiCLimits{Ratio: 2000}); err != nil || len(c.Files) != 2 {
+		t.Error(err)
+	}
+}
+
+func TestReadASiCOverlapAndZIP64(t *testing.T) {
+	a, b := zipEntry{name: "a.txt", data: "one"}, zipEntry{name: "b.txt", data: "one"}
+	data := zipFile("", a, b)
+	le := binary.LittleEndian
+	directory := int(le.Uint32(data[len(data)-6:]))
+	// The second directory record points at the first entry.
+	overlap := bytes.Clone(data)
+	le.PutUint32(overlap[directory+46+len(a.name)+42:], 0)
+	if _, err := ades.ReadASiC(overlap, ades.ASiCLimits{}); !errors.Is(err, onecrypto.ErrFormat) {
+		t.Error("overlap:", err)
+	}
+
+	// The same file with the end of its directory in ZIP64 form.
+	end := len(data) - 22
+	z := bytes.Clone(data[:end])
+	z = le.AppendUint32(z, 0x06064b50)
+	z = le.AppendUint64(z, 44)
+	z = append(z, 45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+	for _, v := range []uint64{2, 2, uint64(end - directory), uint64(directory)} {
+		z = le.AppendUint64(z, v)
+	}
+	z = le.AppendUint32(z, 0x07064b50)
+	z = le.AppendUint32(z, 0)
+	z = le.AppendUint64(z, uint64(end))
+	z = le.AppendUint32(z, 1)
+	z = append(z, 'P', 'K', 5, 6, 0, 0, 0, 0)
+	z = append(z, bytes.Repeat([]byte{0xff}, 12)...)
+	z = append(z, 0, 0)
+	if c, err := ades.ReadASiC(z, ades.ASiCLimits{}); err != nil || len(c.Files) != 2 {
+		t.Error("ZIP64:", err)
+	}
+	// The two forms of the record must agree.
+	le.PutUint16(z[len(z)-12:], 1)
+	if _, err := ades.ReadASiC(z, ades.ASiCLimits{}); !errors.Is(err, onecrypto.ErrFormat) {
+		t.Error("ZIP64 disagreement:", err)
+	}
+}

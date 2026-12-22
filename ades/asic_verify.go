@@ -58,8 +58,10 @@ type containerWork struct {
 	given  *evidence
 	budget *xmldsig.Budget
 	stamps int
-	a      *ASiC
-	res    *ASiCResult
+	// signatures counts those of all the files.
+	signatures int
+	a          *ASiC
+	res        *ASiCResult
 	// proven is the time each entry is proven to have existed at by an
 	// archive time-stamp.
 	proven map[string]time.Time
@@ -103,7 +105,8 @@ func VerifyASiC(data []byte, opts *VerifyOptions) (*ASiCResult, error) {
 		return nil, err
 	}
 	evidenceFiles = slices.DeleteFunc(evidenceFiles, func(e ASiCEvidence) bool { return w.archiveTokens[e.File] })
-	if a.Type == ASiCSimple && (len(a.DataFiles()) != 1 || len(evidenceFiles) > 1) {
+	// With no data file, "every data file is covered" would say nothing.
+	if len(a.DataFiles()) == 0 || a.Type == ASiCSimple && (len(a.DataFiles()) != 1 || len(evidenceFiles) > 1) {
 		w.find(FindingStructure)
 	}
 	manifests, err := w.manifests()
@@ -157,6 +160,8 @@ func (w *containerWork) verdict() error {
 			lower(Indeterminate, ErrNoSignatures)
 		case FindingMissingReference, FindingUnsupported:
 			lower(Indeterminate, unsupported("container: "+string(f)))
+		case FindingDigestMismatch:
+			lower(TotalFailed, tampered("container: "+string(f)))
 		default:
 			lower(TotalFailed, formatError("container: "+string(f)))
 		}
@@ -239,9 +244,10 @@ func (w *containerWork) check(m *ASiCManifest) (matched []string, problem SubInd
 }
 
 // judgeToken checks a time-stamp token over data as evidence proven at proof.
-func (w *containerWork) judgeToken(token, data []byte, proof time.Time) (*Timestamp, error) {
+// intact reports that the token is soundly signed and over data.
+func (w *containerWork) judgeToken(token, data []byte, proof time.Time) (t *Timestamp, intact bool, err error) {
 	if w.stamps++; w.stamps > maxDocumentStamps {
-		return nil, limited("time-stamp count")
+		return nil, false, limited("time-stamp count")
 	}
 	c := newExamination(&w.opts, w.given, &Outcome{})
 	s := cmsStamp(ArchiveTimestamp, token, stampedOctets(func() ([]byte, error) {
@@ -252,7 +258,7 @@ func (w *containerWork) judgeToken(token, data []byte, proof time.Time) (*Timest
 	} else {
 		s.result.Status = Passed
 	}
-	return s.result, nil
+	return s.result, s.intact, nil
 }
 
 // tokenIndication is what a time-stamp that is itself the signature comes to.
@@ -267,8 +273,9 @@ func tokenIndication(t *Timestamp) Indication {
 }
 
 // archives follows the chain of archive manifests from the latest back, each
-// proving when what it lists, the one before it included, existed (EN 319 162-1
-// annex A.7).
+// proving when what it lists existed (EN 319 162-1 annex A.7). The token of an
+// earlier manifest is dated by a later one only if that one lists it: otherwise
+// it may have been made, or replaced, afterwards.
 func (w *containerWork) archives() error {
 	byName := map[string][]byte{}
 	for _, f := range w.a.Files {
@@ -276,7 +283,6 @@ func (w *containerWork) archives() error {
 			byName[f.Name] = f.Data
 		}
 	}
-	proof := w.opts.Time
 	name := latestArchive
 	for {
 		data, ok := byName[name]
@@ -295,6 +301,11 @@ func (w *containerWork) archives() error {
 			w.find(FindingBadManifest)
 			break
 		}
+		// A signature file named as the token would go unverified.
+		if k := evidenceKind(m.Signature); k != 0 && k != EvidenceTimestamp {
+			w.find(FindingBadManifest)
+			break
+		}
 		w.archiveTokens[m.Signature] = true
 		token, ok := w.a.File(m.Signature)
 		if !ok {
@@ -305,7 +316,11 @@ func (w *containerWork) archives() error {
 		if errors.Is(err, errs.ErrLimit) {
 			return err
 		}
-		t, e := w.judgeToken(token, data, proof)
+		proof, ok := w.proven[m.Signature]
+		if !ok {
+			proof = w.opts.Time
+		}
+		t, _, e := w.judgeToken(token, data, proof)
 		if e != nil {
 			return e
 		}
@@ -314,9 +329,10 @@ func (w *containerWork) archives() error {
 		}
 		w.res.ArchiveTimestamps = append(w.res.ArchiveTimestamps, t)
 		if t.Status == Passed && w.opts.Process != ProcessBasic && w.opts.Process != ProcessWithTime {
-			proof = t.Time
 			for _, n := range matched {
-				w.proven[n] = t.Time
+				if old, ok := w.proven[n]; !ok || t.Time.Before(old) {
+					w.proven[n] = t.Time
+				}
 			}
 		}
 		name = ""
@@ -384,14 +400,14 @@ func (w *containerWork) evidence(e ASiCEvidence, manifests map[string]*container
 		if t, ok := w.proven[e.File]; ok {
 			proof = t
 		}
-		t, err := w.judgeToken(data, content, proof)
+		t, intact, err := w.judgeToken(data, content, proof)
 		if err != nil {
 			return err
 		}
 		s.Timestamp = t
 		lower(tokenIndication(t), t.Error)
 		// Unknown trust does not change what the token is over.
-		sound = !errors.Is(t.Error, errs.ErrTampered) && !errors.Is(t.Error, errs.ErrFormat)
+		sound = intact
 	} else {
 		o := w.options(e.File)
 		d, err := parseCAdES(data, &o)
@@ -412,6 +428,9 @@ func (w *containerWork) evidence(e ASiCEvidence, manifests map[string]*container
 			return nil
 		}
 		w.stamps = d.stamps
+		if err := w.count(len(res.Signatures)); err != nil {
+			return err
+		}
 		s.CAdES = res.Signatures
 		sound = true
 		for i, x := range res.Signatures {
@@ -433,6 +452,18 @@ func (w *containerWork) evidence(e ASiCEvidence, manifests map[string]*container
 			}
 		}
 		slices.Sort(s.Covered)
+	}
+	return nil
+}
+
+// count bounds the signatures of the container as a whole.
+func (w *containerWork) count(n int) error {
+	max := w.opts.Limits.MaxSignatures
+	if max <= 0 {
+		max = 64
+	}
+	if w.signatures += n; w.signatures > max {
+		return limited("signature count")
 	}
 	return nil
 }
@@ -484,6 +515,9 @@ func (w *containerWork) xades(s *ASiCSignature, data []byte, lower func(Indicati
 		}
 		lower(TotalFailed, err)
 		return nil
+	}
+	if err := w.count(len(res.Signatures)); err != nil {
+		return err
 	}
 	s.XAdES = res.Signatures
 	covered := map[string]bool{}

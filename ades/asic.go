@@ -300,14 +300,11 @@ func centralDirectory(data []byte, limits ASiCLimits) (records []zipRecord, star
 	bad := func() ([]zipRecord, uint64, string, error) {
 		return nil, 0, "", formatError("not a ZIP file, or a damaged one")
 	}
-	end := -1
-	for i := len(data) - 22; i >= 0 && i >= len(data)-22-0xffff; i-- {
-		if le.Uint32(data[i:]) == 0x06054b50 && int(le.Uint16(data[i+20:])) == len(data)-i-22 {
-			end = i
-			break
-		}
-	}
-	if end < 0 {
+	// Readers look for the last signature of an end record: it must be the
+	// record, and so the comment holds none.
+	window := max(len(data)-22-0xffff, 0)
+	end := bytes.LastIndex(data[window:], []byte("PK\x05\x06")) + window
+	if end < window || len(data)-end < 22 || int(le.Uint16(data[end+20:])) != len(data)-end-22 {
 		return bad()
 	}
 	eocd := data[end:]
@@ -454,7 +451,7 @@ func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 				return nil, limited("metadata size")
 			}
 		}
-		if size > limits.RatioFreeBytes && size/limits.Ratio > int64(len(packed)) {
+		if size > limits.RatioFreeBytes && (limits.Ratio < 0 || size/limits.Ratio > int64(len(packed))) {
 			return nil, limited("expansion ratio")
 		}
 		content := packed

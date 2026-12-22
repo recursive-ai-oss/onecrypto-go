@@ -349,7 +349,7 @@ func (a *ASiC) Archive(ctx context.Context, opts *AugmentOptions) error {
 		if err != nil {
 			return err
 		}
-		if len(o.Validation.Roots) > 0 {
+		if len(o.Validation.Roots) > 0 || o.Validation.TrustedLists != nil {
 			if err := next.completeToken(m.Signature, data, &o); err != nil {
 				return err
 			}

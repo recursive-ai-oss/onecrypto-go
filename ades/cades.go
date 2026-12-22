@@ -130,9 +130,10 @@ type cadesDocument struct {
 	// content holds the digests of the signed content, nil when the content
 	// is detached and was not supplied.
 	content map[crypto.Hash][]byte
-	// integrity is the outcome of the signature check of each signer, by
-	// signature value.
-	integrity map[string]*cms.SignerResult
+	// integrity is the outcome of the signature check of each signer. It is
+	// not keyed by anything a signer holds: a copy of a SignerInfo with other
+	// signed attributes has the same signature value.
+	integrity map[*cms.SignerInfo]*cms.SignerResult
 	budget    *xmldsig.Budget
 	stamps    int
 }
