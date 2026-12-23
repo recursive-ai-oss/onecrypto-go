@@ -21,11 +21,17 @@ import (
 // file that is not encrypted.
 type ReadOptions struct {
 	// Password of an encrypted file.
-	Password string
+	Password string `json:"-"`
 	// MaxSignatures bounds the signatures and document time-stamps of a file.
 	// Zero means 64.
 	MaxSignatures int
 }
+
+// String names the type and nothing in it, so that the password is not printed.
+func (ReadOptions) String() string { return "pdf.ReadOptions" }
+
+// GoString is String.
+func (o ReadOptions) GoString() string { return o.String() }
 
 // Field is one signed signature field, as the file holds it.
 type Field struct {

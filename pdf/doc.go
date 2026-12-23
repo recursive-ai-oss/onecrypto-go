@@ -15,25 +15,25 @@
 // at the end of a revision and leave out the signature's own Contents string
 // and nothing else.
 //
-// Later changes are judged strictly. Anything that can alter what a page shows
-// makes the earlier signature not valid unless an option of [ChangeOptions]
-// names it, so that a caller who reads only the error is protected. Without
-// one, these are accepted:
+// Later changes are judged strictly, twice: by this package and by onepdf
+// (package sign). A change is accepted only when both accept it. Anything that
+// can alter what a page shows makes the earlier signature not valid, so that a
+// caller who reads only the error is protected, with two exceptions: a later
+// signature of a signer the caller trusts, and filling in a form where the
+// caller asks for it. Accepted are:
 //
 //   - a document security store, document metadata, information and
 //     extensions;
 //   - invisible document time-stamps;
-//   - unless the document is certified with level 1: new invisible signature
-//     fields and signatures, and a signature in an empty field whose place the
-//     signed revision fixed. A signature that shows something is accepted only
-//     when it is itself valid.
+//   - unless the document is certified with level 1: invisible signature
+//     fields and signatures, and signatures that show something, anywhere on
+//     a page, if they verify and their signer is trusted.
 //
-// The options add the filling in of form fields
-// ([ChangeOptions.AllowFormFilling]), signatures shown in new or moved fields
-// ([ChangeOptions.AllowNewVisibleSignatures]) and annotations on a document
-// certified with level 3 ([ChangeOptions.AllowAnnotations]). The security
-// store, metadata, information and field appearances may change only in
-// objects that nothing else in the file refers to.
+// [ChangeOptions.AllowFormFilling] adds values for form fields that were empty,
+// and [ChangeOptions.AllowAnnotations] annotations that show nothing on a
+// document certified with level 3. The security store, metadata, information
+// and field appearances may change only in objects that nothing else in the
+// file refers to.
 //
 // The work of one call is bounded ([ChangeOptions.MaxSteps]) and stops with
 // the context.

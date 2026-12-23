@@ -36,12 +36,18 @@ type AugmentOptions struct {
 	// below them. AllowUnknownRevocation is ignored.
 	Validation ades.VerifyOptions
 	// Password of an encrypted file.
-	Password string
+	Password string `json:"-"`
 	// ChangeOptions says which changes made after the signatures of the file
 	// are accepted, as for [Verify]. From B-LT up every signature must be
 	// valid under it.
 	ChangeOptions
 }
+
+// String names the type and nothing in it, so that the password is not printed.
+func (AugmentOptions) String() string { return "pdf.AugmentOptions" }
+
+// GoString is String.
+func (o AugmentOptions) GoString() string { return o.String() }
 
 var oidSignatureTimestamp = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 14}
 

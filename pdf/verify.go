@@ -9,6 +9,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/ades"
 	"recursiveai.org/go/onecrypto/pkix/validate"
+	"recursiveai.org/go/onepdf/sign"
 )
 
 // VerifyOptions holds what to trust and what to require. The zero value trusts
@@ -20,12 +21,18 @@ type VerifyOptions struct {
 	ades.VerifyOptions
 	ChangeOptions
 	// Password of an encrypted file.
-	Password string
+	Password string `json:"-"`
 	// SkipChangeAnalysis does not compare later revisions with the signed
 	// ones. A signature followed by further data is then not valid, since
 	// nothing can be said about what was changed.
 	SkipChangeAnalysis bool
 }
+
+// String names the type and nothing in it, so that the password is not printed.
+func (VerifyOptions) String() string { return "pdf.VerifyOptions" }
+
+// GoString is String.
+func (o VerifyOptions) GoString() string { return o.String() }
 
 // Signature is what was found out about one signature or document time-stamp.
 // The embedded Outcome is the verdict: a file changed in a way the signature
@@ -105,6 +112,11 @@ func (r *Result) Report() ([]byte, error) {
 // place. The result is returned with the error whenever the file
 // could be read.
 //
+// What follows a signature is compared twice, by this package and by onepdf,
+// and is accepted only when both accept it. onepdf bounds its comparison of all
+// the signatures of the call by a limit of its own; a signature that goes over
+// that one is not valid.
+//
 // ctx stops the work between its steps, with the error of ctx and no result.
 // The work of reading and comparing the file is bounded by
 // [ChangeOptions.MaxSteps], and a file over it is an error matching
@@ -181,6 +193,7 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 	v.result.Store = Store{present, len(store.Certificates), len(store.CRLs), len(store.OCSPResponses)}
 
 	given, at := judged(r.fields)
+	var later *sign.Report
 	if len(given) > 0 {
 		inner, err := ades.VerifyPAdES(given, store, &o.VerifyOptions)
 		if inner == nil {
@@ -192,6 +205,9 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 			return nil, err
 		}
 		v.inner = inner
+		if later, err = r.compare(opts, inner); err != nil {
+			return nil, err
+		}
 		for j, s := range inner.Signatures {
 			var reason *ades.VerifyError
 			if errors.As(s.Err, &reason) {
@@ -240,6 +256,9 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 					s.fail(i, ades.Indeterminate, ades.RevocationDataNotYetObtained, fmt.Errorf("%w: %s", validate.ErrRevocationUnknown, pending.Description))
 				}
 			}
+		}
+		if later != nil {
+			r.judgeLater(s, i, f, later)
 		}
 		if s.Valid() {
 			passed[f.object] = f.widget

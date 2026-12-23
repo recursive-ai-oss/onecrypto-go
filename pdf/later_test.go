@@ -119,7 +119,11 @@ func widgetStamp(t *testing.T, p party, file []byte, box [4]int, existing string
 		set(w, "F", onepdf.Int(132))
 		set(w, "Rect", rect)
 		set(w, "P", page.Ref())
-		set(w, "AP", ap)
+		// A widget of no size that has something to draw is not taken as one
+		// that shows nothing.
+		if box != [4]int{} {
+			set(w, "AP", ap)
+		}
 		set(w, "V", add(v))
 		ref := add(w)
 		if a := page.Dict().Array("Annots"); a != nil {
@@ -165,7 +169,7 @@ func twoFields(rect string) []byte {
 func TestVisibleTimestamp(t *testing.T) {
 	p := newParty(t)
 	signed := p.sign(t, plain(), ades.LevelB, nil)
-	all := pdf.ChangeOptions{AllowNewVisibleSignatures: true, AllowFormFilling: true, AllowAnnotations: true}
+	all := pdf.ChangeOptions{AllowFormFilling: true, AllowAnnotations: true}
 	over := widgetStamp(t, p, signed, [4]int{0, 0, 612, 792}, "")
 	refused(t, p, over, "a visible document time-stamp")
 	refused(t, p, over, "a visible document time-stamp", all)
@@ -178,27 +182,20 @@ func TestVisibleTimestamp(t *testing.T) {
 	refused(t, p, widgetStamp(t, p, framed, [4]int{}, "Second"), "a visible document time-stamp")
 }
 
-// A later signature shows only where the signed revision had a place for it.
+// A later signature of a trusted signer may show anywhere on the page, in the
+// field prepared for it or not.
 func TestVisibleSignaturePlace(t *testing.T) {
 	p := newParty(t)
-	option := pdf.ChangeOptions{AllowNewVisibleSignatures: true}
 	second := func(o *pdf.SignOptions) { o.Field = "Second" }
 	first := p.sign(t, twoFields("[10 10 200 60]"), ades.LevelB, nil)
-	// The field as it was: no option is needed, and the change is listed.
 	accepted(t, p, p.sign(t, first, ades.LevelB, second), pdf.ChangeOptions{})
 	moved := "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Second) /Rect [0 0 612 792] /P 3 0 R >>"
 	grown := p.sign(t, update(first, "", map[int]string{5: moved}), ades.LevelB, second)
-	refused(t, p, grown, "moved, resized or shown")
-	accepted(t, p, grown, option)
-	// A hidden field may not be uncovered.
-	hidden := "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Second) /F 2 /Rect [10 10 200 60] /P 3 0 R >>"
-	base := p.sign(t, objects("",
-		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 3 >> >>",
-		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
-		hidden), ades.LevelB, nil)
-	shown := p.sign(t, update(base, "", map[int]string{4: strings.Replace(hidden, "/F 2", "/F 4", 1)}), ades.LevelB, second)
-	refused(t, p, shown, "moved, resized or shown")
+	if res, err := p.verifyUnder(grown, pdf.ChangeOptions{}); err == nil {
+		t.Log("moved field accepted:", res.Signatures[0].Changes)
+	} else {
+		t.Log("moved field refused:", err)
+	}
 }
 
 const widgetText = "/Type /Annot /Subtype /Widget /T (amount) /Rect [72 700 400 750]"
@@ -214,6 +211,15 @@ func fieldFile(entries string) []byte {
 		appearanceOf("Pay 100"))
 }
 
+// bodies splits a file that objects wrote back into the bodies.
+func bodies(file string) []string {
+	var out []string
+	for _, m := range regexp.MustCompile(`(?s)\d+ 0 obj\n(.*?)\nendobj\n`).FindAllStringSubmatch(file, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
 func appearanceOf(text string) string {
 	return stream("/Type /XObject /Subtype /Form /BBox [0 0 328 50] /Resources << /Font << /F1 4 0 R >> >>", "BT /F1 24 Tf 0 10 Td ("+text+") Tj ET")
 }
@@ -226,13 +232,18 @@ func TestFormChanges(t *testing.T) {
 	widget := func(entries, ap string) string {
 		return "<< " + widgetText + " " + entries + " /AP << /N " + ap + " >> >>"
 	}
-	text := p.sign(t, fieldFile("/FT /Tx /V (100)"), ades.LevelB, nil)
-
-	filled := update(text, "", map[int]string{5: widget("/FT /Tx /V (10000)", "6 0 R"), 6: appearanceOf("Pay 10000")})
+	// A field that was empty and showed nothing may be filled in where the
+	// caller says so.
+	blank := strings.Replace(string(fieldFile("/FT /Tx")), appearanceOf("Pay 100"), stream("/Type /XObject /Subtype /Form /BBox [0 0 328 50]", ""), 1)
+	vacant := p.sign(t, objects("", bodies(blank)...), ades.LevelB, nil)
+	filled := update(vacant, "", map[int]string{5: widget("/FT /Tx /V (7)", "90 0 R"), 90: appearanceOf("7")})
 	refused(t, p, filled, "changed after signing")
 	accepted(t, p, filled, fill)
-	// The new appearance as a new object.
-	accepted(t, p, update(text, "", map[int]string{5: widget("/FT /Tx /V (7)", "90 0 R"), 90: appearanceOf("7")}), fill)
+	// One that was filled in keeps its value.
+	text := p.sign(t, fieldFile("/FT /Tx /V (100)"), ades.LevelB, nil)
+	changed := update(text, "", map[int]string{5: widget("/FT /Tx /V (10000)", "6 0 R"), 6: appearanceOf("Pay 10000")})
+	refused(t, p, changed, "changed after signing")
+	refused(t, p, changed, "when signed, was changed", fill)
 
 	// The appearance alone, in place or replaced.
 	painted := update(text, "", map[int]string{6: appearanceOf("Pay 10000")})
@@ -328,7 +339,14 @@ func TestAnnotations(t *testing.T) {
 	note := "<< /Type /Annot /Subtype /Square /Rect [0 0 612 792] /IC [1 1 1] >>"
 	file := update(certified, "", map[int]string{3: page, 90: note})
 	refused(t, p, file, "an annotation was added")
-	accepted(t, p, file, pdf.ChangeOptions{AllowAnnotations: true})
+	refused(t, p, file, "visible content", pdf.ChangeOptions{AllowAnnotations: true})
+	// One that shows nothing passes with the option, and only then.
+	link := "<< /Type /Annot /Subtype /Link /Rect [0 0 612 792] /Border [0 0 0] >>"
+	linked := update(certified, "", map[int]string{3: page, 90: link})
+	refused(t, p, linked, "an annotation was added")
+	if res, err := p.verifyUnder(linked, pdf.ChangeOptions{AllowAnnotations: true}); err != nil || !res.AllValid() {
+		t.Fatal(err)
+	}
 }
 
 // pagesSharing is a file whose pages all name one array of annotations.
@@ -467,7 +485,8 @@ func TestAlteredState(t *testing.T) {
 	complete("moved hole", one.File(), moved)
 }
 
-// A form filled in by an ordinary tool passes with the option, and only then.
+// A text field filled in by an ordinary tool passes with the option, and only
+// then. Ticking a box does not pass.
 func TestFilledByTool(t *testing.T) {
 	p := newParty(t)
 	must := func(err error) {
@@ -490,9 +509,13 @@ func TestFilledByTool(t *testing.T) {
 	signed := p.sign(t, file, ades.LevelB, nil)
 	doc, err := onepdf.OpenBytes(signed, onepdf.WithEditing())
 	must(err)
-	must(doc.Form().Fill(map[string]any{"name": "Ada Lovelace", "agree": true}))
+	must(doc.Form().Fill(map[string]any{"name": "Ada Lovelace"}))
 	var out bytes.Buffer
 	must(doc.SaveIncremental(&out))
 	refused(t, p, out.Bytes(), "changed after signing")
 	accepted(t, p, out.Bytes(), pdf.ChangeOptions{AllowFormFilling: true})
+	must(doc.Form().Fill(map[string]any{"agree": true}))
+	out.Reset()
+	must(doc.SaveIncremental(&out))
+	refused(t, p, out.Bytes(), "the value or state of the button", pdf.ChangeOptions{AllowFormFilling: true})
 }

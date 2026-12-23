@@ -63,28 +63,26 @@ type Change struct {
 }
 
 // ChangeOptions says which changes made after signing are accepted beyond the
-// ones that cannot alter what a page shows. The zero value accepts none.
-// Whatever it accepts is still listed in [Signature.Changes].
+// ones that cannot alter what a page shows and the signatures of signers the
+// caller trusts. The zero value accepts none. Whatever it accepts is still
+// listed in [Signature.Changes].
+//
+// An option cannot accept what onepdf, whose comparison applies as well,
+// refuses: among it a changed value of a field that was already filled in, a
+// ticked check box or radio button, and annotations that show anything.
 type ChangeOptions struct {
-	// AllowFormFilling accepts new values in form fields, with their new
-	// appearances, where the document's certification and field locks permit
-	// filling in (ISO 32000-2 Table 257 and 12.7.5.5). The appearance that
-	// comes with a value is not held against the value: it can show anything
-	// inside the field's rectangle. A change of appearance without a change of
-	// value, and any change to a read-only field, a push button or an unsigned
-	// signature field, stays refused.
+	// AllowFormFilling accepts values, with their appearances, for text and
+	// list fields that were empty and showed nothing when signed, where the
+	// document's certification and field locks permit filling in (ISO 32000-2
+	// Table 257 and 12.7.5.5). The appearance that comes with a value is not
+	// held against the value: it can show anything inside the field's
+	// rectangle. A change of appearance without a change of value, and any
+	// change to a read-only field, a push button or an unsigned signature
+	// field, stays refused.
 	AllowFormFilling bool
-	// AllowNewVisibleSignatures accepts a later signature that shows something
-	// in a place the signed revision did not have: a new visible field, or a
-	// field that was moved or resized. It can cover anything on the page. The
-	// later signature must itself be valid. Without this option only a field
-	// whose rectangle is unchanged since the signed revision may show one.
-	// Document time-stamps are accepted only when invisible, with or without
-	// this option.
-	AllowNewVisibleSignatures bool
-	// AllowAnnotations accepts annotations added, changed or removed after a
-	// certification of level 3, which permits them. An annotation can cover
-	// anything on the page.
+	// AllowAnnotations accepts annotations that show nothing, such as links
+	// without a border, added after a certification of level 3, which permits
+	// them.
 	AllowAnnotations bool
 	// MaxSteps bounds the work of one call, counted in elements visited: array
 	// and dictionary entries, as often as they are read. Zero means 1<<26. A
@@ -1290,9 +1288,10 @@ func (a *analysis) signatureValue(v onepdf.Object) (number int, stamp, ok bool) 
 	return ref.Number, nameOf(d, "SubFilter") == "ETSI.RFC3161", true
 }
 
-// newSignature judges a signature put into a signature field. placed is set
-// when the signed revision fixed where the field shows.
-func (a *analysis) newSignature(object int, widget *onepdf.Dict, value onepdf.Object, placed bool) {
+// newSignature judges a signature put into a signature field. One that shows
+// something, wherever on the page, is accepted only if it verifies with a
+// signer the caller trusts.
+func (a *analysis) newSignature(object int, widget *onepdf.Dict, value onepdf.Object) {
 	number, stamp, ok := a.signatureValue(value)
 	c := Change{Object: object, Kind: ChangeSignature, Description: "a signature was added"}
 	if ok {
@@ -1307,8 +1306,6 @@ func (a *analysis) newSignature(object int, widget *onepdf.Dict, value onepdf.Ob
 		c.Allowed = true
 	case a.level < 2:
 		c.Description = "a signature was added to a document certified against changes"
-	case c.Visible && !placed && !a.opts.AllowNewVisibleSignatures:
-		c.Description = "a visible signature was added in a new field"
 	case c.Visible:
 		c.Description = "a visible signature was added"
 		c.Allowed, c.needs, c.field = true, number, object
@@ -1348,15 +1345,11 @@ func (a *analysis) newWidget(parent int, x onepdf.Object, field bool) {
 	case d.Has("A") || d.Has("AA") || d.Has("Kids") || d.Has("Parent"):
 		a.show(ref.Number, ChangeSignature, false, "a signature field with actions or relatives was added")
 	case d.Has("V"):
-		a.newSignature(ref.Number, d, d.Raw("V"), false)
+		a.newSignature(ref.Number, d, d.Raw("V"))
 	default:
 		a.add(ref.Number, ChangeSignature, a.level >= 2 && invisible(a.n, d), "an empty signature field was added")
 	}
 }
-
-// Annotation flags that change nothing about how a widget shows: Print,
-// Locked and LockedContents (ISO 32000-2 Table 167).
-const harmlessFlags = 1<<2 | 1<<7 | 1<<9
 
 // fieldRule judges a changed field or widget dictionary of the signed revision.
 func (a *analysis) fieldRule(n int, before, after *onepdf.Dict) {
@@ -1389,20 +1382,7 @@ func (a *analysis) fieldRule(n int, before, after *onepdf.Dict) {
 			a.show(n, ChangeSignature, false, "an unsigned signature field changed")
 			return
 		}
-		// Where the field shows was fixed when the earlier signature was
-		// made, unless its rectangle or the flags that hide it changed.
-		placed := true
-		if slices.Contains(keys, "Rect") && !(invisible(a.s, before) && invisible(a.n, after)) {
-			placed = false
-		}
-		if x, y := before.IntOr("F", 0), after.IntOr("F", 0); x&^y != 0 || y&^x&^harmlessFlags != 0 {
-			placed = false
-		}
-		if !placed && !a.opts.AllowNewVisibleSignatures {
-			a.show(n, ChangeSignature, false, "a signature field was moved, resized or shown")
-			return
-		}
-		a.newSignature(n, after, after.Raw("V"), placed)
+		a.newSignature(n, after, after.Raw("V"))
 		return
 	}
 	// A value changes only with the option, and an appearance only with the
