@@ -47,6 +47,7 @@ const (
 var (
 	errEncapsulationKey = errs.New(errs.ErrFormat, "sntrup761: invalid encapsulation key")
 	errDecapsulationKey = errs.New(errs.ErrFormat, "sntrup761: invalid decapsulation key")
+	errNoKey            = errs.New(errs.ErrWrongKey, "sntrup761: the decapsulation key is not initialised")
 	errCiphertext       = errs.New(errs.ErrFormat, "sntrup761: wrong ciphertext length")
 )
 
@@ -63,8 +64,11 @@ func hash(b byte, parts ...[]byte) (out [32]byte) {
 	return out
 }
 
-// EncapsulationKey is a public key. It is safe for concurrent use.
+// EncapsulationKey is a public key. It is safe for concurrent use. Make one
+// with [NewEncapsulationKey] or take that of a [DecapsulationKey]: the zero
+// value is not a key, its Encapsulate panics and its Bytes returns nil.
 type EncapsulationKey struct {
+	set  bool
 	h    poly
 	enc  [publicBytes]byte
 	hash [32]byte // Hash4 of the encoding
@@ -77,7 +81,7 @@ func NewEncapsulationKey(encoding []byte) (*EncapsulationKey, error) {
 	if len(encoding) != EncapsulationKeySize {
 		return nil, errEncapsulationKey
 	}
-	ek := new(EncapsulationKey)
+	ek := &EncapsulationKey{set: true}
 	copy(ek.enc[:], encoding)
 	decodePublic(&ek.h, encoding)
 	ek.hash = hash(4, encoding)
@@ -85,7 +89,12 @@ func NewEncapsulationKey(encoding []byte) (*EncapsulationKey, error) {
 }
 
 // Bytes returns the encoding of the key.
-func (ek *EncapsulationKey) Bytes() []byte { return bytes.Clone(ek.enc[:]) }
+func (ek *EncapsulationKey) Bytes() []byte {
+	if !ek.set {
+		return nil
+	}
+	return bytes.Clone(ek.enc[:])
+}
 
 // Equal reports whether ek and x are the same key.
 func (ek *EncapsulationKey) Equal(x crypto.PublicKey) bool {
@@ -120,6 +129,9 @@ func session(b byte, encoded, ciphertext []byte) []byte {
 // Encapsulate makes a shared key and the ciphertext that carries it to the
 // holder of the decapsulation key, with randomness from crypto/rand.
 func (ek *EncapsulationKey) Encapsulate() (sharedKey, ciphertext []byte) {
+	if !ek.set {
+		panic("sntrup761: the encapsulation key is not initialised")
+	}
 	var r small
 	randomShort(&r)
 	var encoded [smallBytes]byte
@@ -132,7 +144,10 @@ func (ek *EncapsulationKey) Encapsulate() (sharedKey, ciphertext []byte) {
 }
 
 // DecapsulationKey is a private key. It is safe for concurrent use. It has the
-// method set of onecrypto.KeyAgreer.
+// method set of onecrypto.KeyAgreer. Make one with [GenerateKey] or
+// [NewDecapsulationKey]: the zero value is not a key. Its Decapsulate and
+// SharedSecret return an error matching onecrypto.ErrWrongKey and its Bytes
+// returns nil.
 type DecapsulationKey struct {
 	ek      EncapsulationKey
 	f, ginv small
@@ -147,7 +162,7 @@ func (v DecapsulationKey) GoString() string { return v.String() }
 
 // GenerateKey makes a new key from crypto/rand. The error is always nil.
 func GenerateKey() (*DecapsulationKey, error) {
-	dk := new(DecapsulationKey)
+	dk := &DecapsulationKey{ek: EncapsulationKey{set: true}}
 	var g small
 	for {
 		randomSmall(&g)
@@ -197,6 +212,9 @@ func NewDecapsulationKey(encoding []byte) (*DecapsulationKey, error) {
 // Bytes returns the encoding of the key, of [DecapsulationKeySize] bytes. It is
 // secret.
 func (dk *DecapsulationKey) Bytes() []byte {
+	if !dk.ek.set {
+		return nil
+	}
 	out := make([]byte, DecapsulationKeySize)
 	encodeSmall(out, &dk.f)
 	encodeSmall(out[smallBytes:], &dk.ginv)
@@ -219,10 +237,14 @@ func (dk *DecapsulationKey) Equal(x crypto.PrivateKey) bool {
 	return ok && o != nil && subtle.ConstantTimeCompare(dk.Bytes(), o.Bytes()) == 1
 }
 
-// Decapsulate returns the shared key of a ciphertext. The only error is a wrong
-// length. A ciphertext that was altered or made for another key returns an
+// Decapsulate returns the shared key of a ciphertext. The only error for a key
+// that was made or read is a wrong length. A ciphertext that was altered or made for another key returns an
 // unrelated shared key and no error.
 func (dk *DecapsulationKey) Decapsulate(ciphertext []byte) (sharedKey []byte, err error) {
+	// The key that a zero value would give can be computed by anyone.
+	if !dk.ek.set {
+		return nil, errNoKey
+	}
 	if len(ciphertext) != CiphertextSize {
 		return nil, errCiphertext
 	}

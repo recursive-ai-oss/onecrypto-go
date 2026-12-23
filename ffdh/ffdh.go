@@ -237,7 +237,10 @@ func (k *PublicKey) Equal(x crypto.PublicKey) bool {
 }
 
 // PrivateKey is a secret exponent in a group. It is safe for concurrent use. It
-// has the method set of onecrypto.KeyAgreer.
+// has the method set of onecrypto.KeyAgreer. Make one with
+// [Group.GenerateKey], [Group.GenerateKeyOfLength] or [Group.NewPrivateKey]:
+// the zero value is not a key, and its SharedSecret returns an error matching
+// onecrypto.ErrWrongKey.
 type PrivateKey struct {
 	public *PublicKey
 	x      []byte
@@ -356,10 +359,21 @@ func (k *PrivateKey) Group() *Group { return k.public.group }
 func (k *PrivateKey) Bytes() []byte { return bytes.Clone(k.x) }
 
 // Equal reports whether k and x are the same exponent in the same group,
-// comparing exponents of the same length in constant time.
+// whatever leading zeros each was read with, comparing in constant time. A
+// zero value equals nothing.
 func (k *PrivateKey) Equal(x crypto.PrivateKey) bool {
 	o, ok := x.(*PrivateKey)
-	return ok && o != nil && k.Group().equal(o.Group()) && subtle.ConstantTimeCompare(k.x, o.x) == 1
+	if !ok || o == nil || k.public == nil || o.public == nil || !k.Group().equal(o.Group()) {
+		return false
+	}
+	// Neither exponent is longer than Size.
+	a, b := make([]byte, k.Group().Size()), make([]byte, o.Group().Size())
+	copy(a[len(a)-len(k.x):], k.x)
+	copy(b[len(b)-len(o.x):], o.x)
+	same := subtle.ConstantTimeCompare(a, b) == 1
+	clear(a)
+	clear(b)
+	return same
 }
 
 // SharedSecret returns peer^x mod p in [Group.Size] bytes, leading zeros
@@ -368,6 +382,9 @@ func (k *PrivateKey) Equal(x crypto.PrivateKey) bool {
 // Rev. 3 section 5.7.1.1), give an error matching onecrypto.ErrFormat; a safe
 // prime never yields the latter for a key made by GenerateKey.
 func (k *PrivateKey) SharedSecret(peer []byte) ([]byte, error) {
+	if k.public == nil {
+		return nil, errs.New(errs.ErrWrongKey, "ffdh: the private key is not initialised")
+	}
 	g := k.Group()
 	pub, err := g.NewPublicKey(peer)
 	if err != nil {

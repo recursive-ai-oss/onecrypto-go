@@ -37,8 +37,10 @@ const (
 )
 
 // Cipher is a ChaCha20 keystream and the position in it. It is not safe for
-// concurrent use.
+// concurrent use. Make one with [NewCipher]: the zero value has no key and is
+// not usable, and its methods panic.
 type Cipher struct {
+	keyed bool
 	state chacha.State
 	// buf holds the last block; buf[used:] has not been used yet.
 	buf  [BlockSize]byte
@@ -69,6 +71,7 @@ func NewCipher(key, nonce []byte) (*Cipher, error) {
 		return nil, errs.New(errs.ErrFormat, "chacha20: nonce must be 12 or 8 bytes")
 	}
 	return &Cipher{
+		keyed: true,
 		state: chacha.New((*[KeySize]byte)(key), nonce),
 		used:  BlockSize,
 		wide:  len(nonce) == NonceSizeOriginal,
@@ -79,11 +82,19 @@ func NewCipher(key, nonce []byte) (*Cipher, error) {
 // panics if the nonce does not have the length of the one the cipher was made
 // with.
 func (c *Cipher) SetNonce(nonce []byte) {
+	c.mustBeKeyed()
 	if want := c.nonceSize(); len(nonce) != want {
 		panic("chacha20: incorrect nonce length")
 	}
 	c.state.SetNonce(nonce)
 	c.used, c.next, c.spent = BlockSize, 0, false
+}
+
+// mustBeKeyed stops a zero value, whose keystream would leave data as it is.
+func (c *Cipher) mustBeKeyed() {
+	if !c.keyed {
+		panic("chacha20: the cipher has no key")
+	}
 }
 
 func (c *Cipher) nonceSize() int {
@@ -98,6 +109,7 @@ func (c *Cipher) nonceSize() int {
 // reuses it, which gives away both plaintexts. It panics if the number does not
 // fit the 32-bit counter that goes with a 12-byte nonce.
 func (c *Cipher) SetCounter(block uint64) {
+	c.mustBeKeyed()
 	if !c.wide && block > math.MaxUint32 {
 		panic("chacha20: counter out of range")
 	}
@@ -109,6 +121,7 @@ func (c *Cipher) SetCounter(block uint64) {
 // panics, before writing anything, if dst is shorter than src or if the message
 // would run past the last block the counter can number.
 func (c *Cipher) XORKeyStream(dst, src []byte) {
+	c.mustBeKeyed()
 	if len(dst) < len(src) {
 		panic("chacha20: output smaller than input")
 	}

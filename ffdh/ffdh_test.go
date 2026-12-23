@@ -264,3 +264,34 @@ func FuzzNewGroup(f *testing.F) {
 		}
 	})
 }
+
+// A key is the same key however its exponent was padded.
+func TestEqualPadded(t *testing.T) {
+	g := ffdh.MODP2048()
+	key, err := g.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{g.Size(), g.Size() + 3} {
+		padded := make([]byte, n)
+		copy(padded[n-len(key.Bytes()):], key.Bytes())
+		other, err := g.NewPrivateKey(padded)
+		if err != nil || !key.Equal(other) || !other.Equal(key) {
+			t.Errorf("padded to %d bytes: not equal (%v)", n, err)
+		}
+	}
+}
+
+func TestZeroValue(t *testing.T) {
+	var zero ffdh.PrivateKey
+	peer, err := ffdh.MODP2048().GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zero.SharedSecret(peer.PublicKey().Bytes()); !errors.Is(err, onecrypto.ErrWrongKey) {
+		t.Error(err)
+	}
+	if zero.Equal(&zero) || zero.Equal(peer) || peer.Equal(&zero) {
+		t.Error("a zero value equals something")
+	}
+}

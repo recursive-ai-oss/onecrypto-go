@@ -157,3 +157,30 @@ func FuzzCipher(f *testing.F) {
 		}
 	})
 }
+
+// A cipher without a key must not pass data through.
+func TestZeroValue(t *testing.T) {
+	for name, use := range map[string]func(m *chacha20.Cipher){
+		"XORKeyStream": func(c *chacha20.Cipher) {
+			dst := make([]byte, 9)
+			defer func() {
+				if !bytes.Equal(dst, make([]byte, 9)) {
+					t.Error("output written")
+				}
+			}()
+			c.XORKeyStream(dst, []byte("plaintext"))
+		},
+		"empty":      func(c *chacha20.Cipher) { c.XORKeyStream(nil, nil) },
+		"SetNonce":   func(c *chacha20.Cipher) { c.SetNonce(make([]byte, chacha20.NonceSize)) },
+		"SetCounter": func(c *chacha20.Cipher) { c.SetCounter(1) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s did not panic", name)
+				}
+			}()
+			use(new(chacha20.Cipher))
+		}()
+	}
+}

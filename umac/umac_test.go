@@ -149,3 +149,21 @@ func FuzzMAC(f *testing.F) {
 		}
 	})
 }
+
+// An authenticator without a key must say so, not fail by chance.
+func TestZeroValue(t *testing.T) {
+	for name, use := range map[string]func(m *umac.MAC){
+		"Write":  func(m *umac.MAC) { m.Write([]byte("forged")) },
+		"Sum":    func(m *umac.MAC) { m.Sum(nil, []byte{1}) },
+		"Verify": func(m *umac.MAC) { m.Verify([]byte{1}, nil) },
+	} {
+		func() {
+			defer func() {
+				if got := recover(); got != "umac: the authenticator has no key" {
+					t.Errorf("%s: panic %v", name, got)
+				}
+			}()
+			use(new(umac.MAC))
+		}()
+	}
+}

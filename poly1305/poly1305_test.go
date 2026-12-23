@@ -119,3 +119,21 @@ func FuzzMAC(f *testing.F) {
 		}
 	})
 }
+
+// An authenticator without a key must not accept a tag.
+func TestZeroValue(t *testing.T) {
+	for name, use := range map[string]func(m *poly1305.MAC){
+		"Write":  func(m *poly1305.MAC) { m.Write([]byte("forged")) },
+		"Sum":    func(m *poly1305.MAC) { m.Sum(nil) },
+		"Verify": func(m *poly1305.MAC) { m.Verify(make([]byte, poly1305.TagSize)) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s did not panic", name)
+				}
+			}()
+			use(new(poly1305.MAC))
+		}()
+	}
+}

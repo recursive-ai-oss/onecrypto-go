@@ -27,8 +27,10 @@ const (
 
 // MAC computes the tag of one message, written to it in any number of parts.
 // Once [MAC.Sum] or [MAC.Verify] has been called, the message is closed. It is
-// not safe for concurrent use.
+// not safe for concurrent use. Make one with [New]: the zero value has no key
+// and is not usable, and its Write, Sum and Verify panic.
 type MAC struct {
+	keyed  bool
 	state  core.State
 	buf    [16]byte
 	n      int
@@ -47,7 +49,7 @@ func New(key []byte) (*MAC, error) {
 	if len(key) != KeySize {
 		return nil, errs.New(errs.ErrFormat, "poly1305: key must be 32 bytes")
 	}
-	m := new(MAC)
+	m := &MAC{keyed: true}
 	m.state.Init((*[KeySize]byte)(key))
 	return m, nil
 }
@@ -56,6 +58,7 @@ func New(key []byte) (*MAC, error) {
 // panics after [MAC.Sum] or [MAC.Verify]: a longer message under the same key
 // would be a second message.
 func (m *MAC) Write(p []byte) (int, error) {
+	m.mustBeKeyed()
 	if m.closed {
 		panic("poly1305: write after the tag was taken")
 	}
@@ -76,7 +79,15 @@ func (m *MAC) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// mustBeKeyed stops a zero value, whose tag is zero for every message.
+func (m *MAC) mustBeKeyed() {
+	if !m.keyed {
+		panic("poly1305: the authenticator has no key")
+	}
+}
+
 func (m *MAC) tag(out *[TagSize]byte) {
+	m.mustBeKeyed()
 	m.closed = true
 	s := m.state
 	if m.n > 0 {

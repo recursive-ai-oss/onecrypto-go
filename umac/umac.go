@@ -9,7 +9,10 @@
 //
 // A nonce authenticates ONE message under its key. Two messages tagged with the
 // same nonce let an observer of the tags learn about the hash keys and forge.
-// Count messages; do not draw short nonces at random.
+// Count messages; do not draw short nonces at random. Use one nonce length
+// under a key: a shorter nonce is completed with zeros (RFC 4418 3.3), so
+// trailing zeros do not make a new nonce, and with 12- and 16-byte tags 01 and
+// 01 00 are the same one.
 //
 // The hash is fixed-width additions, multiplications and shifts, and masks
 // where RFC 4418 compares a word with a bound (its section 6.6 asks for that
@@ -61,7 +64,8 @@ type iteration struct {
 }
 
 // MAC computes tags under one key, one message after another. It is not safe
-// for concurrent use.
+// for concurrent use. Make one with [New], [New64] or [New128]: the zero value
+// has no key and is not usable, and its Write, Sum and Verify panic.
 type MAC struct {
 	nhKey [chunkKeys + 4*(maxIters-1)]uint32
 	pad   cipher.Block
@@ -82,6 +86,10 @@ func (m MAC) GoString() string { return m.String() }
 // New returns UMAC under a 16-byte key with tags of tagSize bytes: 4, 8, 12 or
 // 16 (UMAC-32 to UMAC-128). Other lengths of either give an error matching
 // onecrypto.ErrFormat.
+//
+// A short tag is weak: each attempt forges a 4-byte one with probability about
+// 2^-30 (RFC 4418 section 6), and [MAC.Verify] does not limit attempts. A
+// protocol should end the session at a wrong tag.
 func New(key []byte, tagSize int) (*MAC, error) {
 	if len(key) != KeySize {
 		return nil, errs.New(errs.ErrFormat, "umac: key must be 16 bytes")
@@ -167,6 +175,7 @@ func (m *MAC) Reset() {
 
 // Write takes in the next part of the message. It never returns an error.
 func (m *MAC) Write(p []byte) (int, error) {
+	m.mustBeKeyed()
 	n := len(p)
 	for len(p) > 0 {
 		// A full chunk is hashed only when more follows: the last chunk of a
@@ -376,7 +385,15 @@ func (m *MAC) Verify(nonce, tag []byte) bool {
 	return ok
 }
 
+// mustBeKeyed stops a zero value, which New has not given any hash.
+func (m *MAC) mustBeKeyed() {
+	if m.iters == 0 {
+		panic("umac: the authenticator has no key")
+	}
+}
+
 func (m *MAC) finish(t *[MaxTagSize]byte, nonce []byte) {
+	m.mustBeKeyed()
 	if len(nonce) < 1 || len(nonce) > MaxNonceSize {
 		panic("umac: incorrect nonce length")
 	}
