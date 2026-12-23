@@ -316,7 +316,7 @@ func (k *Key) call(method, address string, in, out any) error {
 			if attempt == 0 {
 				return errs.Unattempted(err)
 			}
-			return err
+			return errs.Attempted(err)
 		}
 		if err := k.ctx.Err(); err != nil {
 			return unsent(err)
@@ -358,7 +358,8 @@ func (k *Key) call(method, address string, in, out any) error {
 				return k.ctx.Err()
 			}
 		}
-		return e
+		// The request was sent, whatever the error of the transport says.
+		return errs.Attempted(e)
 	}
 }
 

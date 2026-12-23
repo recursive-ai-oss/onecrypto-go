@@ -185,3 +185,39 @@ func TestUnavailable(t *testing.T) {
 		t.Error("no token:", err)
 	}
 }
+
+// A failure that follows a request is part of it, whatever the caller's own
+// error says of itself.
+func TestUnavailableAfterARequest(t *testing.T) {
+	server, options := vault()
+	defer server.Close()
+	throttle := false
+	serve := server.Config.Handler
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if throttle {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
+	tokens := 0
+	fail := fmt.Errorf("token source: %w", onecrypto.ErrKeyUnavailable)
+	options.Token = func(context.Context) (string, error) {
+		tokens++
+		if throttle && tokens > 1 {
+			return "", fail
+		}
+		return "token", nil
+	}
+	key, err := azurekv.Open(context.Background(), server.URL+"/keys/mine", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	throttle, tokens = true, 0
+	_, err = key.Decrypt(nil, make([]byte, 256), &rsa.OAEPOptions{Hash: crypto.SHA256})
+	var e *azurekv.Error
+	if tokens != 2 || errors.Is(err, onecrypto.ErrKeyUnavailable) || !errors.As(err, &e) || e.Reason != azurekv.Unauthorized {
+		t.Error(tokens, err)
+	}
+}

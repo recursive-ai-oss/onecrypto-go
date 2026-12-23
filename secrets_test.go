@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/rsa"
 	"encoding/hex"
 	"errors"
@@ -12,20 +13,29 @@ import (
 	"testing"
 
 	"recursiveai.org/go/onecrypto"
+	"recursiveai.org/go/onecrypto/age"
 	"recursiveai.org/go/onecrypto/argon2"
 	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/camellia"
 	"recursiveai.org/go/onecrypto/ccm"
 	"recursiveai.org/go/onecrypto/chacha20poly1305"
+	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/composite"
 	"recursiveai.org/go/onecrypto/eax"
 	"recursiveai.org/go/onecrypto/ed448"
+	"recursiveai.org/go/onecrypto/inventory"
 	"recursiveai.org/go/onecrypto/legacy"
+	"recursiveai.org/go/onecrypto/lms"
 	"recursiveai.org/go/onecrypto/minisign"
 	"recursiveai.org/go/onecrypto/mldsa"
 	"recursiveai.org/go/onecrypto/mlkem"
 	"recursiveai.org/go/onecrypto/ocb"
 	"recursiveai.org/go/onecrypto/ocsp"
+	"recursiveai.org/go/onecrypto/online/acme"
+	"recursiveai.org/go/onecrypto/online/cmp"
+	"recursiveai.org/go/onecrypto/online/est"
+	"recursiveai.org/go/onecrypto/online/scep"
+	"recursiveai.org/go/onecrypto/openpgp"
 	"recursiveai.org/go/onecrypto/pkcs12"
 	"recursiveai.org/go/onecrypto/pkcs8"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -35,6 +45,7 @@ import (
 	"recursiveai.org/go/onecrypto/tsp"
 	"recursiveai.org/go/onecrypto/x448"
 	"recursiveai.org/go/onecrypto/xmldsig"
+	"recursiveai.org/go/onecrypto/xmss"
 )
 
 func must[T any](v T, err error) T {
@@ -89,6 +100,21 @@ func TestFormattingHidesSecrets(t *testing.T) {
 		{&ocsp.Responder{Signer: signer}, "ocsp.Responder"},
 		{&ocsp.RequestOptions{Signer: signer}, "ocsp.RequestOptions"},
 		{xmldsig.Signer{Key: signer}, "xmldsig.Signer"},
+		{cms.Signer{Key: signer}, "cms.Signer"},
+		{&cms.Signer{Key: signer}, "cms.Signer"},
+		{openpgp.Signer{PrivateKey: signer}, "openpgp.Signer"},
+		{openpgp.DecryptionKey{Decrypter: must(rsa.GenerateKey(rand.Reader, 2048))}, "openpgp.DecryptionKey"},
+		{age.SSHIdentity{}, "age.SSHIdentity"},
+		{&acme.Client{Key: signer}, "acme.Client"},
+		{acme.Config{Key: signer}, "acme.Config"},
+		{acme.Certificate{Key: signer}, "acme.Certificate"},
+		{acme.Request{Key: signer}, "acme.Request"},
+		{cmp.Request{Key: signer}, "cmp.Request"},
+		{est.PendingError{Key: signer}, "est.PendingError"},
+		{scep.Transaction{}, "scep.Transaction"},
+		{scep.PendingError{Key: signer}, "scep.PendingError"},
+		{inventory.Request{Password: seed, NewPassphrase: seed}, "inventory.Request"},
+		{&inventory.Options{Password: seed}, "inventory.Options"},
 	} {
 		for verb, want := range map[string]string{
 			"%v": c.want, "%+v": c.want, "%#v": c.want, "%s": c.want,
@@ -116,6 +142,8 @@ func TestSignRefusesForeignOptions(t *testing.T) {
 		"ed448":     {edKey, &ed448.Options{Context: "c"}},
 		"mldsa":     {must(mldsa.GenerateKey(mldsa.MLDSA44())), &mldsa.Options{Context: "c"}},
 		"slhdsa":    {must(slhdsa.GenerateKey(nil, slhdsa.SHA2_128f)), &slhdsa.Options{Context: "c"}},
+		"lms":       {must(lms.GenerateKey(nil, lms.Params{Type: lms.SHA256_M32_H5, OTS: lms.SHA256_N32_W8}, &lms.MemoryStore{})), nil},
+		"xmss":      {must(xmss.GenerateKey(nil, xmss.SHA2_10_192, &lms.MemoryStore{})), nil},
 		"composite": {must(composite.GenerateKey(composite.MLDSA44_Ed25519_SHA512)), &composite.Options{Context: "c"}},
 	} {
 		for _, opts := range []crypto.SignerOpts{

@@ -350,8 +350,8 @@ func (priv *PrivateKey) Public() crypto.PublicKey { return priv.PublicKey() }
 // It returns [ErrExhausted] when no leaf is left and [ErrState] when the store
 // cannot reserve one; no signature is returned in either case.
 func (priv *PrivateKey) Sign(random io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if opts != nil && opts.HashFunc() != 0 {
-		return nil, errs.New(errs.ErrUnsupported, "lms: the message must not be hashed")
+	if err := checkOptions(opts); err != nil {
+		return nil, err
 	}
 	s, err := priv.k.sign(random, message)
 	if err != nil {
@@ -426,8 +426,8 @@ func (priv *HSSPrivateKey) Public() crypto.PublicKey { return priv.PublicKey() }
 
 // Sign is [PrivateKey.Sign] for HSS.
 func (priv *HSSPrivateKey) Sign(random io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if opts != nil && opts.HashFunc() != 0 {
-		return nil, errs.New(errs.ErrUnsupported, "lms: the message must not be hashed")
+	if err := checkOptions(opts); err != nil {
+		return nil, err
 	}
 	levels, err := priv.k.sign(random, message)
 	if err != nil {
@@ -457,3 +457,13 @@ func (priv HSSPrivateKey) String() string { return "HSS private key" }
 
 // GoString is like String.
 func (priv HSSPrivateKey) GoString() string { return priv.String() }
+
+// checkOptions accepts nil and crypto.Hash(0): the message itself is signed.
+// Options of another kind are refused, since dropping them would lose what
+// they ask for, a context for one.
+func checkOptions(opts crypto.SignerOpts) error {
+	if h, ok := opts.(crypto.Hash); opts == nil || ok && h == 0 {
+		return nil
+	}
+	return errs.New(errs.ErrUnsupported, "lms: the options must be nil or crypto.Hash(0): the message is signed, not a digest of it")
+}

@@ -45,7 +45,7 @@ type Options struct {
 	FollowSymlinks bool
 	// Password opens encrypted private keys and PKCS #12 files, so that what
 	// is inside is listed too.
-	Password []byte
+	Password []byte `json:"-"`
 	// ExpiryWarning is how long before its end a certificate is reported.
 	// Default 30 days; negative reports only what has expired.
 	ExpiryWarning time.Duration
@@ -56,6 +56,13 @@ type Options struct {
 	// Limits bounds the parsing of each structure.
 	Limits policy.Limits
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Options) String() string { return "inventory.Options" }
+
+// GoString does the same for %#v.
+func (v Options) GoString() string { return v.String() }
 
 func (o *Options) withDefaults() Options {
 	var v Options

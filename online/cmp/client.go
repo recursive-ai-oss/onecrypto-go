@@ -80,6 +80,13 @@ type Request struct {
 	OldCertificate *pkix.Certificate
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Request) String() string { return "cmp.Request" }
+
+// GoString does the same for %#v.
+func (v Request) GoString() string { return v.String() }
+
 // Response is what an exchange produced.
 type Response struct {
 	// Status is Accepted or GrantedWithModifications.

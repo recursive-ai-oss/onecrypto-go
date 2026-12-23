@@ -128,7 +128,13 @@ func (f *fixer) original(err error) error {
 func (f *fixer) resignCMS(data []byte) error {
 	var label string
 	msg := data
-	if b, _ := pemutil.Decode(data); b != nil {
+	// The whole of the file is the message: what surrounded a block would be
+	// neither judged nor kept.
+	if pemutil.Text(data) != nil {
+		b, err := pemutil.Sole(data)
+		if err != nil {
+			return &FixError{UnsupportedInput, err}
+		}
 		if b.Type != "CMS" && b.Type != "PKCS7" {
 			return refuse(UnsupportedInput, "nothing here to sign again")
 		}

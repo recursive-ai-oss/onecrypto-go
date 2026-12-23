@@ -523,9 +523,11 @@ func (k *gpgKey) decrypt(encrypted []byte) (value []byte, unpadded bool, err err
 	if _, err := a.command("SETKEY "+k.grip, nil); err != nil {
 		return nil, false, errs.Unattempted(err)
 	}
+	// From here the ciphertext may have been decrypted: no error says otherwise,
+	// even one of the caller's own connection.
 	r, err := a.command("PKDECRYPT", map[string][]byte{"CIPHERTEXT": encrypted})
 	if err != nil {
-		return nil, false, err
+		return nil, false, errs.Attempted(err)
 	}
 	defer clear(r.data)
 	// The agent ends this expression, unlike the others, with a NUL.

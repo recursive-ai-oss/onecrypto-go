@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/pkix"
 )
@@ -28,6 +29,8 @@ var (
 	oidIDP            = asn1.ObjectIdentifier{2, 5, 29, 28}
 	oidCertIssuer     = asn1.ObjectIdentifier{2, 5, 29, 29}
 	oidOCSPNonce      = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 48, 1, 2}
+	oidArchiveCutoff  = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 48, 1, 6}
+	oidExpiredCerts   = asn1.ObjectIdentifier{2, 5, 29, 60}
 )
 
 const allReasons = pkix.FlagKeyCompromise | pkix.FlagCACompromise | pkix.FlagAffiliationChanged |
@@ -48,6 +51,8 @@ type crlIndex struct {
 	// unusable says why the list may not be relied on at all.
 	unusable            string
 	duplicate, noNumber bool
+	// keptFrom is as keptFrom returns it for expiredCertsOnCRL.
+	keptFrom time.Time
 }
 
 func serialKey(n *big.Int) string {
@@ -86,6 +91,7 @@ func (e *engine) index(c *pkix.CRL) *crlIndex {
 	if ext, ok := c.Extensions.Find(oidCRLNumber); !ok || ext.Critical {
 		x.noNumber = true
 	}
+	x.keptFrom = keptFrom(c.Extensions, oidExpiredCerts)
 	if x.base, err = c.Extensions.DeltaCRLIndicator(); err != nil {
 		x.unusable = "its delta indicator cannot be read"
 	}
@@ -137,6 +143,41 @@ func (e *engine) index(c *pkix.CRL) *crlIndex {
 	slices.Sort(listed)
 	x.duplicate = len(slices.Compact(listed)) != len(listed)
 	return x
+}
+
+// keptFrom reads an extension by which the signer of revocation data says from
+// when it keeps the status of expired certificates: expiredCertsOnCRL of a
+// list (X.509, ISO/IEC 9594-8) or the archive cutoff of an OCSP answer (RFC
+// 6960 4.4.4), both a GeneralizedTime. It returns the zero time, which says
+// nothing, when the extension is absent, repeated or cannot be read.
+func keptFrom(list pkix.Extensions, id asn1.ObjectIdentifier) time.Time {
+	var value []byte
+	found := 0
+	for _, x := range list {
+		if x.ID.Equal(id) {
+			value, found = x.Value, found+1
+		}
+	}
+	if found != 1 {
+		return time.Time{}
+	}
+	e, rest, err := der.Parse(value)
+	if err != nil || len(rest) != 0 || e.Constructed || !e.IsUniversal(der.TagGeneralizedTime) {
+		return time.Time{}
+	}
+	t, err := e.Time()
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// speaksOf reports whether data of thisUpdate can show a certificate that
+// expires at notAfter unrevoked. Data issued later need not list it (RFC 5280
+// 3.3), unless its signer says it has kept what it knows of certificates that
+// expired at kept or afterwards.
+func speaksOf(thisUpdate, kept, notAfter time.Time) bool {
+	return !thisUpdate.After(notAfter) || !kept.IsZero() && !kept.After(notAfter)
 }
 
 func issuerKey(e pkix.RevokedEntry) string {
@@ -702,7 +743,7 @@ func (e *engine) fromCRLs(v *evidence, used *[2]int, n, issuer, anchor *node, de
 	released := func(d usableCRL, hold *pkix.RevokedEntry) bool {
 		return !permanentEntry(hold) && slices.ContainsFunc(complete, func(u usableCRL) bool {
 			return !u.self && !u.revokeOnly && sameScope(u, d) && newer(u, d) && current(u) &&
-				!u.list.ThisUpdate.After(cert.NotAfter) && u.x.find(u.list, cert.Issuer, cert.SerialNumber) == nil
+				speaksOf(u.list.ThisUpdate, u.x.keptFrom, cert.NotAfter) && u.x.find(u.list, cert.Issuer, cert.SerialNumber) == nil
 		})
 	}
 	// What a delta list revokes counts whether or not it can be combined with
@@ -747,9 +788,7 @@ func (e *engine) fromCRLs(v *evidence, used *[2]int, n, issuer, anchor *node, de
 		switch {
 		case !fresh:
 			v.note("a CRL is not current")
-		// RFC 5280 3.3: a list issued after a certificate expired need not
-		// list it, so it shows nothing.
-		case !u.revokeOnly && (!u.self || delegatesToItself(n)) && v.covers(u.list.ThisUpdate) && !u.list.ThisUpdate.After(cert.NotAfter):
+		case !u.revokeOnly && (!u.self || delegatesToItself(n)) && v.covers(u.list.ThisUpdate) && speaksOf(u.list.ThisUpdate, u.x.keptFrom, cert.NotAfter):
 			if covered&^v.reasons != 0 {
 				v.used(u)
 				for _, d := range applied {
@@ -1137,7 +1176,7 @@ func (e *engine) fromOCSP(v *evidence, used *[2]int, n, issuer, anchor *node, de
 						v.note("an OCSP responder is not valid at the reference time")
 					case !fresh:
 						v.note("an OCSP response is not current")
-					case s.ThisUpdate.After(n.cert.NotAfter):
+					case !speaksOf(s.ThisUpdate, keptFrom(s.Extensions, oidArchiveCutoff), n.cert.NotAfter):
 						// As with a list: an expired certificate may be forgotten.
 						v.note("an OCSP response was made after the certificate expired")
 					case v.covers(s.ThisUpdate):

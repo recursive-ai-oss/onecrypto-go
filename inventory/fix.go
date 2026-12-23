@@ -89,10 +89,10 @@ type Request struct {
 	Recipients []string
 
 	// Password opens the protected keys that are read.
-	Password []byte
+	Password []byte `json:"-"`
 	// NewPassphrase protects the private keys that are written. Without it, a
 	// key that replaces a protected one is protected with Password.
-	NewPassphrase []byte
+	NewPassphrase []byte `json:"-"`
 	// AllowUnencryptedKey writes a new private key in the clear although no
 	// NewPassphrase is given and the one it replaces was protected, or is not
 	// at hand: reissuing from a certificate or request, or making a new
@@ -120,6 +120,13 @@ type Request struct {
 	// listed says that FixAll chose Path, not the caller.
 	listed bool
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Request) String() string { return "inventory.Request" }
+
+// GoString does the same for %#v.
+func (v Request) GoString() string { return v.String() }
 
 // Failure says why a fix was refused.
 type Failure string

@@ -296,6 +296,13 @@ type Request struct {
 	Replaces string
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Request) String() string { return "acme.Request" }
+
+// GoString does the same for %#v.
+func (v Request) GoString() string { return v.String() }
+
 // Result is an issued certificate. The chain is not validated.
 type Result struct {
 	Chain      Chain

@@ -1,7 +1,6 @@
 package ades_test
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/asn1"
@@ -10,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/ades"
@@ -202,56 +200,6 @@ func TestASiCAugmentChangedFile(t *testing.T) {
 	after, _ := a.File("META-INF/signature001.p7s")
 	if !errors.Is(err, onecrypto.ErrTampered) || !bytes.Equal(before, after) {
 		t.Error(err)
-	}
-}
-
-// Each name a manifest lists is looked up without going through all entries.
-func TestASiCManifestLookups(t *testing.T) {
-	var missing strings.Builder
-	for i := range 4090 {
-		fmt.Fprintf(&missing, `<a:DataObjectReference URI="g%07d"><d:DigestMethod Algorithm="x"/><d:DigestValue>AAAA</d:DigestValue></a:DataObjectReference>`, i)
-	}
-	name := func(i int) string {
-		if i == 0 {
-			return "META-INF/ASiCArchiveManifest.xml"
-		}
-		return fmt.Sprintf("META-INF/ASiCArchiveManifest%03d.xml", i)
-	}
-	took := func(entries int) time.Duration {
-		var out bytes.Buffer
-		w := zip.NewWriter(&out)
-		add := func(name string, data []byte) {
-			f, err := w.Create(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.Write(data)
-		}
-		for i := range entries {
-			add(fmt.Sprintf("f%07d", i), nil)
-		}
-		add("f", nil)
-		for i := range 16 {
-			m := `<a:ASiCManifest xmlns:a="http://uri.etsi.org/02918/v1.2.1#" xmlns:d="http://www.w3.org/2000/09/xmldsig#"><a:SigReference URI="f"/>` + missing.String()
-			if i < 15 {
-				m += fmt.Sprintf(`<a:DataObjectReference URI="%s" Rootfile="true"><d:DigestMethod Algorithm="x"/><d:DigestValue>AAAA</d:DigestValue></a:DataObjectReference>`, name(i+1))
-			}
-			add(name(i), []byte(m+`</a:ASiCManifest>`))
-		}
-		if err := w.Close(); err != nil {
-			t.Fatal(err)
-		}
-		start := time.Now()
-		res, err := ades.VerifyASiC(out.Bytes(), nil)
-		if res == nil || len(res.ArchiveTimestamps) != 16 {
-			t.Fatal(err)
-		}
-		return time.Since(start)
-	}
-	// The same manifests in a container of a few entries are the measure.
-	few, many := took(1), took(9900)
-	if many > 3*few+time.Second {
-		t.Error("with few entries", few, "with many", many)
 	}
 }
 

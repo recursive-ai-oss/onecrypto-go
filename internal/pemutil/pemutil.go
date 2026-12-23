@@ -75,6 +75,21 @@ func Text(data []byte) []byte {
 // Decode is [pem.Decode] for the whole of a file: a binary file holds no block.
 func Decode(data []byte) (*pem.Block, []byte) { return pem.Decode(Text(data)) }
 
+// Sole returns the block of a file that is one PEM block with only white space
+// around it: the form of a message that is used as a whole. A file with a
+// damaged block, a second block, headers (RFC 7468 2 has none) or other text
+// gives an error matching onecrypto.ErrFormat.
+func Sole(data []byte) (*pem.Block, error) {
+	s := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\ufeff")))
+	// With one BEGIN line the decoder cannot skip a damaged block for another.
+	if bytes.HasPrefix(s, begin) && bytes.Count(s, begin) == 1 {
+		if b, rest := pem.Decode(s); b != nil && len(b.Headers) == 0 && len(bytes.TrimSpace(rest)) == 0 {
+			return b, nil
+		}
+	}
+	return nil, errs.New(errs.ErrFormat, "onecrypto: a PEM message file is one block with only white space around it; this one has a damaged block, another block, headers or other text")
+}
+
 // sequence reports whether data is one SEQUENCE from its first octet to its
 // last, white space aside (X.690 8.1). It catches a DER file all of whose
 // octets happen to be printable.

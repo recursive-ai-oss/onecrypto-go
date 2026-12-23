@@ -15,6 +15,7 @@ import (
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
+	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/slhdsa"
 	"recursiveai.org/go/onecrypto/x448"
 )
@@ -334,6 +335,13 @@ func Generate(opts *GenerateOptions) (*Certificate, error) {
 		return nil, err
 	}
 	if _, err := writableKey(public, edit.Policy, edit.Time); err != nil {
+		// CNSA 2.0 signs with ML-DSA-87, which RFC 9980 has only together with
+		// Ed448. Nothing is chosen for the caller: the zero Type is Curve25519,
+		// so leaving it unset cannot be told from naming it, and the other type
+		// makes a version 6 key.
+		if o.PrimaryKey == nil && o.Type != MLDSA87Ed448 && edit.Policy.NewSignature == policy.MLDSA87 {
+			err = errs.Wrap(errs.ErrPolicy, "openpgp: this policy does not take the key type; set GenerateOptions.Type to MLDSA87Ed448 (RFC 9980)", err)
+		}
 		return nil, err
 	}
 	e := &editor{o: edit, key: &signing{key: &Key{Public: public}, signer: primary.signer}}

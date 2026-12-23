@@ -74,8 +74,8 @@ func TestNoPEMInsideBinary(t *testing.T) {
 		SignerCertificate: put(t, dir, "org.pem", org.cert.PEM()), SignerKey: put(t, dir, "org.key", keyPEM(t, org.key, "")),
 		VerifyCertificates: []string{put(t, dir, "alice.pem", alice.cert.PEM())}}
 	refused(t, dir, q, InvalidOriginal)
-	// Text before the block leaves the file a PEM file.
-	q.Path = put(t, dir, "inner.pem", append([]byte("Message of 1 June:\n"), inner...))
+	// The block by itself is a message file.
+	q.Path = put(t, dir, "inner.pem", inner)
 	fix(t, q)
 
 	// The same for the certificate that is reissued.
@@ -341,4 +341,33 @@ func TestReissueACMEReport(t *testing.T) {
 	if report := strings.Join(r.Report, "\n"); !strings.Contains(report, "the names are too long") {
 		t.Fatal(report)
 	}
+}
+
+// A message file is signed again as a whole or not at all.
+func TestMessageFileIsOneBlock(t *testing.T) {
+	dir := t.TempDir()
+	alice := issue(t, "alice", nil, false)
+	org := issue(t, "organisation", nil, false)
+	m, err := cms.SignBytes([]byte("pay 100\n"), []cms.Signer{signer(t, alice)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := string(pem.EncodeToMemory(&pem.Block{Type: "CMS", Bytes: m}))
+	q := Request{Verb: ReSign, Replace: true,
+		SignerCertificate: put(t, dir, "org.pem", org.cert.PEM()), SignerKey: put(t, dir, "org.key", keyPEM(t, org.key, "")),
+		VerifyCertificates: []string{put(t, dir, "alice.pem", alice.cert.PEM())}}
+	damaged := strings.Replace(block, "-----BEGIN CMS-----\n", "-----BEGIN CMS-----\n!\n", 1)
+	for name, file := range map[string]string{
+		"quoted":  "From: stranger@example.org\n\nSee below.\n" + block,
+		"before":  "a comment\n" + block,
+		"after":   block + "and more\n",
+		"twice":   block + block,
+		"damaged": damaged + block,
+		"headers": strings.Replace(block, "-----BEGIN CMS-----\n", "-----BEGIN CMS-----\nComment: x\n\n", 1),
+	} {
+		q.Path = put(t, dir, name+".pem", []byte(file))
+		refused(t, dir, q, UnsupportedInput)
+	}
+	q.Path = put(t, dir, "spaced.pem", []byte("\ufeff\r\n \n"+block+"\n\t\n"))
+	fix(t, q)
 }

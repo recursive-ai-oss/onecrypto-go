@@ -32,6 +32,13 @@ type Config struct {
 	Fetcher    *online.Fetcher
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Config) String() string { return "acme.Config" }
+
+// GoString does the same for %#v.
+func (v Config) GoString() string { return v.String() }
+
 // Certificate is an issued certificate with its keys. Keep both keys: Key
 // serves the certificate, AccountKey renews and revokes it. Both are secret.
 type Certificate struct {
@@ -40,6 +47,13 @@ type Certificate struct {
 	Key        crypto.Signer `json:"-"`
 	AccountKey crypto.Signer `json:"-"`
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Certificate) String() string { return "acme.Certificate" }
+
+// GoString does the same for %#v.
+func (v Certificate) GoString() string { return v.String() }
 
 // GetCertificate makes keys, registers the account, proves control of the
 // names through the solver and returns the certificate. The chain is not
