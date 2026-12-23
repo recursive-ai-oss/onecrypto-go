@@ -108,11 +108,11 @@ func TestPQSign(t *testing.T) {
 	}
 	for name, key := range map[string]crypto.Signer{
 		"ML-DSA-65":    must(mldsa.GenerateKey(mldsa.MLDSA65())),
-		"SLH-DSA":      must(slhdsa.GenerateKey(nil, slhdsa.SHAKE_128f)),
+		"SLH-DSA":      must(slhdsa.GenerateKey(slhdsa.SHAKE_128f)),
 		"composite":    must(composite.GenerateKey(composite.MLDSA87_Ed448_SHAKE256)),
 		"composite EC": must(composite.GenerateKey(composite.MLDSA65_ECDSA_P256_SHA512)),
 		"HSS": must(lms.GenerateHSSKey(nil, []lms.Params{{Type: lms.SHA256_M32_H5, OTS: lms.SHA256_N32_W8}},
-			lms.NewMemoryStore(0))),
+			lms.NewVolatileStore(0))),
 	} {
 		leaf, root := pqCertificate(t, key.Public(), x509.KeyUsageDigitalSignature)
 		opts := &cms.VerifyOptions{PKIXRoots: []*pkix.Certificate{root}}

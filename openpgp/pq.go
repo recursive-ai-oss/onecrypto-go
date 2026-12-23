@@ -9,6 +9,7 @@ import (
 	"crypto"
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha3"
 	"io"
 	"slices"
@@ -596,7 +597,14 @@ func generatePostQuantum(t KeyType, encrypt bool, random io.Reader) (*newKey, er
 	default:
 		return nil, errs.New(errs.ErrPolicy, "openpgp: an encryption key type cannot sign")
 	}
-	k, err := slhdsa.GenerateKey(random, slhdsaSet(a))
+	slhSeed := make([]byte, slhdsaSet(a).SeedSize())
+	if random == nil {
+		random = rand.Reader
+	}
+	if _, err := io.ReadFull(random, slhSeed); err != nil {
+		return nil, err
+	}
+	k, err := slhdsa.NewPrivateKey(slhdsaSet(a), slhSeed)
 	if err != nil {
 		return nil, err
 	}

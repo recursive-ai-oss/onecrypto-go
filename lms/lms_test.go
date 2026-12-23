@@ -60,7 +60,7 @@ func TestKeyGenVectors(t *testing.T) {
 			p := Params{
 				Type(uint32(v.PublicKey[3])), OTSType(uint32(v.PublicKey[7])),
 			}
-			k, err := NewPrivateKey(p, v.Seed, v.I, &MemoryStore{})
+			k, err := NewPrivateKey(p, v.Seed, v.I, &VolatileStore{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -144,7 +144,7 @@ func TestBadKeys(t *testing.T) {
 		{small, 31, 16, errs.ErrFormat},
 		{small, 32, 15, errs.ErrFormat},
 	} {
-		if _, err := NewPrivateKey(c.params, make([]byte, c.seed), make([]byte, c.id), &MemoryStore{}); !errors.Is(err, c.want) {
+		if _, err := NewPrivateKey(c.params, make([]byte, c.seed), make([]byte, c.id), &VolatileStore{}); !errors.Is(err, c.want) {
 			t.Errorf("%v: %v", c, err)
 		}
 	}
@@ -155,11 +155,11 @@ func TestBadKeys(t *testing.T) {
 	for range 3 {
 		deep = append(deep, Params{SHA256_M32_H25, SHA256_N32_W8})
 	}
-	if _, err := NewHSSPrivateKey(deep, make([]byte, 32), make([]byte, 16), &MemoryStore{}); !errors.Is(err, errs.ErrUnsupported) {
+	if _, err := NewHSSPrivateKey(deep, make([]byte, 32), make([]byte, 16), &VolatileStore{}); !errors.Is(err, errs.ErrUnsupported) {
 		t.Errorf("height 75: %v", err)
 	}
 	for _, n := range []int{0, 9} {
-		if _, err := GenerateHSSKey(nil, make([]Params, n), &MemoryStore{}); !errors.Is(err, errs.ErrUnsupported) {
+		if _, err := GenerateHSSKey(nil, make([]Params, n), &VolatileStore{}); !errors.Is(err, errs.ErrUnsupported) {
 			t.Errorf("%d levels: %v", n, err)
 		}
 	}
@@ -167,7 +167,7 @@ func TestBadKeys(t *testing.T) {
 
 // Every leaf signs once, in order, across the cached subtrees.
 func TestEveryLeaf(t *testing.T) {
-	k := newKey(t, &MemoryStore{})
+	k := newKey(t, &VolatileStore{})
 	for i := range 32 {
 		sig, err := k.Sign(nil, []byte("m"), nil)
 		if err != nil {
@@ -189,7 +189,7 @@ func TestEveryLeaf(t *testing.T) {
 // failing is a caller's store that can break in each of the ways a real one
 // can.
 type failing struct {
-	MemoryStore
+	VolatileStore
 	load, swap, refuse bool
 	back               uint64
 }
@@ -200,7 +200,7 @@ func (f *failing) Load() ([32]byte, uint64, error) {
 	if f.load {
 		return [32]byte{}, 0, errDisk
 	}
-	owner, next, err := f.MemoryStore.Load()
+	owner, next, err := f.VolatileStore.Load()
 	return owner, next - f.back, err
 }
 
@@ -208,7 +208,7 @@ func (f *failing) CompareAndSwap(owner [32]byte, old, next uint64) (bool, error)
 	if f.refuse {
 		return false, nil
 	}
-	ok, err := f.MemoryStore.CompareAndSwap(owner, old, next)
+	ok, err := f.VolatileStore.CompareAndSwap(owner, old, next)
 	if f.swap {
 		// The write happened, but the store cannot say so.
 		return ok, errDisk
@@ -250,7 +250,7 @@ func TestFailingStore(t *testing.T) {
 }
 
 func TestReservationAndImport(t *testing.T) {
-	store := &MemoryStore{}
+	store := &VolatileStore{}
 	k := newKey(t, store)
 	k.SetReservation(4)
 	sig, err := k.Sign(nil, []byte("m"), nil)
@@ -272,7 +272,7 @@ func TestReservationAndImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []Store{store, &MemoryStore{}} {
+	for _, s := range []Store{store, &VolatileStore{}} {
 		imported, err := ImportPrivateKey(data, s)
 		if err != nil {
 			t.Fatal(err)
@@ -283,16 +283,16 @@ func TestReservationAndImport(t *testing.T) {
 		}
 	}
 	for n := range len(data) {
-		if _, err := ImportPrivateKey(data[:n], &MemoryStore{}); !errors.Is(err, errs.ErrFormat) {
+		if _, err := ImportPrivateKey(data[:n], &VolatileStore{}); !errors.Is(err, errs.ErrFormat) {
 			t.Fatalf("cut to %d: %v", n, err)
 		}
 	}
-	if _, err := ImportHSSPrivateKey(data, &MemoryStore{}); !errors.Is(err, errs.ErrFormat) {
+	if _, err := ImportHSSPrivateKey(data, &VolatileStore{}); !errors.Is(err, errs.ErrFormat) {
 		t.Fatalf("LMS export as HSS: %v", err)
 	}
 	beyond := bytes.Clone(data)
 	beyond[len(beyond)-1] = 33
-	if _, err := ImportPrivateKey(beyond, &MemoryStore{}); !errors.Is(err, errs.ErrFormat) {
+	if _, err := ImportPrivateKey(beyond, &VolatileStore{}); !errors.Is(err, errs.ErrFormat) {
 		t.Fatalf("state beyond capacity: %v", err)
 	}
 	if s := fmt.Sprintf("%v %#v", k, *k); strings.Contains(s, "seed") {
@@ -301,7 +301,7 @@ func TestReservationAndImport(t *testing.T) {
 }
 
 func TestForeignStore(t *testing.T) {
-	store := &MemoryStore{}
+	store := &VolatileStore{}
 	if _, err := newKey(t, store).Sign(nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestForeignStore(t *testing.T) {
 	}
 	// The same top tree with another level below numbers leaves differently.
 	levels := []Params{small, small}
-	shared := &MemoryStore{}
+	shared := &VolatileStore{}
 	for i, second := range []OTSType{SHA256_N32_W8, SHA256_N32_W4} {
 		levels[1].OTS = second
 		k, err := NewHSSPrivateKey(levels, make([]byte, 32), make([]byte, 16), shared)
@@ -329,7 +329,7 @@ func TestForeignStore(t *testing.T) {
 }
 
 func TestHSS(t *testing.T) {
-	store := &MemoryStore{next: 31}
+	store := &VolatileStore{next: 31}
 	levels := []Params{small, small}
 	k, err := NewHSSPrivateKey(levels, make([]byte, 32), make([]byte, 16), store)
 	if err != nil {
@@ -468,7 +468,7 @@ func FuzzVerify(f *testing.F) {
 
 // Only the parser: building the key of a parsed export can take hours.
 func FuzzParseExport(f *testing.F) {
-	data, err := newKey(f, &MemoryStore{}).Export()
+	data, err := newKey(f, &VolatileStore{}).Export()
 	if err != nil {
 		f.Fatal(err)
 	}

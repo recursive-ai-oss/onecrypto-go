@@ -77,7 +77,7 @@ func TestVerifyVectors(t *testing.T) {
 // XMSS^MT signs across a change of lower tree, and its state rules are those
 // of XMSS.
 func TestMT(t *testing.T) {
-	store := lms.NewMemoryStore(31)
+	store := lms.NewVolatileStore(31)
 	seeds := make([]byte, 24)
 	k, err := NewMTPrivateKey(MT_SHA2_20_4_192, seeds, seeds, seeds, store)
 	if err != nil {
@@ -102,7 +102,7 @@ func TestMT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := lms.NewMemoryStore(0)
+	other := lms.NewVolatileStore(0)
 	again, err := ImportMTPrivateKey(data, other)
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestMT(t *testing.T) {
 	if _, err := ImportPrivateKey(data, other); !errors.Is(err, errs.ErrFormat) {
 		t.Fatalf("XMSS^MT export as XMSS: %v", err)
 	}
-	full, err := NewMTPrivateKey(MT_SHA2_20_4_192, seeds, seeds, seeds, lms.NewMemoryStore(1<<20))
+	full, err := NewMTPrivateKey(MT_SHA2_20_4_192, seeds, seeds, seeds, lms.NewVolatileStore(1<<20))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,16 +124,16 @@ func TestMT(t *testing.T) {
 
 func TestBadKeys(t *testing.T) {
 	b := make([]byte, 32)
-	if _, err := NewPrivateKey(SHA2_10_256, b, b, b[:31], &lms.MemoryStore{}); !errors.Is(err, errs.ErrFormat) {
+	if _, err := NewPrivateKey(SHA2_10_256, b, b, b[:31], &lms.VolatileStore{}); !errors.Is(err, errs.ErrFormat) {
 		t.Errorf("short seed: %v", err)
 	}
 	if _, err := NewPrivateKey(SHA2_10_256, b, b, b, nil); !errors.Is(err, lms.ErrState) {
 		t.Errorf("no store: %v", err)
 	}
-	if _, err := GenerateKey(nil, 0, &lms.MemoryStore{}); !errors.Is(err, errs.ErrUnsupported) {
+	if _, err := GenerateKey(nil, 0, &lms.VolatileStore{}); !errors.Is(err, errs.ErrUnsupported) {
 		t.Errorf("no set: %v", err)
 	}
-	if _, err := GenerateMTKey(nil, 57, &lms.MemoryStore{}); !errors.Is(err, errs.ErrUnsupported) {
+	if _, err := GenerateMTKey(nil, 57, &lms.VolatileStore{}); !errors.Is(err, errs.ErrUnsupported) {
 		t.Errorf("unknown set: %v", err)
 	}
 }

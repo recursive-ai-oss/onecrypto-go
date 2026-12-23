@@ -16,22 +16,23 @@ import (
 // protocol asks for the other.
 type PreHash uint8
 
-// The pre-hash functions. SHAKE128 has a 32-byte and SHAKE256 a 64-byte digest.
+// The pre-hash functions. PreHashSHAKE128 has a 32-byte and PreHashSHAKE256 a 64-byte digest.
 // FIPS 204 asks for a hash at least as strong as the parameter set; this is not
 // enforced, so that existing signatures can be verified.
 const (
-	SHA224 PreHash = iota + 1
-	SHA256
-	SHA384
-	SHA512
-	SHA512_224
-	SHA512_256
-	SHA3_224
-	SHA3_256
-	SHA3_384
-	SHA3_512
-	SHAKE128
-	SHAKE256
+	Pure PreHash = iota
+	PreHashSHA224
+	PreHashSHA256
+	PreHashSHA384
+	PreHashSHA512
+	PreHashSHA512_224
+	PreHashSHA512_256
+	PreHashSHA3_224
+	PreHashSHA3_256
+	PreHashSHA3_384
+	PreHashSHA3_512
+	PreHashSHAKE128
+	PreHashSHAKE256
 )
 
 // preHashes holds, by PreHash, the name, digest size and the last byte of the
@@ -41,13 +42,13 @@ var preHashes = [...]struct {
 	size int
 	oid  byte
 }{
-	SHA224: {"SHA2-224", 28, 4}, SHA256: {"SHA2-256", 32, 1}, SHA384: {"SHA2-384", 48, 2},
-	SHA512: {"SHA2-512", 64, 3}, SHA512_224: {"SHA2-512/224", 28, 5}, SHA512_256: {"SHA2-512/256", 32, 6},
-	SHA3_224: {"SHA3-224", 28, 7}, SHA3_256: {"SHA3-256", 32, 8}, SHA3_384: {"SHA3-384", 48, 9},
-	SHA3_512: {"SHA3-512", 64, 10}, SHAKE128: {"SHAKE-128", 32, 11}, SHAKE256: {"SHAKE-256", 64, 12},
+	PreHashSHA224: {"SHA2-224", 28, 4}, PreHashSHA256: {"SHA2-256", 32, 1}, PreHashSHA384: {"SHA2-384", 48, 2},
+	PreHashSHA512: {"SHA2-512", 64, 3}, PreHashSHA512_224: {"SHA2-512/224", 28, 5}, PreHashSHA512_256: {"SHA2-512/256", 32, 6},
+	PreHashSHA3_224: {"SHA3-224", 28, 7}, PreHashSHA3_256: {"SHA3-256", 32, 8}, PreHashSHA3_384: {"SHA3-384", 48, 9},
+	PreHashSHA3_512: {"SHA3-512", 64, 10}, PreHashSHAKE128: {"SHAKE-128", 32, 11}, PreHashSHAKE256: {"SHAKE-256", 64, 12},
 }
 
-func (h PreHash) valid() bool { return h >= SHA224 && h <= SHAKE256 }
+func (h PreHash) valid() bool { return h >= PreHashSHA224 && h <= PreHashSHAKE256 }
 
 // String returns the name of the hash, such as "SHA2-256" or "SHAKE-128".
 func (h PreHash) String() string {
@@ -69,39 +70,39 @@ func (h PreHash) Size() int {
 // verified. It returns nil for a value that names no hash.
 func (h PreHash) Digest(message []byte) []byte {
 	switch h {
-	case SHA224:
+	case PreHashSHA224:
 		s := sha256.Sum224(message)
 		return s[:]
-	case SHA256:
+	case PreHashSHA256:
 		s := sha256.Sum256(message)
 		return s[:]
-	case SHA384:
+	case PreHashSHA384:
 		s := sha512.Sum384(message)
 		return s[:]
-	case SHA512:
+	case PreHashSHA512:
 		s := sha512.Sum512(message)
 		return s[:]
-	case SHA512_224:
+	case PreHashSHA512_224:
 		s := sha512.Sum512_224(message)
 		return s[:]
-	case SHA512_256:
+	case PreHashSHA512_256:
 		s := sha512.Sum512_256(message)
 		return s[:]
-	case SHA3_224:
+	case PreHashSHA3_224:
 		s := sha3.Sum224(message)
 		return s[:]
-	case SHA3_256:
+	case PreHashSHA3_256:
 		s := sha3.Sum256(message)
 		return s[:]
-	case SHA3_384:
+	case PreHashSHA3_384:
 		s := sha3.Sum384(message)
 		return s[:]
-	case SHA3_512:
+	case PreHashSHA3_512:
 		s := sha3.Sum512(message)
 		return s[:]
-	case SHAKE128:
+	case PreHashSHAKE128:
 		return sha3.SumSHAKE128(message, 32)
-	case SHAKE256:
+	case PreHashSHAKE256:
 		return sha3.SumSHAKE256(message, 64)
 	}
 	return nil

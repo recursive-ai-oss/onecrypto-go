@@ -55,28 +55,28 @@ var (
 	ErrState = hbsstate.ErrState
 )
 
-// MemoryStore is a [Store] in memory. It is for tests and for keys that live no
+// VolatileStore is a [Store] in memory. It is for tests and for keys that live no
 // longer than the process: a key made again from the same seed with a new
-// MemoryStore reuses leaves, which breaks the key. The zero value starts at
+// VolatileStore reuses leaves, which breaks the key. The zero value starts at
 // leaf 0.
-type MemoryStore struct {
+type VolatileStore struct {
 	mu    sync.Mutex
 	owner [32]byte
 	next  uint64
 }
 
-// NewMemoryStore returns a store whose first unreserved leaf is next.
-func NewMemoryStore(next uint64) *MemoryStore { return &MemoryStore{next: next} }
+// NewVolatileStore returns a store whose first unreserved leaf is next.
+func NewVolatileStore(next uint64) *VolatileStore { return &VolatileStore{next: next} }
 
 // Load implements [Store].
-func (s *MemoryStore) Load() ([32]byte, uint64, error) {
+func (s *VolatileStore) Load() ([32]byte, uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.owner, s.next, nil
 }
 
 // CompareAndSwap implements [Store].
-func (s *MemoryStore) CompareAndSwap(owner [32]byte, old, next uint64) (bool, error) {
+func (s *VolatileStore) CompareAndSwap(owner [32]byte, old, next uint64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.next != old || s.owner != ([32]byte{}) && s.owner != owner {

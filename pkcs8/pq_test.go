@@ -69,7 +69,7 @@ func TestMLKeyForms(t *testing.T) {
 }
 
 func TestSLHDSA(t *testing.T) {
-	key, err := slhdsa.GenerateKey(nil, slhdsa.SHA2_128f)
+	key, err := slhdsa.GenerateKey(slhdsa.SHA2_128f)
 	if err != nil {
 		t.Fatal(err)
 	}

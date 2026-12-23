@@ -27,7 +27,7 @@ func TestPHC(t *testing.T) {
 	if s, err := h.Encode(); err != nil || s != referencePHC {
 		t.Fatal(s, err)
 	}
-	if err := (Limits{MaxMemory: 1024}).Verify(h, []byte("password")); !errors.Is(err, errs.ErrLimit) {
+	if err := (Limits{MaxMemory: 1024}).VerifyPHC(h, []byte("password")); !errors.Is(err, errs.ErrLimit) {
 		t.Fatal(err)
 	}
 	for i := range len(referencePHC) {
@@ -76,7 +76,7 @@ func FuzzParsePHC(f *testing.F) {
 
 func ExampleHashPassword() {
 	// A deliberately small cost, so that the example runs quickly.
-	stored, err := HashPassword([]byte("correct horse"), Params{Passes: 1, Memory: 64, Lanes: 1})
+	stored, err := HashPassword([]byte("correct horse"), Params{Passes: 1, Memory: 64, Lanes: 1}, nil)
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -97,4 +97,19 @@ func ExampleParsePHC() {
 	h, err := ParsePHC(referencePHC)
 	fmt.Println(h.Params.Mode, h.Params.Memory, h.Params.Passes, h.Params.Lanes, err)
 	// Output: argon2i 65536 2 1 <nil>
+}
+
+func TestHashOptions(t *testing.T) {
+	l := Limits{}
+	stored, err := l.HashPassword([]byte("p"), Params{Passes: 1, Memory: 64, Lanes: 1}, &HashOptions{SaltLength: 24, HashLength: 48})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := ParsePHC(stored)
+	if err != nil || len(h.Salt) != 24 || len(h.Hash) != 48 {
+		t.Fatal(stored, err)
+	}
+	if err := l.Verify(stored, []byte("p")); err != nil {
+		t.Fatal(err)
+	}
 }

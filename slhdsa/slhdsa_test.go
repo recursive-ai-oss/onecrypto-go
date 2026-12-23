@@ -75,7 +75,7 @@ func message(v vector) ([]byte, *Options) {
 			o.PreHash = PreHash(i)
 		}
 	}
-	return o.PreHash.Sum(v.Message), o
+	return o.PreHash.Digest(v.Message), o
 }
 
 func TestKeyGenVectors(t *testing.T) {
@@ -138,7 +138,7 @@ func TestRejects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := GenerateKey(nil, SHA2_128f)
+	other, err := GenerateKey(SHA2_128f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestRejects(t *testing.T) {
 	tampered("message", pk, []byte("massage"), sig, nil)
 	tampered("key", other.PublicKey(), msg, sig, nil)
 	tampered("context", pk, msg, sig, &Options{Context: "c"})
-	tampered("pre-hash", pk, PreHashSHA256.Sum(msg), sig, &Options{PreHash: PreHashSHA256})
+	tampered("pre-hash", pk, PreHashSHA256.Digest(msg), sig, &Options{PreHash: PreHashSHA256})
 
 	long := &Options{Context: strings.Repeat("c", 256)}
 	if _, err := k.Sign(nil, msg, long); !errors.Is(err, errs.ErrFormat) {

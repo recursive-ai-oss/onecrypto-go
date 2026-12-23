@@ -65,7 +65,7 @@ type acvp struct {
 
 func preHash(t *testing.T, name string) mldsa.PreHash {
 	t.Helper()
-	for h := mldsa.SHA224; h <= mldsa.SHAKE256; h++ {
+	for h := mldsa.PreHashSHA224; h <= mldsa.PreHashSHAKE256; h++ {
 		if h.String() == name {
 			return h
 		}
@@ -286,13 +286,13 @@ func TestNegative(t *testing.T) {
 		tampered("wrong key", other.PublicKey(), message, sig, nil)
 		tampered("wrong message", pk, []byte("massage"), sig, nil)
 		tampered("wrong context", pk, message, sig, &mldsa.Options{Context: "x"})
-		tampered("pre-hash", pk, mldsa.SHA512.Digest(message), sig, &mldsa.Options{PreHash: mldsa.SHA512})
+		tampered("pre-hash", pk, mldsa.PreHashSHA512.Digest(message), sig, &mldsa.Options{PreHash: mldsa.PreHashSHA512})
 
 		long := strings.Repeat("x", 256)
 		if _, err := sk.Sign(nil, message, &mldsa.Options{Context: long}); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Errorf("%s: long context: %v", p, err)
 		}
-		if _, err := sk.Sign(nil, message, &mldsa.Options{PreHash: mldsa.SHA256}); !errors.Is(err, onecrypto.ErrFormat) {
+		if _, err := sk.Sign(nil, message, &mldsa.Options{PreHash: mldsa.PreHashSHA256}); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Errorf("%s: not a digest: %v", p, err)
 		}
 		if _, err := sk.Sign(nil, message, crypto.SHA256); !errors.Is(err, onecrypto.ErrUnsupported) {

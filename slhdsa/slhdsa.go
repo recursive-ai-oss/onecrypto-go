@@ -151,9 +151,9 @@ var preHashes = [...]struct {
 	PreHashSHAKE256:   {12, 64, 0},
 }
 
-// Sum returns the digest of message under h, which is what [PrivateKey.Sign]
+// Digest returns the digest of message under h, which is what [PrivateKey.Sign]
 // and [Verify] take when Options.PreHash is h. For Pure it returns nil.
-func (h PreHash) Sum(message []byte) []byte {
+func (h PreHash) Digest(message []byte) []byte {
 	var d hash.Hash
 	switch h {
 	case PreHashSHA224:
@@ -197,7 +197,7 @@ type Options struct {
 	// at most MaxContextSize bytes.
 	Context string
 	// PreHash selects HashSLH-DSA. The message is then its digest under this
-	// function (see [PreHash.Sum]).
+	// function (see [PreHash.Digest]).
 	PreHash PreHash
 	// Deterministic signs without fresh randomness, so the same key and
 	// message give the same signature. Hedged signing, the default, resists
@@ -375,19 +375,14 @@ type PrivateKey struct {
 	b   []byte // SK.seed || SK.prf || PK.seed || PK.root
 }
 
-// GenerateKey makes a key from random, or from crypto/rand if random is nil.
-// Passing a reader is meant for tests.
-func GenerateKey(random io.Reader, set ParameterSet) (*PrivateKey, error) {
+// GenerateKey makes a key from crypto/rand. For a key that is the same every
+// time, as in tests, use [NewPrivateKey].
+func GenerateKey(set ParameterSet) (*PrivateKey, error) {
 	if set.params() == nil {
 		return nil, errs.New(errs.ErrUnsupported, "slhdsa: unknown parameter set")
 	}
-	if random == nil {
-		random = rand.Reader
-	}
 	seed := make([]byte, set.SeedSize())
-	if _, err := io.ReadFull(random, seed); err != nil {
-		return nil, err
-	}
+	rand.Read(seed)
 	return NewPrivateKey(set, seed)
 }
 

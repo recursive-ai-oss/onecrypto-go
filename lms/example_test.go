@@ -41,7 +41,7 @@ func Example() {
 func Example_hss() {
 	tree := lms.Params{Type: lms.SHA256_M32_H5, OTS: lms.SHA256_N32_W8}
 	// A memory store suits only a key that dies with the process.
-	key, err := lms.GenerateHSSKey(nil, []lms.Params{tree, tree}, &lms.MemoryStore{})
+	key, err := lms.GenerateHSSKey(nil, []lms.Params{tree, tree}, &lms.VolatileStore{})
 	if err != nil {
 		panic(err)
 	}

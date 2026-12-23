@@ -163,18 +163,30 @@ func ParsePHC(s string) (*PHC, error) {
 	return h, nil
 }
 
-// HashPassword hashes password with a fresh random salt and returns the PHC
-// string, under the default limits. See [Limits.HashPassword].
-func HashPassword(password []byte, p Params) (string, error) {
-	return Limits{}.HashPassword(password, p, 0, 0)
+// HashOptions sizes what [HashPassword] makes. A nil pointer, like the zero
+// value, means a salt of 16 bytes and a hash of 32.
+type HashOptions struct {
+	SaltLength int
+	HashLength int
 }
 
-// HashPassword hashes password with a fresh salt of saltLen bytes from
-// crypto/rand into hashLen bytes and returns the PHC string. Zero means 16 and
-// 32. The cost in p has no default: RFC 9106 4 recommends Passes 1, Memory 2
-// GiB and Lanes 4, or where memory is scarce Passes 3, Memory 64 MiB and Lanes
-// 4. A secret in p is used and not stored, and must be given to verify.
-func (l Limits) HashPassword(password []byte, p Params, saltLen, hashLen int) (string, error) {
+// HashPassword hashes password with a fresh random salt and returns the PHC
+// string, under the default limits. See [Limits.HashPassword].
+func HashPassword(password []byte, p Params, opts *HashOptions) (string, error) {
+	return Limits{}.HashPassword(password, p, opts)
+}
+
+// HashPassword hashes password with a fresh salt from crypto/rand and returns
+// the PHC string. The cost in p has no default: RFC 9106 4 recommends Passes 1,
+// Memory 2 GiB and Lanes 4, or where memory is scarce Passes 3, Memory 64 MiB
+// and Lanes 4. A secret in p is used and not stored, and must be given to
+// verify.
+func (l Limits) HashPassword(password []byte, p Params, opts *HashOptions) (string, error) {
+	var o HashOptions
+	if opts != nil {
+		o = *opts
+	}
+	saltLen, hashLen := o.SaltLength, o.HashLength
 	if saltLen == 0 {
 		saltLen = defaultSaltLen
 	}
@@ -196,12 +208,23 @@ func (l Limits) HashPassword(password []byte, p Params, saltLen, hashLen int) (s
 	return h.Encode()
 }
 
-// Verify computes the hash of password with the parameters and salt of h and
+// Verify checks password against a PHC string. It returns [ErrMismatch] for a
+// wrong password, and as [Limits.VerifyPHC] does otherwise.
+func (l Limits) Verify(phc string, password []byte) error {
+	h, err := ParsePHC(phc)
+	if err != nil {
+		return err
+	}
+	return l.VerifyPHC(h, password)
+}
+
+// VerifyPHC computes the hash of password with the parameters and salt of h and
 // compares it in constant time, returning nil if they match and [ErrMismatch]
 // if not. Parameters above a limit are a [*LimitError], found before anything
 // is allocated: h may come from someone who wants the check to be expensive.
-// A hash made with a secret needs it set in h.Params.
-func (l Limits) Verify(h *PHC, password []byte) error {
+// A hash made with a secret needs it set in h.Params, as [ParsePHC] cannot
+// know it.
+func (l Limits) VerifyPHC(h *PHC, password []byte) error {
 	sum, err := l.Key(password, h.Salt, h.Params, len(h.Hash))
 	if err != nil {
 		return err
@@ -215,9 +238,5 @@ func (l Limits) Verify(h *PHC, password []byte) error {
 // Verify checks password against a PHC string under the default limits. It
 // returns [ErrMismatch] for a wrong password.
 func Verify(phc string, password []byte) error {
-	h, err := ParsePHC(phc)
-	if err != nil {
-		return err
-	}
-	return Limits{}.Verify(h, password)
+	return Limits{}.Verify(phc, password)
 }
