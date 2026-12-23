@@ -48,7 +48,7 @@ func TestAutocryptRoundTrip(t *testing.T) {
 }
 
 func TestLookupRefusesSecretsAndForeignDomains(t *testing.T) {
-	armored, err := alice(t).Armored()
+	armored, err := alice(t).ArmoredSecret()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestLookupRefusesSecretsAndForeignDomains(t *testing.T) {
 		t.Error("a response with a secret key was read")
 	}
 	for _, address := range []string{"a@evil.example/x", "a@b?c", "a@b#c", "a@b:1", "a@", "@b", "a@b..c", "a@ b", "a\n@b"} {
-		if _, _, err := openpgp.WKDURLs(address); !errors.Is(err, onecrypto.ErrFormat) {
+		if _, _, err := openpgp.WKD(address); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Errorf("%q: %v", address, err)
 		}
 	}

@@ -159,10 +159,10 @@ type SecretKey struct {
 }
 
 // String does not show the secret.
-func (*SecretKey) String() string { return "gnupg.SecretKey(secret)" }
+func (SecretKey) String() string { return "gnupg.SecretKey(secret)" }
 
 // GoString does not show the secret.
-func (k *SecretKey) GoString() string { return k.String() }
+func (k SecretKey) GoString() string { return k.String() }
 
 // public returns the public values the file names.
 func (f *KeyFile) public() (algorithm string, n, q []byte) {
@@ -367,7 +367,7 @@ func (k *SecretKey) secretFields(pub *packet.PublicKey) ([]byte, error) {
 // that the two belong together is checked when the key is used.
 func (f *KeyFile) Attach(c *openpgp.Certificate, secret *SecretKey) (*openpgp.Certificate, error) {
 	var buf bytes.Buffer
-	if _, err := c.WriteTo(&buf); err != nil {
+	if _, err := c.WriteSecretTo(&buf); err != nil {
 		return nil, err
 	}
 	packets, err := packet.Parse(buf.Bytes(), f.lim.OpenPGP)

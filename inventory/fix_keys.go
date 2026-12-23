@@ -258,7 +258,7 @@ func (f *fixer) rotate(data []byte) error {
 	}
 	comment := ""
 	if b, _ := pemutil.Decode(data); b != nil && b.Type == "OPENSSH PRIVATE KEY" {
-		old, err := sshkey.ParsePrivateKey(data, f.q.Password)
+		old, err := sshkey.ParsePrivateKey(data, f.q.Password, policy.Limits{})
 		if err != nil {
 			return &FixError{UnsupportedInput, err}
 		}

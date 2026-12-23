@@ -132,49 +132,73 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 	return out, nil
 }
 
-// WriteTo writes the certificate in binary form, with the secret key data it
-// holds. Use Public first to share it.
-func (c *Certificate) WriteTo(w io.Writer) (int64, error) {
-	var b []byte
-	var err error
-	for _, f := range c.packets {
-		if b, err = packet.Append(b, f); err != nil {
-			return 0, err
-		}
+// WriteTo writes the certificate that may be given to others, in binary form:
+// without secret key data, whatever c holds, and without the signatures marked
+// as not to be exported (see [Certificate.WithoutSecrets]).
+// [Certificate.WriteSecretTo] writes the secret key.
+func (c *Certificate) WriteTo(w io.Writer) (int64, error) { return c.writeTo(w, false, false) }
+
+// WriteWithLocalTo is [Certificate.WriteTo] keeping the signatures that are
+// marked as not to be exported, for a copy that stays with its maker, such as a
+// local keyring. It writes no secret key data. What it writes must not be
+// published.
+func (c *Certificate) WriteWithLocalTo(w io.Writer) (int64, error) { return c.writeTo(w, false, true) }
+
+// WriteSecretTo writes all that the certificate holds, in binary form: the
+// secret key data and the signatures marked as not to be exported included.
+// Secret keys without a passphrase are written unprotected.
+func (c *Certificate) WriteSecretTo(w io.Writer) (int64, error) { return c.writeTo(w, true, true) }
+
+func (c *Certificate) writeTo(w io.Writer, secret, local bool) (int64, error) {
+	b, err := c.encode(secret, local)
+	if err != nil {
+		return 0, err
 	}
 	n, err := w.Write(b)
 	return int64(n), err
 }
 
-// Public returns the copy of the certificate that may be given to others:
-// without secret key data, and without the signatures marked as not to be
-// exported (RFC 9580 5.2.3.19), such as a local certification. Use it before
-// [Certificate.WriteTo] or [Certificate.Armored], which write all that the
-// certificate holds. [Certificate.PublicWithLocal] keeps the marked
-// signatures.
-func (c *Certificate) Public() (*Certificate, error) { return c.public(false) }
-
-// PublicWithLocal is [Certificate.Public] keeping the signatures that are
-// marked as not to be exported. It is for copies that stay with their maker,
-// such as a local keyring: what it returns must not be published.
-func (c *Certificate) PublicWithLocal() (*Certificate, error) { return c.public(true) }
-
-func (c *Certificate) public(local bool) (*Certificate, error) {
+// encode serialises the certificate, keeping the framing of the packets that
+// are written whole.
+func (c *Certificate) encode(secret, local bool) ([]byte, error) {
 	var b []byte
 	var err error
 	for _, f := range c.packets {
-		p := f.Packet
-		if s, ok := p.(*packet.Signature); ok && !local && !exportable(s) {
+		if s, ok := f.Packet.(*packet.Signature); ok && !local && !exportable(s) {
 			continue
 		}
-		if s, ok := p.(*packet.SecretKey); ok {
-			p = &s.PublicKey
-		} else if t := p.Tag(); t == packet.TagSecretKey || t == packet.TagSecretSubkey {
+		if s, ok := f.Packet.(*packet.SecretKey); ok && !secret {
+			b, err = packet.AppendPacket(b, &s.PublicKey)
+		} else if t := f.Packet.Tag(); !secret && (t == packet.TagSecretKey || t == packet.TagSecretSubkey) {
 			continue // an unknown version: the public part cannot be told apart
+		} else {
+			b, err = packet.Append(b, f)
 		}
-		if b, err = packet.AppendPacket(b, p); err != nil {
+		if err != nil {
 			return nil, err
 		}
+	}
+	return b, nil
+}
+
+// WithoutSecrets returns the copy of the certificate that may be given to others:
+// without secret key data, and without the signatures marked as not to be
+// exported (RFC 9580 5.2.3.19), such as a local certification. It is what
+// [Certificate.WriteTo] and [Certificate.Armored] write.
+// [Certificate.WithoutSecretsWithLocal] keeps the marked signatures.
+func (c *Certificate) WithoutSecrets() (*Certificate, error) { return c.public(false) }
+
+// WithoutSecretsWithLocal is [Certificate.WithoutSecrets] keeping the signatures that are
+// marked as not to be exported. It is for copies that stay with their maker,
+// such as a local keyring: what it returns must not be published. Write it with
+// [Certificate.WriteWithLocalTo]; [Certificate.WriteTo] leaves the marked
+// signatures out again.
+func (c *Certificate) WithoutSecretsWithLocal() (*Certificate, error) { return c.public(true) }
+
+func (c *Certificate) public(local bool) (*Certificate, error) {
+	b, err := c.encode(false, local)
+	if err != nil {
+		return nil, err
 	}
 	r, err := certificates(b, policy.Limits{MaxMPIBits: 1 << 16, MaxSubpackets: 1 << 20, MaxPacketSize: len(b)}.WithDefaults())
 	if err != nil {

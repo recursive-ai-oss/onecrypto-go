@@ -189,7 +189,7 @@ func (c *Certificate) edit(opts *EditOptions) (*editor, error) {
 	if err := e.chooseHash(); err != nil {
 		return nil, err
 	}
-	if err := e.key.private(o.PrivateKey, newUnlocker(o.Passphrase, &budget{})); err != nil {
+	if err := e.key.private(o.Key, newUnlocker(o.Passphrase, &budget{})); err != nil {
 		return nil, err
 	}
 	var err error
@@ -1361,17 +1361,28 @@ func valueHolds(pub crypto.PublicKey, signer *packet.PublicKey, primary *Key, s 
 		signatureHolds(pub, signer, s, info, digest) == nil
 }
 
-// Armored returns the certificate in ASCII armor, as a private key block when
-// it holds secret data: see [Certificate.Public]. Secret keys without a
-// passphrase are written unprotected.
+// Armored returns the certificate that may be given to others as a public key
+// block in ASCII armor: what [Certificate.WriteTo] writes, which holds no
+// secret key data. [Certificate.ArmoredSecret] writes the secret key.
 func (c *Certificate) Armored() ([]byte, error) {
-	kind := packet.ArmorPublicKey
+	return c.armor(packet.ArmorPublicKey, false)
+}
+
+// ArmoredSecret returns all that the certificate holds in ASCII armor, as a
+// private key block when it holds secret key data: see
+// [Certificate.WriteSecretTo]. Secret keys without a passphrase are written
+// unprotected.
+func (c *Certificate) ArmoredSecret() ([]byte, error) {
 	if c.HasSecret() {
-		kind = packet.ArmorPrivateKey
+		return c.armor(packet.ArmorPrivateKey, true)
 	}
+	return c.armor(packet.ArmorPublicKey, true)
+}
+
+func (c *Certificate) armor(kind string, all bool) ([]byte, error) {
 	var b bytes.Buffer
 	err := armored(&b, true, kind, c.Primary.Public.Version < 6, func(w io.Writer) error {
-		_, err := c.WriteTo(w)
+		_, err := c.writeTo(w, all, all)
 		return err
 	})
 	return b.Bytes(), err

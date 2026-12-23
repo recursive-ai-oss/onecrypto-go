@@ -13,7 +13,7 @@ import (
 // Local certifications are stored only when asked for.
 func TestLocalCertificationsStored(t *testing.T) {
 	signer, target := newParty(t, "a <a@example.org>"), newParty(t, "b <b@example.org>")
-	if err := signer.c.Certify(target.c, "b <b@example.org>", &openpgp.EditOptions{PrivateKey: signer.key, Time: time.Now(),
+	if err := signer.c.Certify(target.c, "b <b@example.org>", &openpgp.EditOptions{Key: signer.key, Time: time.Now(),
 		Certification: &openpgp.Certification{Local: true}}); err != nil {
 		t.Fatal(err)
 	}

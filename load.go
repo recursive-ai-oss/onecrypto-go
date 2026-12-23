@@ -464,14 +464,13 @@ func (l *loader) encryptedKey(data []byte, item string) error {
 }
 
 func (l *loader) sshPrivate(data []byte, item string) error {
-	options := sshkey.Options{Limits: l.limits}
 	header, err := sshkey.Inspect(data)
 	if err != nil {
 		return err
 	}
 	var k *sshkey.PrivateKey
 	try := func(pass []byte) (err error) {
-		k, err = options.ParsePrivateKey(data, pass)
+		k, err = sshkey.ParsePrivateKey(data, pass, l.limits)
 		return err
 	}
 	if header.Cipher == "none" {

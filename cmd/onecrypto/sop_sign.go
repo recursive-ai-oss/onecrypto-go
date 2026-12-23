@@ -80,7 +80,7 @@ func (in *invocation) signers(names []string) ([]openpgp.Signer, error) {
 		if key.Secret != nil && key.Secret.Protection.Usage != 0 {
 			return nil, fail(exitKeyProtected, "the signing key is locked")
 		}
-		out = append(out, openpgp.Signer{Certificate: k, Key: key})
+		out = append(out, openpgp.Signer{Certificate: k, Subkey: key})
 	}
 	return out, nil
 }
@@ -247,7 +247,7 @@ func verify(in *invocation) error {
 	if err != nil {
 		return err
 	}
-	res, err := openpgp.VerifyDetached(bytes.NewReader(signatures), in.env.stdin, &openpgp.VerifyOptions{Certificates: certs})
+	res, err := openpgp.VerifyDetached(bytes.NewReader(signatures), in.env.stdin, &openpgp.VerifyOptions{Signers: certs})
 	if res == nil {
 		return as(exitBadData, err)
 	}
@@ -321,7 +321,7 @@ func inlineVerify(in *invocation) error {
 	if err != nil {
 		return err
 	}
-	content, res, err := in.readInline(&openpgp.VerifyOptions{Certificates: certs})
+	content, res, err := in.readInline(&openpgp.VerifyOptions{Signers: certs})
 	if err != nil {
 		return err
 	}

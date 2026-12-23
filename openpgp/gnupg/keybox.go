@@ -261,15 +261,15 @@ func newHeader(created time.Time) []byte {
 // Add appends a blob for the public part of the certificate; secret key data is
 // never written. Only certificates with version 4 keys can be added. The keybox
 // is not checked for a blob that already holds the certificate. Signatures
-// marked as not to be exported are left out: see [openpgp.Certificate.Public].
+// marked as not to be exported are left out: see [openpgp.Certificate.WithoutSecrets].
 func (k *Keybox) Add(c *openpgp.Certificate) error {
-	return k.add(c, (*openpgp.Certificate).Public)
+	return k.add(c, (*openpgp.Certificate).WithoutSecrets)
 }
 
 // AddWithLocal is [Keybox.Add] keeping the signatures marked as not to be
 // exported, such as local certifications, as GnuPG does in its own keybox.
 func (k *Keybox) AddWithLocal(c *openpgp.Certificate) error {
-	return k.add(c, (*openpgp.Certificate).PublicWithLocal)
+	return k.add(c, (*openpgp.Certificate).WithoutSecretsWithLocal)
 }
 
 func (k *Keybox) add(c *openpgp.Certificate, part func(*openpgp.Certificate) (*openpgp.Certificate, error)) error {
@@ -283,7 +283,7 @@ func (k *Keybox) add(c *openpgp.Certificate, part func(*openpgp.Certificate) (*o
 		}
 	}
 	var data bytes.Buffer
-	if _, err := public.WriteTo(&data); err != nil {
+	if _, err := public.WriteWithLocalTo(&data); err != nil {
 		return err
 	}
 	raw, err := newBlob(public, data.Bytes(), time.Now())

@@ -19,15 +19,16 @@ type PassphraseFunc func(key *Key) ([]byte, error)
 type Signer struct {
 	// Certificate is the signer's certificate, required.
 	Certificate *Certificate
-	// Key selects the key of the certificate to sign with. Nil means the
+	// Subkey selects the key of the certificate to sign with. Nil means the
 	// newest valid signing key.
-	Key *Key
-	// PrivateKey signs in place of the certificate's secret data: a key held
-	// in a token, an agent or a service. It must belong to Key.
-	PrivateKey crypto.Signer
-	// Digest is the digest algorithm. Zero means the default for the key.
+	Subkey *Key
+	// Key signs in place of the certificate's secret data: a private key held
+	// in a token, an agent or a service. It must belong to the key that Subkey
+	// selects.
+	Key crypto.Signer
+	// Hash is the digest algorithm. Zero means the default for the key.
 	// SHA-1 and MD5 are never written.
-	Digest crypto.Hash
+	Hash crypto.Hash
 }
 
 // String shows the name of the type and none of its fields, some of which
@@ -69,16 +70,20 @@ type SignOptions struct {
 
 // VerifyOptions says whom to trust and at what time.
 type VerifyOptions struct {
-	// Certificates are the signers the caller accepts.
-	Certificates Keyring
+	// Signers are the trusted signers: a signature by one of them, checked and
+	// judged, is accepted, and one by any other key is not. Put here only
+	// certificates whose owners the caller has established. This is not the
+	// Certificates field of package cms, which holds untrusted certificates
+	// that must still be shown to lead to a trusted root.
+	Signers Keyring
 	// Revokers are certificates of designated revokers that are not to be
-	// trusted as signers. Those among Certificates serve as well. See
+	// trusted as signers. Those among Signers serve as well. See
 	// [Key.State].
 	Revokers Keyring
-	// AllSigners requires every signature to be valid. By default one valid
+	// AllSignatures requires every signature to be valid. By default one valid
 	// signature is enough, provided none is Invalid, so that a signature of
 	// an unknown key or algorithm next to a good one does no harm.
-	AllSigners bool
+	AllSignatures bool
 	// Time is the present: signatures made after it are rejected, and weak
 	// algorithms are judged at it. Zero means now. A signing key is judged at
 	// the creation time of its signature.
@@ -188,6 +193,20 @@ type Result struct {
 	ModTime  time.Time
 }
 
+// Valid returns the signatures that are valid, in the order of Signatures.
+// Verification succeeds when one signature is valid even if others are by
+// unknown, expired or revoked keys, so take the signer from here rather than
+// from Signatures[0].
+func (r *Result) Valid() []*Signature {
+	var out []*Signature
+	for _, s := range r.Signatures {
+		if s.Status == StatusValid {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // SessionKey is the symmetric key of one encrypted message. It is as secret
 // as the message.
 type SessionKey struct {
@@ -210,8 +229,8 @@ func (SessionKey) GoString() string { return "openpgp.SessionKey" }
 
 // DecryptionKey is a private key held outside a certificate's secret data.
 type DecryptionKey struct {
-	// Key is the public encryption key it belongs to.
-	Key *Key
+	// Subkey is the public encryption key it belongs to.
+	Subkey *Key
 	// Decrypter serves RSA keys, Agreer ECDH and X25519 keys. Their errors are
 	// passed on only when they match onecrypto.ErrKeyUnavailable.
 	Decrypter crypto.Decrypter
@@ -468,10 +487,10 @@ func (v GenerateOptions) GoString() string { return v.String() }
 // to sign.
 type EditOptions struct {
 	Passphrase PassphraseFunc
-	// PrivateKey signs in place of the primary key's secret data.
-	PrivateKey crypto.Signer
-	Time       time.Time
-	Policy     *policy.Policy
+	// Key signs in place of the primary key's secret data.
+	Key    crypto.Signer
+	Time   time.Time
+	Policy *policy.Policy
 	// LibrePGP allows signing with a version 5 primary key.
 	LibrePGP bool
 	// Primary makes the user ID that AddUserID adds the primary one.

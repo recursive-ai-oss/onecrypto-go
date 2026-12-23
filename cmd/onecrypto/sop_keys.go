@@ -242,7 +242,7 @@ func revokeKey(in *invocation) error {
 		}); err != nil {
 			return err
 		}
-		public, err := k.Public()
+		public, err := k.WithoutSecrets()
 		if err != nil {
 			return err
 		}
@@ -260,7 +260,7 @@ func extractCert(in *invocation) error {
 		return err
 	}
 	for i, k := range keys {
-		if keys[i], err = k.Public(); err != nil {
+		if keys[i], err = k.WithoutSecrets(); err != nil {
 			return err
 		}
 	}
@@ -366,7 +366,7 @@ func withUserID(c *openpgp.Certificate, id string) (*openpgp.Certificate, error)
 		return c, nil
 	}
 	var b bytes.Buffer
-	if _, err := c.WriteTo(&b); err != nil {
+	if _, err := c.WriteSecretTo(&b); err != nil {
 		return nil, err
 	}
 	packets, err := packet.Parse(b.Bytes(), policy.Limits{})

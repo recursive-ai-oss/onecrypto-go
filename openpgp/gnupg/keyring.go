@@ -62,13 +62,26 @@ func ParseKeyring(data []byte, l Limits) (*LegacyKeyring, error) {
 	return k, nil
 }
 
-// WriteTo writes the keyring as it was read, trust packets and secret key data
-// included.
-func (k *LegacyKeyring) WriteTo(w io.Writer) (int64, error) {
+// WriteTo writes the public part of the keyring: what was read, trust packets
+// included, with secret keys as their public keys. A keyring that holds no
+// secret key data is written byte for byte.
+func (k *LegacyKeyring) WriteTo(w io.Writer) (int64, error) { return k.writeTo(w, false) }
+
+// WriteSecretTo writes the keyring as it was read, secret key data included.
+func (k *LegacyKeyring) WriteSecretTo(w io.Writer) (int64, error) { return k.writeTo(w, true) }
+
+func (k *LegacyKeyring) writeTo(w io.Writer, secret bool) (int64, error) {
 	var b []byte
 	var err error
 	for _, f := range k.packets {
-		if b, err = packet.Append(b, f); err != nil {
+		if s, ok := f.Packet.(*packet.SecretKey); ok && !secret {
+			b, err = packet.AppendPacket(b, &s.PublicKey)
+		} else if t := f.Packet.Tag(); !secret && (t == packet.TagSecretKey || t == packet.TagSecretSubkey) {
+			continue // an unknown version: the public part cannot be told apart
+		} else {
+			b, err = packet.Append(b, f)
+		}
+		if err != nil {
 			return 0, err
 		}
 	}

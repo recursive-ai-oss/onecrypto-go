@@ -26,7 +26,7 @@ type Identity struct {
 }
 
 // VerifyOptions says what to trust and whom to expect. Root and exactly one of
-// Identity, PublicKey and AnyIdentity are required.
+// Identity, PublicKey and AllowAnyIdentity are required.
 type VerifyOptions struct {
 	// Root is the trusted root of the deployment that signed.
 	Root *TrustedRoot
@@ -35,10 +35,10 @@ type VerifyOptions struct {
 	// PublicKey is the expected key of a bundle that names a bare key: an
 	// ECDSA, RSA or Ed25519 key of the standard library.
 	PublicKey crypto.PublicKey
-	// AnyIdentity accepts whoever the certificate names. The report says that
+	// AllowAnyIdentity accepts whoever the certificate names. The report says that
 	// no identity was checked; the caller must check Subject and Issuer, or
 	// know no more than that somebody signed.
-	AnyIdentity bool
+	AllowAnyIdentity bool
 	// AllowMissingLogEntry accepts a bundle with no transparency log entry,
 	// leaving a time-stamp as the only evidence of time. Entries that are
 	// present must hold all the same.
@@ -83,13 +83,13 @@ func (b *Bundle) Verify(artifact Artifact, o *VerifyOptions) (*Report, error) {
 		return nil, errs.New(errs.ErrPolicy, "sigstore: no trusted root")
 	}
 	asked := 0
-	for _, set := range []bool{o.Identity != nil, o.PublicKey != nil, o.AnyIdentity} {
+	for _, set := range []bool{o.Identity != nil, o.PublicKey != nil, o.AllowAnyIdentity} {
 		if set {
 			asked++
 		}
 	}
 	if asked != 1 || o.Identity != nil && (o.Identity.Subject == "" || o.Identity.Issuer == "") {
-		return nil, errs.New(errs.ErrPolicy, "sigstore: state the identity, with subject and issuer, or the key to expect, or AnyIdentity")
+		return nil, errs.New(errs.ErrPolicy, "sigstore: state the identity, with subject and issuer, or the key to expect, or AllowAnyIdentity")
 	}
 	if len(b.LogEntries) > maxLogEntries || len(b.Timestamps) > maxTimestamps || len(b.Certificates) > maxBundleCertificates {
 		return nil, overLimit("bundle")
@@ -272,7 +272,7 @@ func (b *Bundle) verifyIdentity(r *Report, leaf *pkix.Certificate, o *VerifyOpti
 	switch {
 	case o.PublicKey != nil:
 		r.fail(CheckIdentity, errs.ErrWrongKey, "a public key was expected and the bundle has a certificate")
-	case o.AnyIdentity:
+	case o.AllowAnyIdentity:
 		r.skip(CheckIdentity, "any identity was accepted")
 	case !slices.Contains(subjects, o.Identity.Subject):
 		r.fail(CheckIdentity, errs.ErrPolicy, "the certificate does not name the expected subject")

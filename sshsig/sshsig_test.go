@@ -29,7 +29,7 @@ func verify(t *testing.T, signature, signers, identity string, opts *VerifyOptio
 	if err != nil {
 		return err
 	}
-	_, err = Verify(bytes.NewReader(read(t, "message")), read(t, signature), "file", identity, a, opts)
+	_, err = Verify(read(t, signature), bytes.NewReader(read(t, "message")), "file", identity, a, opts)
 	return err
 }
 
@@ -43,14 +43,14 @@ func TestToolSignatures(t *testing.T) {
 		if err != nil {
 			t.Fatal(name, err)
 		}
-		if err := s.Check(bytes.NewReader([]byte("other")), "file", nil); !errors.Is(err, errs.ErrTampered) {
+		if err := s.VerifySignatureOnly(bytes.NewReader([]byte("other")), "file", nil); !errors.Is(err, errs.ErrTampered) {
 			t.Error(name, "other message:", err)
 		}
-		if err := s.Check(bytes.NewReader(read(t, "message")), "git", nil); !errors.Is(err, errs.ErrPolicy) {
+		if err := s.VerifySignatureOnly(bytes.NewReader(read(t, "message")), "git", nil); !errors.Is(err, errs.ErrPolicy) {
 			t.Error(name, "other namespace:", err)
 		}
 		s.value[len(s.value)-1] ^= 1
-		if err := s.Check(bytes.NewReader(read(t, "message")), "file", nil); !errors.Is(err, errs.ErrTampered) {
+		if err := s.VerifySignatureOnly(bytes.NewReader(read(t, "message")), "file", nil); !errors.Is(err, errs.ErrTampered) {
 			t.Error(name, "altered:", err)
 		}
 	}
@@ -107,7 +107,7 @@ func TestSign(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Check(bytes.NewReader([]byte("m")), "git", nil); err != nil {
+		if err := s.VerifySignatureOnly(bytes.NewReader([]byte("m")), "git", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -139,7 +139,7 @@ func FuzzParse(f *testing.F) {
 		if err != nil {
 			return
 		}
-		s.Check(bytes.NewReader(nil), s.Namespace, nil)
+		s.VerifySignatureOnly(bytes.NewReader(nil), s.Namespace, nil)
 		if _, err := sshkey.ParsePublicKey(s.PublicKey.Blob); err != nil {
 			t.Fatal(err)
 		}
@@ -156,6 +156,6 @@ func FuzzAllowedSigners(f *testing.F) {
 		if err != nil {
 			return
 		}
-		Verify(bytes.NewReader(nil), sig, "file", identity, a, at)
+		Verify(sig, bytes.NewReader(nil), "file", identity, a, at)
 	})
 }

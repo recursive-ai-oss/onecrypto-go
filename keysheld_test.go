@@ -99,7 +99,7 @@ func TestWholeMessageKeys(t *testing.T) {
 			"sshsig": func(k crypto.Signer) error {
 				sig, err := sshsig.Sign(bytes.NewReader(content), k, "file", nil)
 				if err == nil {
-					if err := must(sshsig.Parse(sig)).Check(bytes.NewReader(content), "file", nil); err != nil {
+					if err := must(sshsig.Parse(sig)).VerifySignatureOnly(bytes.NewReader(content), "file", nil); err != nil {
 						t.Fatal(name, "sshsig", err)
 					}
 				}
@@ -186,7 +186,7 @@ func TestKeyUnavailable(t *testing.T) {
 	msg := must(openpgp.EncryptBytes([]byte("content"), openpgp.Keyring{certificate}, nil))
 	for _, failure := range []error{unreached, refused} {
 		_, _, err := openpgp.DecryptBytes(msg, nil, &openpgp.DecryptOptions{
-			External: []openpgp.DecryptionKey{{Key: subkey, Agreer: refusing{nil, failure}}}})
+			External: []openpgp.DecryptionKey{{Subkey: subkey, Agreer: refusing{nil, failure}}}})
 		if failure == unreached {
 			checkFailure(t, "openpgp", err, failure, unreached)
 		} else if err == nil || errors.Is(err, onecrypto.ErrKeyUnavailable) || errors.Is(err, refused) {
@@ -282,12 +282,12 @@ func signOpenPGP(t *testing.T, name string, content []byte, version int) func(cr
 		}
 		for _, text := range []bool{false, true} {
 			so := &openpgp.SignOptions{Text: text}
-			signers := []openpgp.Signer{{Certificate: c, PrivateKey: k}}
+			signers := []openpgp.Signer{{Certificate: c, Key: k}}
 			msg, err := openpgp.SignBytes(content, signers, so)
 			if err != nil {
 				return err
 			}
-			vo := &openpgp.VerifyOptions{Certificates: openpgp.Keyring{c}}
+			vo := &openpgp.VerifyOptions{Signers: openpgp.Keyring{c}}
 			if _, _, err := openpgp.VerifyBytes(msg, vo); err != nil {
 				t.Fatal(name, "openpgp", err)
 			}

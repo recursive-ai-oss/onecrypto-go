@@ -29,7 +29,7 @@ func (c *Certificate) AutocryptKey(address string, at time.Time) (*Certificate, 
 	if at.IsZero() {
 		at = time.Now()
 	}
-	public, err := c.Public()
+	public, err := c.WithoutSecrets()
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +426,7 @@ func (c *Certificate) NewSetupMessage(opts *SetupOptions) (message []byte, code 
 		}
 	}
 	var raw, inner, data, out bytes.Buffer
-	if _, err := key.WriteTo(&raw); err != nil {
+	if _, err := key.WriteSecretTo(&raw); err != nil {
 		return nil, "", err
 	}
 	preference := "nopreference"

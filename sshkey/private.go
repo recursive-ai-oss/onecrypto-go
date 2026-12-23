@@ -93,12 +93,6 @@ type Header struct {
 	PublicKey   *PublicKey
 }
 
-// Options bounds the work done on a private key file. The zero value has the
-// default limits.
-type Options struct {
-	Limits policy.Limits
-}
-
 type envelope struct {
 	Header
 	kdfOptions, private, tag []byte
@@ -192,12 +186,10 @@ func Inspect(data []byte) (*Header, error) {
 // is none. A wrong passphrase and an altered file give the same error, which
 // matches both onecrypto.ErrPassphrase and onecrypto.ErrTampered. Only the
 // AES-GCM ciphers authenticate the file.
-func ParsePrivateKey(data, passphrase []byte) (*PrivateKey, error) {
-	return Options{}.ParsePrivateKey(data, passphrase)
-}
-
-// ParsePrivateKey is [ParsePrivateKey] under the limits of o.
-func (o Options) ParsePrivateKey(data, passphrase []byte) (*PrivateKey, error) {
+//
+// The limits bound the work of the key derivation; the zero value means the
+// defaults.
+func ParsePrivateKey(data, passphrase []byte, limits policy.Limits) (*PrivateKey, error) {
 	v, err := readEnvelope(data)
 	if err != nil {
 		return nil, err
@@ -205,7 +197,7 @@ func (o Options) ParsePrivateKey(data, passphrase []byte) (*PrivateKey, error) {
 	plain := v.private
 	encrypted := v.Cipher != "none"
 	if encrypted {
-		if plain, err = decryptSection(o.Limits.WithDefaults(), v, passphrase); err != nil {
+		if plain, err = decryptSection(limits.WithDefaults(), v, passphrase); err != nil {
 			return nil, err
 		}
 	}

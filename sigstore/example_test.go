@@ -52,9 +52,9 @@ func ExampleBundle_Verify() {
 		log.Fatal(err)
 	}
 	defer file.Close()
-	// AnyIdentity leaves the decision about the signer to the caller.
+	// AllowAnyIdentity leaves the decision about the signer to the caller.
 	report, err := bundle.Verify(sigstore.ArtifactReader(file),
-		&sigstore.VerifyOptions{Root: root, AnyIdentity: true})
+		&sigstore.VerifyOptions{Root: root, AllowAnyIdentity: true})
 	if err != nil {
 		log.Fatal(err)
 	}

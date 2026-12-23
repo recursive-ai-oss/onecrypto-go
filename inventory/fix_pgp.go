@@ -117,7 +117,7 @@ func (f *fixer) addEncryptionSubkey(c *openpgp.Certificate, t openpgp.KeyType, p
 
 // addCertificate writes a secret key and the certificate to publish.
 func (f *fixer) addCertificate(c *openpgp.Certificate, armor bool) error {
-	public, err := c.Public()
+	public, err := c.WithoutSecrets()
 	if err != nil {
 		return failed(UnsupportedTarget, err)
 	}
@@ -127,11 +127,15 @@ func (f *fixer) addCertificate(c *openpgp.Certificate, armor bool) error {
 		secret bool
 	}{{sameSuffix, c, true}, {publicSuffix, public, false}} {
 		var data []byte
+		armored, write := out.c.Armored, out.c.WriteTo
+		if out.secret {
+			armored, write = out.c.ArmoredSecret, out.c.WriteSecretTo
+		}
 		if armor {
-			data, err = out.c.Armored()
+			data, err = armored()
 		} else {
 			var b bytes.Buffer
-			_, err = out.c.WriteTo(&b)
+			_, err = write(&b)
 			data = b.Bytes()
 		}
 		if err != nil {

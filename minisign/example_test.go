@@ -17,7 +17,7 @@ func Example() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	v, err := minisign.Verify(strings.NewReader("release"), sig, key.Public(), nil)
+	v, err := minisign.Verify(sig, strings.NewReader("release"), key.Public(), nil)
 	if err != nil {
 		log.Fatal(err)
 	}

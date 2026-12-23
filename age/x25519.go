@@ -109,6 +109,12 @@ func newX25519Identity(data []byte) (*X25519Identity, error) {
 // Recipient returns the public half.
 func (i *X25519Identity) Recipient() Recipient { return &X25519Recipient{i.key.PublicKey()} }
 
+// String does not show the secret; [X25519Identity.Encode] writes it.
+func (X25519Identity) String() string { return "age.X25519Identity" }
+
+// GoString is String.
+func (v X25519Identity) GoString() string { return v.String() }
+
 // Encode returns the AGE-SECRET-KEY-1… form. It is the private key.
 func (i *X25519Identity) Encode() string {
 	return upper(encodeBech32(x25519IdentityHRP, i.key.Bytes()))

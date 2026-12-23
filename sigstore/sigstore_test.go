@@ -270,7 +270,7 @@ func TestOptionalLogAndAnyIdentity(t *testing.T) {
 	}
 
 	f = load(t, "happy-path-v0.3")
-	f.options.Identity, f.options.AnyIdentity = nil, true
+	f.options.Identity, f.options.AllowAnyIdentity = nil, true
 	r, err = f.verify()
 	if err != nil {
 		t.Fatal(err)
@@ -287,7 +287,7 @@ func TestOptions(t *testing.T) {
 		"nil":        nil,
 		"no root":    {Identity: &beacon},
 		"no one":     {Root: root},
-		"two":        {Root: root, Identity: &beacon, AnyIdentity: true},
+		"two":        {Root: root, Identity: &beacon, AllowAnyIdentity: true},
 		"no issuer":  {Root: root, Identity: &Identity{Subject: beacon.Subject}},
 		"no subject": {Root: root, Identity: &Identity{Issuer: beacon.Issuer}},
 	} {

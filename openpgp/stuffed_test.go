@@ -54,7 +54,7 @@ func usable(c *Certificate) bool {
 // Anyone can append a user ID with any number of signatures to a copy.
 func TestStuffedUserID(t *testing.T) {
 	for _, kind := range []KeyType{Curve25519, Curve25519Legacy} {
-		c, err := newCertificate(t, kind).Public()
+		c, err := newCertificate(t, kind).WithoutSecrets()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +73,7 @@ func TestStuffedUserID(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		public, err := ring[0].Public()
+		public, err := ring[0].WithoutSecrets()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,7 +155,7 @@ func TestMergeBounds(t *testing.T) {
 		t.Error("more than the revocation was added")
 	}
 	// Nor does such a copy bring its secret keys.
-	public, err := c.Public()
+	public, err := c.WithoutSecrets()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestLocalNotExported(t *testing.T) {
 	if err := a.Certify(b, "a <a@example.org>", &EditOptions{Certification: &Certification{Local: true}}); err != nil {
 		t.Fatal(err)
 	}
-	for want, part := range map[int]func() (*Certificate, error){1: b.Public, 2: b.PublicWithLocal} {
+	for want, part := range map[int]func() (*Certificate, error){1: b.WithoutSecrets, 2: b.WithoutSecretsWithLocal} {
 		c, err := part()
 		if err != nil {
 			t.Fatal(err)
@@ -194,7 +194,7 @@ func TestLocalRevocationNotExported(t *testing.T) {
 		if err := a.RevokeCertification(b, id, RevocationReason{}, nil); err != nil {
 			t.Fatal(err)
 		}
-		c, err := b.Public()
+		c, err := b.WithoutSecrets()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -217,7 +217,7 @@ func TestLocalRevocationNotExported(t *testing.T) {
 // Reading a certificate verifies nothing with its key; judging does, once, and
 // only for a key worth the cost.
 func TestJunkFoundWhenJudged(t *testing.T) {
-	c, err := newCertificate(t, Curve25519).Public()
+	c, err := newCertificate(t, Curve25519).WithoutSecrets()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestOneBudgetOfChecks(t *testing.T) {
 	if !usable(c) {
 		t.Error("disabled by its own user IDs")
 	}
-	public, err := newCertificate(t, Curve25519).Public()
+	public, err := newCertificate(t, Curve25519).WithoutSecrets()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestOneBudgetOfChecks(t *testing.T) {
 
 // No work is spent on an RSA key as large as a stranger cares to make it.
 func TestOversizedRSAKeyNotJudged(t *testing.T) {
-	c, err := newCertificate(t, Curve25519).Public()
+	c, err := newCertificate(t, Curve25519).WithoutSecrets()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestManySaltedSigners(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, ring := range []Keyring{all, all[:1], all[n-1 : n]} {
-			_, r, err := VerifyBytes(msg, &VerifyOptions{Certificates: ring})
+			_, r, err := VerifyBytes(msg, &VerifyOptions{Signers: ring})
 			if err != nil {
 				t.Fatal(n, len(ring), err)
 			}

@@ -450,7 +450,7 @@ func newPGPKey(t *testing.T, name string) (secret []byte, c *openpgp.Certificate
 	if err != nil {
 		t.Fatal(err)
 	}
-	secret, err = c.Armored()
+	secret, err = c.ArmoredSecret()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +464,7 @@ func newPQPGPKey(t *testing.T, name string) (secret []byte, c *openpgp.Certifica
 	if err != nil {
 		t.Fatal(err)
 	}
-	if secret, err = c.Armored(); err != nil {
+	if secret, err = c.ArmoredSecret(); err != nil {
 		t.Fatal(err)
 	}
 	return secret, c
@@ -490,7 +490,7 @@ func TestOpenPGP(t *testing.T) {
 	r := fix(t, s)
 	for _, ring := range []openpgp.Keyring{{old}, {next}} {
 		if _, err := openpgp.VerifyDetached(bytes.NewReader(readFile(t, r.Files[0])), bytes.NewReader(content),
-			&openpgp.VerifyOptions{Certificates: ring, Time: fixTime}); err != nil {
+			&openpgp.VerifyOptions{Signers: ring, Time: fixTime}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -528,10 +528,10 @@ func TestRotate(t *testing.T) {
 	refused(t, dir, q, MissingInput)
 	q.Password = []byte("old")
 	r := fix(t, q)
-	if _, err := sshkey.ParsePrivateKey(readFile(t, r.Files[0]), []byte("old")); err != nil {
+	if _, err := sshkey.ParsePrivateKey(readFile(t, r.Files[0]), []byte("old"), policy.Limits{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sshkey.ParsePrivateKey(readFile(t, r.Files[0]), nil); err == nil {
+	if _, err := sshkey.ParsePrivateKey(readFile(t, r.Files[0]), nil, policy.Limits{}); err == nil {
 		t.Fatal("not protected")
 	}
 	if line := readFile(t, r.Files[1]); bytes.Count(line, []byte("\n")) != 1 {
@@ -591,7 +591,7 @@ func TestRotateOpenPGPSubkey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secret, err := old.Armored()
+	secret, err := old.ArmoredSecret()
 	if err != nil {
 		t.Fatal(err)
 	}

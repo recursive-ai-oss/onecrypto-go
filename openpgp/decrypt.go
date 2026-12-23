@@ -261,10 +261,10 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 			return add(c, o.seed, k.Fingerprint(), encrypted)
 		}
 		for _, x := range d.opts.External {
-			if x.Key == nil {
+			if x.Subkey == nil {
 				continue
 			}
-			err := try(x.Key, func() (privateOps, error) { return externalOps(x) })
+			err := try(x.Subkey, func() (privateOps, error) { return externalOps(x) })
 			if err != nil {
 				return nil, err
 			}

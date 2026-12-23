@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 func read(t testing.TB, name string) []byte {
@@ -40,25 +41,25 @@ func TestToolFiles(t *testing.T) {
 		{"minisign-truncated-signature.minisig", false, errs.ErrFormat},
 		{"minisign-missing-global.minisig", false, errs.ErrFormat},
 	} {
-		v, err := Verify(bytes.NewReader(message), read(t, c.file), key, &VerifyOptions{AllowLegacy: c.legacy})
+		v, err := Verify(read(t, c.file), bytes.NewReader(message), key, &VerifyOptions{AllowLegacy: c.legacy})
 		if !errors.Is(err, c.want) || (err != nil) != (v == nil) {
 			t.Errorf("%s: %v", c.file, err)
 		}
 	}
-	if _, err := ParsePrivateKey(read(t, "minisign.key"), nil, nil); err != nil {
+	if _, err := ParsePrivateKey(read(t, "minisign.key"), nil, policy.Limits{}); err != nil {
 		t.Error("unprotected key:", err)
 	}
 	locked := read(t, "minisign-locked.key")
-	if _, err := ParsePrivateKey(locked, []byte("pass word"), nil); err != nil {
+	if _, err := ParsePrivateKey(locked, []byte("pass word"), policy.Limits{}); err != nil {
 		t.Error("protected key:", err)
 	}
 	for _, pass := range [][]byte{nil, []byte("pass worf")} {
-		if _, err := ParsePrivateKey(locked, pass, nil); !errors.Is(err, errs.ErrPassphrase) {
+		if _, err := ParsePrivateKey(locked, pass, policy.Limits{}); !errors.Is(err, errs.ErrPassphrase) {
 			t.Error("passphrase:", err)
 		}
 	}
 	for _, name := range []string{"minisign-opslimit.key", "minisign-memlimit.key"} {
-		if _, err := ParsePrivateKey(read(t, name), []byte("pass word"), nil); !errors.Is(err, errs.ErrLimit) {
+		if _, err := ParsePrivateKey(read(t, name), []byte("pass word"), policy.Limits{}); !errors.Is(err, errs.ErrLimit) {
 			t.Error(name, err)
 		}
 	}
@@ -80,7 +81,7 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := ParsePrivateKey(secret, nil, nil)
+	again, err := ParsePrivateKey(secret, nil, policy.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,10 +93,10 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, err := Verify(bytes.NewReader([]byte("m")), sig, public, nil); err != nil || v.TrustedComment != "t" {
+	if v, err := Verify(sig, bytes.NewReader([]byte("m")), public, nil); err != nil || v.TrustedComment != "t" {
 		t.Fatal(err)
 	}
-	if _, err := Verify(bytes.NewReader([]byte("n")), sig, public, nil); !errors.Is(err, errs.ErrTampered) {
+	if _, err := Verify(sig, bytes.NewReader([]byte("n")), public, nil); !errors.Is(err, errs.ErrTampered) {
 		t.Fatal(err)
 	}
 	if _, err := Sign(bytes.NewReader(nil), key, &SignOptions{TrustedComment: "a\nb"}); !errors.Is(err, errs.ErrFormat) {
@@ -115,6 +116,6 @@ func FuzzParse(f *testing.F) {
 		}
 		ParseSignature(data)
 		// No passphrase: a fuzzed protected key would only spend time in scrypt.
-		ParsePrivateKey(data, nil, nil)
+		ParsePrivateKey(data, nil, policy.Limits{})
 	})
 }

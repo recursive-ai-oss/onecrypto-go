@@ -92,8 +92,8 @@ func TestFormattingHidesSecrets(t *testing.T) {
 		{&onecrypto.PrivateKey{Key: signer}, "onecrypto.PrivateKey"},
 		{&sshkey.PrivateKey{Key: signer}, "sshkey.PrivateKey"},
 		{&pkcs12.Secret{Value: seed}, "pkcs12.Secret"},
-		{&minisign.PrivateKey{Signer: signer}, "minisign.PrivateKey"},
-		{&signify.PrivateKey{Signer: signer}, "signify.PrivateKey"},
+		{&minisign.PrivateKey{Key: signer}, "minisign.PrivateKey"},
+		{&signify.PrivateKey{Key: signer}, "signify.PrivateKey"},
 		{&pkix.Identity{PrivateKey: signer}, "pkix.Identity"},
 		{&pkix.Authority{}, "pkix.Authority"},
 		{&tsp.Authority{Signer: signer}, "tsp.Authority"},
@@ -102,7 +102,7 @@ func TestFormattingHidesSecrets(t *testing.T) {
 		{xmldsig.Signer{Key: signer}, "xmldsig.Signer"},
 		{cms.Signer{Key: signer}, "cms.Signer"},
 		{&cms.Signer{Key: signer}, "cms.Signer"},
-		{openpgp.Signer{PrivateKey: signer}, "openpgp.Signer"},
+		{openpgp.Signer{Key: signer}, "openpgp.Signer"},
 		{openpgp.DecryptionKey{Decrypter: must(rsa.GenerateKey(rand.Reader, 2048))}, "openpgp.DecryptionKey"},
 		{age.SSHIdentity{}, "age.SSHIdentity"},
 		{&acme.Client{Key: signer}, "acme.Client"},
@@ -141,9 +141,9 @@ func TestSignRefusesForeignOptions(t *testing.T) {
 	}{
 		"ed448":     {edKey, &ed448.Options{Context: "c"}},
 		"mldsa":     {must(mldsa.GenerateKey(mldsa.MLDSA44())), &mldsa.Options{Context: "c"}},
-		"slhdsa":    {must(slhdsa.GenerateKey(nil, slhdsa.SHA2_128f)), &slhdsa.Options{Context: "c"}},
-		"lms":       {must(lms.GenerateKey(nil, lms.Params{Type: lms.SHA256_M32_H5, OTS: lms.SHA256_N32_W8}, &lms.MemoryStore{})), nil},
-		"xmss":      {must(xmss.GenerateKey(nil, xmss.SHA2_10_192, &lms.MemoryStore{})), nil},
+		"slhdsa":    {must(slhdsa.GenerateKey(slhdsa.SHA2_128f)), &slhdsa.Options{Context: "c"}},
+		"lms":       {must(lms.GenerateKey(nil, lms.Params{Type: lms.SHA256_M32_H5, OTS: lms.SHA256_N32_W8}, &lms.VolatileStore{})), nil},
+		"xmss":      {must(xmss.GenerateKey(nil, xmss.SHA2_10_192, &lms.VolatileStore{})), nil},
 		"composite": {must(composite.GenerateKey(composite.MLDSA44_Ed25519_SHA512)), &composite.Options{Context: "c"}},
 	} {
 		for _, opts := range []crypto.SignerOpts{

@@ -62,7 +62,7 @@ func seal(t testing.TB, inner []byte, to *Certificate) []byte {
 func TestIntendedRecipients(t *testing.T) {
 	for _, typ := range []KeyType{Curve25519Legacy, Curve25519} {
 		alice, bob, carol := newCertificate(t, typ), newCertificate(t, typ), newCertificate(t, typ)
-		verify := &VerifyOptions{Certificates: Keyring{alice}}
+		verify := &VerifyOptions{Signers: Keyring{alice}}
 		signers := []Signer{{Certificate: alice}}
 		msg, err := EncryptBytes([]byte("I agree"), Keyring{bob}, &EncryptOptions{Signers: signers})
 		if err != nil {

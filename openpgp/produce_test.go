@@ -18,7 +18,7 @@ func signers() []openpgp.Signer { return []openpgp.Signer{{Certificate: a4()[0]}
 const note = "first line\n- dashed line \nFrom here\n\nlast"
 
 func TestSignRoundTrip(t *testing.T) {
-	trust := &openpgp.VerifyOptions{Certificates: a4()}
+	trust := &openpgp.VerifyOptions{Signers: a4()}
 	for _, text := range []bool{false, true} {
 		o := &openpgp.SignOptions{Text: text, Armor: true}
 		signed, err := openpgp.SignBytes([]byte(note), signers(), o)
@@ -70,7 +70,7 @@ func TestEncryptRoundTrip(t *testing.T) {
 			}
 			d := &openpgp.DecryptOptions{}
 			if o.Signers != nil {
-				d.Verify = &openpgp.VerifyOptions{Certificates: a4()}
+				d.Verify = &openpgp.VerifyOptions{Signers: a4()}
 			}
 			plain, _, err := openpgp.DecryptBytes(msg, a4(), d)
 			if err != nil || !bytes.Equal(plain, content) {
@@ -143,8 +143,8 @@ func FuzzPreparedUnmarshal(f *testing.F) {
 	}
 	f.Add(state)
 	f.Fuzz(func(t *testing.T, data []byte) {
-		var p openpgp.Prepared
-		if p.UnmarshalBinary(data) != nil {
+		p, err := openpgp.ParsePrepared(data)
+		if err != nil {
 			return
 		}
 		if _, err := p.MarshalBinary(); err != nil {

@@ -142,7 +142,7 @@ func TestHomeKeys(t *testing.T) {
 				if err := openpgp.SignDetached(&sig, bytes.NewReader([]byte("text")), []openpgp.Signer{{Certificate: with}}, nil); err != nil {
 					t.Fatal(name, err)
 				}
-				r, err := openpgp.VerifyDetached(&sig, bytes.NewReader([]byte("text")), &openpgp.VerifyOptions{Certificates: openpgp.Keyring{cert}})
+				r, err := openpgp.VerifyDetached(&sig, bytes.NewReader([]byte("text")), &openpgp.VerifyOptions{Signers: openpgp.Keyring{cert}})
 				if err != nil || r.Signatures[0].Status != openpgp.StatusValid {
 					t.Error(name, err)
 				}

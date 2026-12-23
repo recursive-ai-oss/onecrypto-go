@@ -29,7 +29,7 @@ func Example() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	result, err := sshsig.Verify(strings.NewReader("release"), signature, "file", "alice@example.com", signers, nil)
+	result, err := sshsig.Verify(signature, strings.NewReader("release"), "file", "alice@example.com", signers, nil)
 	if err != nil {
 		log.Fatal(err)
 	}

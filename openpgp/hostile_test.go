@@ -35,7 +35,7 @@ func TestSharedDigests(t *testing.T) {
 	if err := SignDetached(&sigs, bytes.NewReader([]byte("x")), signers, nil); err != nil {
 		t.Fatal(err)
 	}
-	o := &VerifyOptions{Certificates: Keyring{c}}
+	o := &VerifyOptions{Signers: Keyring{c}}
 	result, err := detached(sigs.Bytes(), []byte("x"), o)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +45,7 @@ func TestSharedDigests(t *testing.T) {
 			t.Error(i, s.Status, s.Err)
 		}
 	}
-	o.AllSigners = true
+	o.AllSignatures = true
 	if _, err := detached(sigs.Bytes(), []byte("x"), o); !errors.Is(err, onecrypto.ErrLimit) {
 		t.Error(err)
 	}

@@ -153,7 +153,7 @@ func NewNetwork(certs openpgp.Keyring, opts *NetworkOptions) (*Network, error) {
 			return nil, limited("certificate copy")
 		}
 		if !copied[fp] {
-			p, err := have.PublicWithLocal()
+			p, err := have.WithoutSecretsWithLocal()
 			if err != nil {
 				return nil, err
 			}

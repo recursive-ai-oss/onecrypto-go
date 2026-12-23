@@ -7,7 +7,7 @@ import (
 )
 
 func Example() {
-	key, err := slhdsa.GenerateKey(nil, slhdsa.SHA2_128f)
+	key, err := slhdsa.GenerateKey(slhdsa.SHA2_128f)
 	if err != nil {
 		panic(err)
 	}

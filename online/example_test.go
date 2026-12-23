@@ -159,11 +159,11 @@ func ExampleTSA() {
 
 func ExampleWKD() {
 	address := "joe.doe@example.org"
-	advanced, _, err := openpgp.WKDURLs(address)
+	location, _, err := openpgp.WKD(address)
 	if err != nil {
 		panic(err)
 	}
-	client := &online.WKD{Fetcher: recorded(answer("GET", advanced, []byte("certificate octets")))}
+	client := &online.WKD{Fetcher: recorded(answer("GET", location.Key, []byte("certificate octets")))}
 	got := must(client.Lookup(context.Background(), address))
 	// got.Key.Certificates reads the certificates that are for the address.
 	fmt.Printf("%s %s\n", got.Tried, got.Key.Data)

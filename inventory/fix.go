@@ -384,7 +384,7 @@ func (f *fixer) privateKey(data []byte) (crypto.PrivateKey, bool, error) {
 		if err != nil {
 			return nil, false, &FixError{UnsupportedInput, err}
 		}
-		k, err := sshkey.ParsePrivateKey(data, f.q.Password)
+		k, err := sshkey.ParsePrivateKey(data, f.q.Password, policy.Limits{})
 		if err != nil {
 			return nil, false, missing(err)
 		}

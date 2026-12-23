@@ -116,7 +116,7 @@ func TestPostQuantumSigning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	slhkey, err := slhdsa.GenerateKey(nil, slhdsa.SHA2_128f)
+	slhkey, err := slhdsa.GenerateKey(slhdsa.SHA2_128f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestPostQuantumSigning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hbs, err := lms.GenerateHSSKey(nil, []lms.Params{{Type: 5, OTS: 4}}, &lms.MemoryStore{})
+	hbs, err := lms.GenerateHSSKey(nil, []lms.Params{{Type: 5, OTS: 4}}, &lms.VolatileStore{})
 	if err != nil {
 		t.Fatal(err)
 	}

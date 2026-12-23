@@ -304,16 +304,16 @@ type SecretKey struct {
 	Protection Protection
 	// Data is what follows the protection parameters: the encrypted secret
 	// fields, or the plain ones with their checksum. It is secret.
-	Data []byte
+	Data []byte `json:"-"`
 }
 
 // String names the key without showing any of its secret data.
-func (k *SecretKey) String() string {
+func (k SecretKey) String() string {
 	return "openpgp secret key " + hex.EncodeToString(k.Fingerprint())
 }
 
 // GoString is String.
-func (k *SecretKey) GoString() string { return k.String() }
+func (k SecretKey) GoString() string { return k.String() }
 
 // Protection says how the secret fields of a key are encrypted.
 type Protection struct {

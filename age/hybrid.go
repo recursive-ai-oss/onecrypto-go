@@ -166,6 +166,12 @@ func (i *HybridIdentity) Recipient() Recipient {
 	return r
 }
 
+// String does not show the secret; [HybridIdentity.Encode] writes it.
+func (HybridIdentity) String() string { return "age.HybridIdentity" }
+
+// GoString is String.
+func (v HybridIdentity) GoString() string { return v.String() }
+
 // Encode returns the AGE-SECRET-KEY-PQ-1… form. It is the private key.
 func (i *HybridIdentity) Encode() string {
 	return upper(encodeBech32(hybridIdentityHRP, i.seed[:]))

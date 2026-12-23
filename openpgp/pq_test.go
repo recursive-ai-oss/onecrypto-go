@@ -46,7 +46,7 @@ func TestRFC9980Messages(t *testing.T) {
 	} {
 		keys := pqRing(t, s.key+".sec.asc")
 		plain, _, err := openpgp.DecryptBytes(load("pq/"+s.message+".asc"), keys,
-			&openpgp.DecryptOptions{Verify: &openpgp.VerifyOptions{Certificates: pqRing(t, s.key+".pub.asc")}})
+			&openpgp.DecryptOptions{Verify: &openpgp.VerifyOptions{Signers: pqRing(t, s.key+".pub.asc")}})
 		if err != nil || !bytes.Equal(plain, load("pq/content")) {
 			t.Errorf("%s: %q, %v", s.message, plain, err)
 		}
@@ -58,7 +58,7 @@ func TestRFC9980Signatures(t *testing.T) {
 	for _, s := range []struct{ signature, key string }{
 		{"a34", "a3"}, {"a44", "a4"}, {"a54", "a5"}, {"a63", "a6"}, {"a73", "a7"},
 	} {
-		opts := &openpgp.VerifyOptions{Certificates: pqRing(t, s.key+".pub.asc")}
+		opts := &openpgp.VerifyOptions{Signers: pqRing(t, s.key+".pub.asc")}
 		signature := load("pq/" + s.signature + ".sig")
 		if _, err := openpgp.VerifyDetached(bytes.NewReader(signature), bytes.NewReader(content), opts); err != nil {
 			t.Errorf("%s: %v", s.signature, err)
@@ -82,7 +82,7 @@ func TestCompositeNeedsBothSignatures(t *testing.T) {
 		if err := openpgp.SignDetached(&b, bytes.NewReader(content), []openpgp.Signer{{Certificate: c}}, nil); err != nil {
 			t.Fatal(err)
 		}
-		opts := &openpgp.VerifyOptions{Certificates: openpgp.Keyring{c}}
+		opts := &openpgp.VerifyOptions{Signers: openpgp.Keyring{c}}
 		if _, err := openpgp.VerifyDetached(bytes.NewReader(b.Bytes()), bytes.NewReader(content), opts); err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +117,7 @@ func TestPostQuantumRoundTrip(t *testing.T) {
 			t.Fatal(typ, err)
 		}
 		plain, _, err := openpgp.DecryptBytes(message, openpgp.Keyring{c},
-			&openpgp.DecryptOptions{Passphrase: open, Verify: &openpgp.VerifyOptions{Certificates: openpgp.Keyring{c}}})
+			&openpgp.DecryptOptions{Passphrase: open, Verify: &openpgp.VerifyOptions{Signers: openpgp.Keyring{c}}})
 		if err != nil || string(plain) != "text" {
 			t.Fatal(typ, err)
 		}

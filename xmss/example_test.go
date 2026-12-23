@@ -10,7 +10,7 @@ import (
 func Example() {
 	// A memory store suits a key that dies with the process. A key that is
 	// kept needs a durable one, such as an lms.FileStore.
-	key, err := xmss.GenerateKey(nil, xmss.SHA2_10_256, &lms.MemoryStore{})
+	key, err := xmss.GenerateKey(nil, xmss.SHA2_10_256, &lms.VolatileStore{})
 	if err != nil {
 		panic(err)
 	}
@@ -25,7 +25,7 @@ func Example() {
 // XMSS^MT stacks trees: a height of 20 in four layers gives about a million
 // signatures.
 func Example_multiTree() {
-	key, err := xmss.GenerateMTKey(nil, xmss.MT_SHA2_20_4_256, &lms.MemoryStore{})
+	key, err := xmss.GenerateMTKey(nil, xmss.MT_SHA2_20_4_256, &lms.VolatileStore{})
 	if err != nil {
 		panic(err)
 	}
