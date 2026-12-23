@@ -82,8 +82,11 @@ type VerifyOptions struct {
 	// validate.ErrRevocationUnknown.
 	Revocation validate.Scope
 	// AllowUnknownRevocation trusts a chain although there is no data to
-	// settle a status that Revocation requires. It does not cover data that
-	// was supplied and could not be read.
+	// settle a status that Revocation requires. The result still says
+	// RevocationUnknown. It does not cover data the caller supplied that could
+	// not be read: that may revoke (see validate.Revocation.Unread). Revocation
+	// data a document carries is not read at all: whoever wrote it could have
+	// left it out, so it proves nothing.
 	AllowUnknownRevocation bool
 	// PathLimits bounds path validation; zero fields mean the defaults of
 	// validate.Limits.
