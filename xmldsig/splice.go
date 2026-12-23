@@ -21,7 +21,12 @@ func (d *Document) splice(list []insertion) (out *Document, starts func(int) int
 	list = slices.Clone(list)
 	slices.SortFunc(list, func(a, b insertion) int { return cmp.Compare(a.node.ContentEnd, b.node.ContentEnd) })
 	src := d.tree.Source
-	var b []byte
+	size := len(src)
+	for _, in := range list {
+		size += len(in.data) + len(in.node.Prefix) + len(in.node.Local) + 4
+	}
+	// More than the limit is refused below, before it is allocated.
+	b := make([]byte, 0, min(int64(size), d.limits.MaxSize))
 	at := 0
 	// grown[i] is how much longer the document is after insertion i.
 	grown := make([]int, len(list))
@@ -49,10 +54,11 @@ func (d *Document) splice(list []insertion) (out *Document, starts func(int) int
 		}
 	}
 	b = append(b, src[at:]...)
-	out, err = Parse(b, d.limits)
+	tree, err := xmltree.ParseOwned(b, d.limits.tree())
 	if err != nil {
 		return nil, nil, err
 	}
+	out = &Document{tree: tree, limits: d.limits}
 	starts = func(old int) int {
 		for i, in := range slices.Backward(list) {
 			if in.node.ContentEnd < old {

@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -148,17 +149,27 @@ func limited(what string) error {
 
 // Parse reads a document. It copies data.
 func Parse(data []byte, l Limits) (*Document, error) {
+	return parseDocument(data, l, false)
+}
+
+// ParseOwned is Parse for data that the caller gives up: the document may keep
+// it as Source instead of a copy.
+func ParseOwned(data []byte, l Limits) (*Document, error) {
+	return parseDocument(data, l, true)
+}
+
+func parseDocument(data []byte, l Limits, owned bool) (*Document, error) {
 	if int64(len(data)) > l.MaxSize {
 		return nil, limited("size")
 	}
-	src, transcoded, err := decode(data)
+	src, transcoded, err := decode(data, owned)
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(src))/2 > l.MaxSize {
 		return nil, limited("size")
 	}
-	p := &parser{src: src, limits: l, doc: &Document{IDs: map[string]*Node{}}, scope: map[string][]string{}}
+	p := &parser{src: src, str: string(src), limits: l, doc: &Document{IDs: map[string]*Node{}}, scope: map[string][]string{}}
 	if err := p.declaration(transcoded); err != nil {
 		return nil, err
 	}
@@ -174,7 +185,7 @@ func Parse(data []byte, l Limits) (*Document, error) {
 
 // decode converts the input to UTF-8 where the first octets say it is UTF-16.
 // transcoded is true when offsets no longer match the input.
-func decode(data []byte) (src []byte, transcoded bool, err error) {
+func decode(data []byte, owned bool) (src []byte, transcoded bool, err error) {
 	var order binary.ByteOrder
 	switch {
 	case len(data) >= 2 && data[0] == 0xFE && data[1] == 0xFF:
@@ -182,7 +193,11 @@ func decode(data []byte) (src []byte, transcoded bool, err error) {
 	case len(data) >= 2 && data[0] == 0xFF && data[1] == 0xFE:
 		order = binary.LittleEndian
 	default:
-		return bytes.Clone(bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))), false, nil
+		data = bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))
+		if !owned {
+			data = bytes.Clone(data)
+		}
+		return data, false, nil
 	}
 	data = data[2:]
 	if len(data)%2 != 0 {
@@ -211,7 +226,10 @@ func decode(data []byte) (src []byte, transcoded bool, err error) {
 }
 
 type parser struct {
-	src    []byte
+	src []byte
+	// str is src as a string. Names and values that need no rewriting are
+	// substrings of it, so that reading them allocates nothing.
+	str    string
 	pos    int
 	limits Limits
 	doc    *Document
@@ -220,6 +238,49 @@ type parser struct {
 	scope    map[string][]string
 	bindings int
 	declared int
+
+	// nodes and pointers are blocks that nodes and child lists are cut from, to
+	// allocate once for many. kids holds the children of the open elements,
+	// those of open[i] from marks[i] on.
+	nodes           []Node
+	pointers        []*Node
+	pointerSize     int
+	kids            []*Node
+	marks           []int
+	attributes      []Attr
+	freeAttr        []Attr
+	block, attrSize int
+}
+
+// maxBlock is the most nodes, pointers or attributes allocated together.
+const maxBlock = 256
+
+// newNode returns a zero node from the current block.
+func (p *parser) newNode() *Node {
+	if len(p.nodes) == 0 {
+		p.block = min(max(2*p.block, 8), maxBlock)
+		p.nodes = make([]Node, p.block)
+	}
+	n := &p.nodes[0]
+	p.nodes = p.nodes[1:]
+	return n
+}
+
+// cut returns a copy of list, of its own length and capacity, taken from a
+// block where it is small.
+func cut[T any](block *[]T, size *int, list []T) []T {
+	n := len(list)
+	if n > maxBlock/4 {
+		return slices.Clone(list)
+	}
+	if n > len(*block) {
+		*size = min(max(2**size, 8, n), maxBlock)
+		*block = make([]T, *size)
+	}
+	out := (*block)[:n:n]
+	*block = (*block)[n:]
+	copy(out, list)
+	return out
 }
 
 func (p *parser) has(s string) bool {
@@ -246,14 +307,14 @@ func (p *parser) space() bool {
 }
 
 // until returns the octets up to the delimiter and skips both.
-func (p *parser) until(delim, what string) ([]byte, error) {
-	i := bytes.Index(p.src[p.pos:], []byte(delim))
+func (p *parser) until(delim, what string) (string, error) {
+	i := strings.Index(p.str[p.pos:], delim)
 	if i < 0 {
-		return nil, malformed("unterminated %s", what)
+		return "", malformed("unterminated %s", what)
 	}
-	b := p.src[p.pos : p.pos+i]
+	s := p.str[p.pos : p.pos+i]
 	p.pos += i + len(delim)
-	return b, nil
+	return s, nil
 }
 
 // declaration reads the XML declaration (XML 1.0 section 2.8) and converts
@@ -282,7 +343,7 @@ func (p *parser) declaration(transcoded bool) error {
 				return malformed("XML declaration")
 			}
 			p.pos++
-			value, err := p.until(string(p.src[p.pos-1]), "XML declaration")
+			value, err := p.until(p.str[p.pos-1:p.pos], "XML declaration")
 			if err != nil {
 				return err
 			}
@@ -292,11 +353,11 @@ func (p *parser) declaration(transcoded bool) error {
 			}
 			last = order
 			switch {
-			case order == 1 && string(value) != "1.0":
+			case order == 1 && value != "1.0":
 				return errs.New(errs.ErrUnsupported, "xmldsig: only XML 1.0 is supported")
 			case order == 2:
-				encoding = strings.ToUpper(string(value))
-			case order == 3 && string(value) != "yes" && string(value) != "no":
+				encoding = strings.ToUpper(value)
+			case order == 3 && value != "yes" && value != "no":
 				return malformed("XML declaration")
 			}
 		}
@@ -325,15 +386,15 @@ func (p *parser) declaration(transcoded bool) error {
 		return errs.New(errs.ErrUnsupported, "xmldsig: character encoding not supported")
 	}
 	// The result is UTF-8, which the declaration would contradict.
-	rest := p.src[p.pos:]
+	rest, text := p.src[p.pos:], p.str[p.pos:]
 	if latin {
 		out := make([]byte, 0, len(rest))
 		for _, c := range rest {
 			out = utf8.AppendRune(out, rune(c))
 		}
-		rest = out
+		rest, text = out, string(out)
 	}
-	p.src, p.pos = rest, 0
+	p.src, p.str, p.pos = rest, text, 0
 	return nil
 }
 
@@ -383,7 +444,10 @@ func isNameChar(r rune) bool {
 func (p *parser) name() (string, error) {
 	start := p.pos
 	for p.pos < len(p.src) {
-		r, n := utf8.DecodeRune(p.src[p.pos:])
+		r, n := rune(p.src[p.pos]), 1
+		if r >= utf8.RuneSelf {
+			r, n = utf8.DecodeRune(p.src[p.pos:])
+		}
 		if p.pos == start && !isNameStart(r) || !isNameChar(r) {
 			break
 		}
@@ -392,7 +456,7 @@ func (p *parser) name() (string, error) {
 	if p.pos == start {
 		return "", malformed("a name was expected")
 	}
-	return string(p.src[start:p.pos]), nil
+	return p.str[start:p.pos], nil
 }
 
 // qualified reads a QName (Namespaces in XML 1.0 section 4).
@@ -412,20 +476,28 @@ func (p *parser) qualified() (prefix, local string, err error) {
 	return prefix, local, nil
 }
 
-func (p *parser) node(n *Node) error {
+// node adds a copy of v to the tree and returns it.
+func (p *parser) node(v Node) error {
 	if err := p.count(1); err != nil {
 		return err
 	}
-	if err := p.value(n.Data); err != nil {
+	if err := p.value(v.Data); err != nil {
 		return err
 	}
+	n := p.newNode()
+	*n = v
+	p.add(n)
+	return nil
+}
+
+// add puts a node into the tree.
+func (p *parser) add(n *Node) {
 	if len(p.open) == 0 {
 		p.doc.Top = append(p.doc.Top, n)
-		return nil
+		return
 	}
 	n.Parent = p.open[len(p.open)-1]
-	n.Parent.Children = append(n.Parent.Children, n)
-	return nil
+	p.kids = append(p.kids, n)
 }
 
 func (p *parser) value(v string) error {
@@ -480,44 +552,42 @@ func (p *parser) text() error {
 	if end < 0 {
 		end = len(p.src) - p.pos
 	}
-	raw := p.src[p.pos : p.pos+end]
+	raw := p.str[p.pos : p.pos+end]
 	p.pos += end
 	if len(p.open) == 0 {
-		for _, c := range raw {
-			if !isSpace(c) {
+		for i := range len(raw) {
+			if !isSpace(raw[i]) {
 				return malformed("text outside the document element")
 			}
 		}
 		return nil
 	}
-	if bytes.Contains(raw, []byte("]]>")) {
+	if strings.Contains(raw, "]]>") {
 		return malformed(`"]]>" in character data`)
 	}
 	s, err := unescape(raw, false)
 	if err != nil {
 		return err
 	}
-	return p.node(&Node{Kind: TextNode, Data: s})
+	return p.node(Node{Kind: TextNode, Data: s})
 }
 
 // lineEnds applies XML 1.0 section 2.11.
-func lineEnds(b []byte) string {
-	if bytes.IndexByte(b, '\r') < 0 {
-		return string(b)
+func lineEnds(s string) string {
+	if strings.IndexByte(s, '\r') < 0 {
+		return s
 	}
-	s := strings.ReplaceAll(string(b), "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.ReplaceAll(s, "\r", "\n")
 }
 
 // unescape resolves references and normalizes line ends, and for an attribute
 // value white space (XML 1.0 sections 2.11, 3.3.3 and 4.1).
-func unescape(raw []byte, attribute bool) (string, error) {
-	special := "&\r"
-	if attribute {
-		special = "&\r\n\t<"
-	}
-	if !bytes.ContainsAny(raw, special) {
-		return string(raw), nil
+func unescape(raw string, attribute bool) (string, error) {
+	// strings.IndexByte is far quicker than a search for any of several.
+	if strings.IndexByte(raw, '&') < 0 && strings.IndexByte(raw, '\r') < 0 &&
+		(!attribute || strings.IndexByte(raw, '\n') < 0 && strings.IndexByte(raw, '\t') < 0 && strings.IndexByte(raw, '<') < 0) {
+		return raw, nil
 	}
 	var b strings.Builder
 	b.Grow(len(raw))
@@ -539,11 +609,11 @@ func unescape(raw []byte, attribute bool) (string, error) {
 		case c == '&':
 			// The longest reference worth reading is "&#x10FFFF;" with a few
 			// leading zeros.
-			end := bytes.IndexByte(raw[i:min(len(raw), i+32)], ';')
+			end := strings.IndexByte(raw[i:min(len(raw), i+32)], ';')
 			if end < 0 {
 				return "", malformed("unterminated reference")
 			}
-			r, err := reference(string(raw[i+1 : i+end]))
+			r, err := reference(raw[i+1 : i+end])
 			if err != nil {
 				return "", err
 			}
@@ -609,7 +679,7 @@ func (p *parser) comment() error {
 	if !p.eat(">") {
 		return malformed(`"--" in a comment`)
 	}
-	return p.node(&Node{Kind: CommentNode, Data: lineEnds(data)})
+	return p.node(Node{Kind: CommentNode, Data: lineEnds(data)})
 }
 
 func (p *parser) cdata() error {
@@ -620,7 +690,7 @@ func (p *parser) cdata() error {
 	if err != nil || len(data) == 0 {
 		return err
 	}
-	return p.node(&Node{Kind: TextNode, Data: lineEnds(data)})
+	return p.node(Node{Kind: TextNode, Data: lineEnds(data)})
 }
 
 func (p *parser) instruction() error {
@@ -640,7 +710,7 @@ func (p *parser) instruction() error {
 	if !space && len(data) != 0 {
 		return malformed("processing instruction")
 	}
-	return p.node(&Node{Kind: PINode, Local: target, Data: lineEnds(data)})
+	return p.node(Node{Kind: PINode, Local: target, Data: lineEnds(data)})
 }
 
 func (p *parser) startTag() error {
@@ -656,7 +726,8 @@ func (p *parser) startTag() error {
 	if len(p.open) >= p.limits.MaxDepth {
 		return limited("depth")
 	}
-	n := &Node{Kind: ElementNode, Prefix: prefix, Local: local, Start: start}
+	v := Node{Kind: ElementNode, Prefix: prefix, Local: local, Start: start}
+	p.attributes = p.attributes[:0]
 	empty := false
 	for count := 0; ; count++ {
 		space := p.space()
@@ -665,7 +736,7 @@ func (p *parser) startTag() error {
 		}
 		if p.has("/>") {
 			empty = true
-			n.ContentEnd = p.pos
+			v.ContentEnd = p.pos
 			p.pos += 2
 			break
 		}
@@ -675,20 +746,27 @@ func (p *parser) startTag() error {
 		if count >= p.limits.MaxAttributes {
 			return limited("attribute count")
 		}
-		if err := p.attribute(n); err != nil {
+		if err := p.attribute(&v); err != nil {
 			return err
 		}
 	}
+	if len(p.attributes) > 0 {
+		v.Attrs = cut(&p.freeAttr, &p.attrSize, p.attributes)
+	}
+	n := p.newNode()
+	*n = v
 	if err := p.resolve(n); err != nil {
 		return err
 	}
-	if err := p.node(n); err != nil {
+	if err := p.count(1); err != nil {
 		return err
 	}
+	p.add(n)
 	if len(p.open) == 0 {
 		p.doc.Root = n
 	}
 	p.open = append(p.open, n)
+	p.marks = append(p.marks, len(p.kids))
 	if empty {
 		n.End = p.pos
 		p.close()
@@ -710,7 +788,7 @@ func (p *parser) attribute(n *Node) error {
 		return malformed("attribute value is not quoted")
 	}
 	p.pos++
-	raw, err := p.until(string(p.src[p.pos-1]), "attribute value")
+	raw, err := p.until(p.str[p.pos-1:p.pos], "attribute value")
 	if err != nil {
 		return err
 	}
@@ -730,7 +808,7 @@ func (p *parser) attribute(n *Node) error {
 	case prefix == "xmlns":
 		return p.declare(n, local, value)
 	}
-	n.Attrs = append(n.Attrs, Attr{Prefix: prefix, Local: local, Value: value})
+	p.attributes = append(p.attributes, Attr{Prefix: prefix, Local: local, Value: value})
 	return nil
 }
 
@@ -794,8 +872,9 @@ func (p *parser) resolve(n *Node) error {
 	if n.Prefix != "" && n.Space == "" {
 		return malformed("undeclared prefix")
 	}
+	const few = 8
 	var seen map[[2]string]bool
-	if len(n.Attrs) > 1 {
+	if len(n.Attrs) > few {
 		seen = make(map[[2]string]bool, len(n.Attrs))
 	}
 	for i := range n.Attrs {
@@ -805,7 +884,13 @@ func (p *parser) resolve(n *Node) error {
 				return malformed("undeclared prefix")
 			}
 		}
-		if seen != nil {
+		if seen == nil {
+			for _, b := range n.Attrs[:i] {
+				if b.Local == a.Local && b.Space == a.Space {
+					return malformed("attribute appears twice")
+				}
+			}
+		} else {
 			key := [2]string{a.Space, a.Local}
 			if seen[key] {
 				return malformed("attribute appears twice")
@@ -872,5 +957,10 @@ func (p *parser) close() {
 		p.scope[d.Prefix] = p.scope[d.Prefix][:len(p.scope[d.Prefix])-1]
 	}
 	p.bindings -= len(n.NS)
+	mark := p.marks[len(p.marks)-1]
+	if len(p.kids) > mark {
+		n.Children = cut(&p.pointers, &p.pointerSize, p.kids[mark:])
+	}
+	p.kids, p.marks = p.kids[:mark], p.marks[:len(p.marks)-1]
 	p.open = p.open[:len(p.open)-1]
 }

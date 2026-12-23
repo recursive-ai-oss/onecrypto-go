@@ -147,7 +147,23 @@ func Sign(data []byte, signer Signer, opts *SignOptions) ([]byte, error) {
 			return nil, err
 		}
 	}
-	out, err := SignDocument(d, signer, opts)
+	p, err := prepareToSign(d, signer, opts)
+	if err != nil {
+		return nil, err
+	}
+	value, err := p.signature(signer.Key)
+	if err != nil {
+		return nil, err
+	}
+	text, err := p.valueText(value)
+	if err != nil {
+		return nil, err
+	}
+	// Only the octets are wanted: no need to read the result again.
+	if out, ok := p.doc.tree.Filled([]*xmltree.Node{p.value}, []string{text}, p.doc.limits.tree()); ok {
+		return out, nil
+	}
+	out, err := p.complete(text)
 	if err != nil {
 		return nil, err
 	}
@@ -156,19 +172,32 @@ func Sign(data []byte, signer Signer, opts *SignOptions) ([]byte, error) {
 
 // SignDocument is [Sign] for a parsed document, or nil.
 func SignDocument(d *Document, signer Signer, opts *SignOptions) (*Document, error) {
-	if signer.Key == nil {
-		return nil, errs.New(errs.ErrWrongKey, "xmldsig: signer without a key")
-	}
-	p, err := Prepare(d, signer, opts)
+	p, err := prepareToSign(d, signer, opts)
 	if err != nil {
 		return nil, err
 	}
 	return p.Sign(signer.Key)
 }
 
+func prepareToSign(d *Document, signer Signer, opts *SignOptions) (*Prepared, error) {
+	if signer.Key == nil {
+		return nil, errs.New(errs.ErrWrongKey, "xmldsig: signer without a key")
+	}
+	return Prepare(d, signer, opts)
+}
+
 // Sign signs the prepared state with the key of the certificate it was
 // prepared for and completes the document.
 func (p *Prepared) Sign(key crypto.Signer) (*Document, error) {
+	value, err := p.signature(key)
+	if err != nil {
+		return nil, err
+	}
+	return p.Complete(value)
+}
+
+// signature has the key sign the prepared state.
+func (p *Prepared) signature(key crypto.Signer) ([]byte, error) {
 	if key == nil {
 		return nil, errs.New(errs.ErrWrongKey, "xmldsig: signer without a key")
 	}
@@ -181,11 +210,7 @@ func (p *Prepared) Sign(key crypto.Signer) (*Document, error) {
 			options = &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: p.scheme.hash}
 		}
 	}
-	value, err := msgsign.Sign(key, rand.Reader, p.signedInfo, message, options)
-	if err != nil {
-		return nil, err
-	}
-	return p.Complete(value)
+	return msgsign.Sign(key, rand.Reader, p.signedInfo, message, options)
 }
 
 func (s Signer) public() (crypto.PublicKey, error) {
@@ -577,7 +602,8 @@ func (b *builder) digests(refs []SignReference) error {
 			nodes = entries
 		}
 		v.p = processor{doc: b.doc, resolve: b.opts.Resolver, transforms: b.opts.Transforms, budget: budget}
-		var list []insertion
+		var elements []*xmltree.Node
+		var values []string
 		for i, n := range nodes {
 			ref, e := v.parseReference(n)
 			if e == nil {
@@ -590,7 +616,8 @@ func (b *builder) digests(refs []SignReference) error {
 			if err != nil {
 				return err
 			}
-			list = append(list, insertion{ref.valueNode, []byte(base64.StdEncoding.EncodeToString(got.sum))})
+			elements = append(elements, ref.valueNode)
+			values = append(values, base64.StdEncoding.EncodeToString(got.sum))
 			index := i
 			if !manifest {
 				index = -1 - i
@@ -598,8 +625,13 @@ func (b *builder) digests(refs []SignReference) error {
 			all = append(all, done{sum: got.sum, external: got.external, index: index})
 		}
 		budget = v.p.budget
-		if len(list) == 0 {
+		// The document is the builder's own until Prepare returns it.
+		if len(elements) == 0 || b.doc.tree.Fill(elements, values, b.doc.limits.tree()) {
 			return nil
+		}
+		list := make([]insertion, len(elements))
+		for i, n := range elements {
+			list[i] = insertion{n, []byte(values[i])}
 		}
 		var err error
 		b.doc, _, err = b.doc.splice(list)
@@ -666,6 +698,21 @@ func (p *Prepared) SignerOpts() crypto.SignerOpts {
 // of fixed length. A value that does not verify under the signer's public key
 // is refused with an error matching onecrypto.ErrTampered.
 func (p *Prepared) Complete(signature []byte) (*Document, error) {
+	text, err := p.valueText(signature)
+	if err != nil {
+		return nil, err
+	}
+	return p.complete(text)
+}
+
+func (p *Prepared) complete(text string) (*Document, error) {
+	out, _, err := p.doc.splice([]insertion{{p.value, []byte(text)}})
+	return out, err
+}
+
+// valueText checks a signature value and returns it as SignatureValue holds
+// it.
+func (p *Prepared) valueText(signature []byte) (string, error) {
 	value := signature
 	size := 0
 	switch k := p.public.(type) {
@@ -682,10 +729,9 @@ func (p *Prepared) Complete(signature []byte) (*Document, error) {
 		}
 	}
 	if fits, valid := checkSignature(p.scheme, p.signedInfo, value, p.public); !fits || !valid {
-		return nil, errs.New(errs.ErrTampered, "xmldsig: the signature does not verify under the signer's public key")
+		return "", errs.New(errs.ErrTampered, "xmldsig: the signature does not verify under the signer's public key")
 	}
-	out, _, err := p.doc.splice([]insertion{{p.value, []byte(base64.StdEncoding.EncodeToString(value))}})
-	return out, err
+	return base64.StdEncoding.EncodeToString(value), nil
 }
 
 type preparedState struct {
