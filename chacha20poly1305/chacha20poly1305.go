@@ -19,7 +19,9 @@ import (
 	"encoding/binary"
 
 	"recursiveai.org/go/onecrypto/internal/alias"
+	"recursiveai.org/go/onecrypto/internal/chacha"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/poly1305"
 )
 
 // The sizes of the construction, in bytes.
@@ -31,7 +33,7 @@ const (
 
 // maxPlaintext is the most one nonce can protect: the 32-bit block counter
 // starts at 1 (RFC 8439 2.8).
-const maxPlaintext = (1<<32 - 1) * chachaBlockSize
+const maxPlaintext = (1<<32 - 1) * chacha.BlockSize
 
 // errOpen is returned by Open for a wrong tag, a wrong key and truncated input
 // alike.
@@ -67,20 +69,20 @@ func (a *aead) Overhead() int  { return Overhead }
 
 // tag computes the Poly1305 tag under the one-time key taken from block 0, and
 // leaves the counter of s at 1.
-func tag(s *chachaState, out *[Overhead]byte, ciphertext, additionalData []byte) {
-	var block [chachaBlockSize]byte
-	s.xorBlock(&block, &block) // XOR with zeros: the keystream itself
-	s.in[12] = 1
-	var p poly1305
-	p.init((*[32]byte)(block[:32]))
-	p.updatePadded(additionalData)
-	p.updatePadded(ciphertext)
+func tag(s *chacha.State, out *[Overhead]byte, ciphertext, additionalData []byte) {
+	var block [chacha.BlockSize]byte
+	s.XORBlock(&block, &block) // XOR with zeros: the keystream itself
+	s.In[12] = 1
+	var p poly1305.State
+	p.Init((*[32]byte)(block[:32]))
+	p.UpdatePadded(additionalData)
+	p.UpdatePadded(ciphertext)
 	var lengths [16]byte
 	binary.LittleEndian.PutUint64(lengths[0:], uint64(len(additionalData)))
 	binary.LittleEndian.PutUint64(lengths[8:], uint64(len(ciphertext)))
-	p.update(lengths[:])
-	p.sum(out)
-	p = poly1305{}
+	p.Update(lengths[:])
+	p.Sum(out)
+	p = poly1305.State{}
 	clear(block[:])
 }
 
@@ -96,10 +98,10 @@ func (a *aead) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
 		panic("chacha20poly1305: invalid buffer overlap")
 	}
 	body := out[:len(plaintext)]
-	s := newState(&a.key, nonce)
-	s.in[12] = 1
-	s.xorKeyStream(body, plaintext)
-	s.in[12] = 0
+	s := chacha.New(&a.key, nonce)
+	s.In[12] = 1
+	s.XORKeyStream(body, plaintext)
+	s.In[12] = 0
 	var t [Overhead]byte
 	tag(&s, &t, body, additionalData)
 	copy(out[len(body):], t[:])
@@ -114,7 +116,7 @@ func (a *aead) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, erro
 		return nil, errOpen
 	}
 	body := ciphertext[:len(ciphertext)-Overhead]
-	s := newState(&a.key, nonce)
+	s := chacha.New(&a.key, nonce)
 	var t [Overhead]byte
 	tag(&s, &t, body, additionalData)
 	ok := subtle.ConstantTimeCompare(t[:], ciphertext[len(body):]) == 1
@@ -126,6 +128,6 @@ func (a *aead) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, erro
 		clear(out)
 		return nil, errOpen
 	}
-	s.xorKeyStream(out, body)
+	s.XORKeyStream(out, body)
 	return ret, nil
 }
