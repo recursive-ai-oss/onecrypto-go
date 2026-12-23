@@ -330,3 +330,60 @@ func TestPublicKeyEqual(t *testing.T) {
 		t.Error("Equal")
 	}
 }
+
+// PROTOCOL.certkeys gives these extensions no data, and sshd refuses a user
+// certificate that has some.
+func TestCheckFlagExtensionWithData(t *testing.T) {
+	ca, authority := edKey(t)
+	_, subject := edKey(t)
+	check := func(e sshkey.Option) error {
+		c, err := sshkey.IssueCertificate(subject, ca, &sshkey.CertificateTemplate{CertType: sshkey.UserCertificate,
+			Principals: []string{"alice"}, NeverExpires: true, Extensions: []sshkey.Option{e}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Check(&sshkey.CheckOptions{Authorities: []*sshkey.PublicKey{authority}, CertType: sshkey.UserCertificate, Principal: "alice"})
+		return err
+	}
+	for _, name := range []string{sshkey.ExtensionNoTouchRequired, sshkey.ExtensionPermitX11, sshkey.ExtensionPermitAgent,
+		sshkey.ExtensionPermitPortForward, sshkey.ExtensionPermitPTY, sshkey.ExtensionPermitUserRC} {
+		if err := check(sshkey.Option{Name: name}); err != nil {
+			t.Error(name, err)
+		}
+		err := check(sshkey.Option{Name: name, Data: []byte{1}})
+		var e *sshkey.CertificateError
+		if !errors.As(err, &e) || e.Fault != sshkey.FaultExtension || e.Option != name || !errors.Is(err, onecrypto.ErrFormat) {
+			t.Error(name, "with data:", err)
+		}
+	}
+	if err := check(sshkey.Option{Name: "x@example.com", Data: []byte{1}}); err != nil {
+		t.Error("another extension with data:", err)
+	}
+}
+
+// Check takes a WebAuthn signature of the authority only when it is named.
+func TestCheckWebAuthnAuthority(t *testing.T) {
+	k := newWebAuthnKey(t)
+	ca, _ := edKey(t)
+	_, subject := edKey(t)
+	c, err := sshkey.IssueCertificate(subject, ca, &sshkey.CertificateTemplate{CertType: sshkey.UserCertificate,
+		Principals: []string{"alice"}, NeverExpires: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Put the security key in the place of the authority and sign again.
+	signature := sshkey.AppendString(sshkey.AppendString(nil, c.SignatureAlgorithm), c.Signature)
+	body := c.Blob[:len(c.Blob)-4-len(signature)-4-len(c.SignatureKey.Blob)]
+	body = sshkey.AppendString(bytes.Clone(body), k.pub.Blob)
+	if c, err = sshkey.ParseStrictCertificate(sshkey.AppendString(body, k.sign(t, body, 0x05, ""))); err != nil {
+		t.Fatal(err)
+	}
+	opts := &sshkey.CheckOptions{Authorities: []*sshkey.PublicKey{k.pub}, CertType: sshkey.UserCertificate, Principal: "alice"}
+	if r, err := c.Check(opts); r != nil || !errors.Is(err, onecrypto.ErrPolicy) {
+		t.Error("by default:", err)
+	}
+	opts.Algorithms = []string{sshkey.SignatureWebAuthn}
+	if _, err := c.Check(opts); err != nil {
+		t.Error("named:", err)
+	}
+}
