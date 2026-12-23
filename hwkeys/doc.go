@@ -44,7 +44,7 @@
 // # Platforms
 //
 // Modules can be loaded on Linux (amd64, arm64), macOS (arm64) and Windows
-// (amd64, arm64), without cgo. Elsewhere, Android included, [Load] returns an
+// (amd64, arm64), without cgo. Elsewhere, Android and iOS included, [Load] returns an
 // error that matches onecrypto.ErrUnsupported.
 //
 // On Linux, a program that imports this package is linked dynamically against

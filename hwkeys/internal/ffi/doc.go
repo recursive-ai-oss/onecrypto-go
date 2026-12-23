@@ -8,7 +8,7 @@
 // runs on the thread's system stack. On darwin/arm64 the runtime already
 // starts its threads with libSystem, and calls go through its own libc call
 // path. On Windows the standard library's system-call support does the work.
-// Elsewhere, Android included (its builds also match the linux tag, and the
+// Elsewhere, iOS and Android included (Android builds also match the linux tag, and the
 // hooks would change how a phone app starts its threads), every function reports
 // [ErrUnsupported].
 //
