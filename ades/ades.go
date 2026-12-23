@@ -154,6 +154,10 @@ func (i Indication) String() string {
 type SubIndication string
 
 // The sub-indications this package reports.
+//
+// RevocationDataNotYetObtained, TRY_LATER, is also what a signer whose
+// certificate is on hold gets (section 5.2.6.4 step 2 c): Revocation then says
+// RevocationRevoked, and the error says so.
 const (
 	FormatFailure                SubIndication = "FORMAT_FAILURE"
 	HashFailure                  SubIndication = "HASH_FAILURE"

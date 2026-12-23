@@ -22,11 +22,19 @@ func TestRevokedWithOtherFault(t *testing.T) {
 		expired bool
 		revoked bool
 		sub     ades.SubIndication
+		// The signer's certificate is on hold instead, and with compromised
+		// a second list revokes it for good.
+		held, compromised bool
 	}{
-		"unfit and revoked":   {x509.KeyUsageKeyAgreement, false, true, ades.RevokedNoProof},
-		"unfit and good":      {x509.KeyUsageKeyAgreement, false, false, ades.ChainConstraintsFailure},
-		"expired and revoked": {x509.KeyUsageDigitalSignature, true, true, ades.RevokedNoProof},
-		"expired and good":    {x509.KeyUsageDigitalSignature, true, false, ades.OutOfBoundsNoProof},
+		"unfit and revoked":   {x509.KeyUsageKeyAgreement, false, true, ades.RevokedNoProof, false, false},
+		"unfit and good":      {x509.KeyUsageKeyAgreement, false, false, ades.ChainConstraintsFailure, false, false},
+		"expired and revoked": {x509.KeyUsageDigitalSignature, true, true, ades.RevokedNoProof, false, false},
+		"expired and good":    {x509.KeyUsageDigitalSignature, true, false, ades.OutOfBoundsNoProof, false, false},
+		// Step 2 c).
+		"held":             {x509.KeyUsageDigitalSignature, false, true, ades.RevocationDataNotYetObtained, true, false},
+		"unfit and held":   {x509.KeyUsageKeyAgreement, false, true, ades.RevocationDataNotYetObtained, true, false},
+		"expired and held": {x509.KeyUsageDigitalSignature, true, true, ades.RevocationDataNotYetObtained, true, false},
+		"held and revoked": {x509.KeyUsageDigitalSignature, false, true, ades.RevokedNoProof, true, true},
 	} {
 		p := newPKI(t)
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -65,7 +73,11 @@ func TestRevokedWithOtherFault(t *testing.T) {
 		if c.revoked {
 			named, want = []*pkix.Certificate{leaf}, ades.RevocationRevoked
 		}
-		crl, err := p.ca.Revoke(1, named...)
+		reason := pkix.RevocationReason(1) // keyCompromise
+		if c.held {
+			reason = pkix.ReasonCertificateHold
+		}
+		crl, err := p.ca.Revoke(reason, named...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,11 +85,21 @@ func TestRevokedWithOtherFault(t *testing.T) {
 		doc := p.sign(t, invoice, nil)
 		// A list issued before the signing time would not be fresh.
 		time.Sleep(1100 * time.Millisecond)
-		if crl, err = p.ca.Revoke(1, named...); err != nil {
+		if crl, err = p.ca.Revoke(reason, named...); err != nil {
 			t.Fatal(err)
 		}
-		s, err := one(t, doc, &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: []*pkix.CRL{crl}})
-		if err == nil || s.Chain == ades.ChainTrusted || s.Revocation != want || s.SubIndication != c.sub {
+		crls := []*pkix.CRL{crl}
+		if c.compromised {
+			// Listed with a later date than the hold.
+			time.Sleep(1100 * time.Millisecond)
+			final, err := p.ca.Revoke(1, named...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			crls = append(crls, final)
+		}
+		s, err := one(t, doc, &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: crls})
+		if err == nil || s.Indication != ades.Indeterminate || (s.Chain == ades.ChainTrusted) != (c.usage == x509.KeyUsageDigitalSignature && !c.expired && c.revoked) || s.Revocation != want || s.SubIndication != c.sub {
 			t.Error(name, s.Chain, s.Revocation, s.SubIndication, err)
 		}
 	}
