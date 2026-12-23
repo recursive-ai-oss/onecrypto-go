@@ -101,6 +101,7 @@ func (m *keyMemo) privateKey(pub *packet.PublicKey, fields []byte) (any, error) 
 	hashField(h, pub.Curve)
 	hashMPIs(h, pub.MPIs)
 	hashField(h, pub.Raw)
+	hashField(h, pub.KEM)
 	hashField(h, fields)
 	var from [sha256.Size]byte
 	h.Sum(from[:0])
