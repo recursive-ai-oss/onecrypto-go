@@ -154,7 +154,7 @@ func TestPinnedSignerBesideRewrittenKey(t *testing.T) {
 	answer.Status, answer.ThisUpdate, answer.NextUpdate, answer.RevokedAt = pkix.OCSPRevoked, now.Add(-time.Minute), now.Add(time.Hour), now.Add(-time.Minute)
 	encoded, err := ocsp.CreateResponse(&ocsp.ResponseTemplate{Issuer: ca, ProducedAt: now.Add(-time.Minute), Responses: []ocsp.SingleResponse{answer}}, caKey, nil)
 	check(err)
-	response, err := pkix.ParseOCSPResponse(encoded)
+	response, err := pkix.ParseOCSPResponse(encoded, nil)
 	check(err)
 	sent, err := cms.SignBytes([]byte("a letter"), []cms.Signer{{PKIXCertificate: leaf, Key: leafKey}}, nil)
 	check(err)

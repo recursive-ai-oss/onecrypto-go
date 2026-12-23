@@ -36,7 +36,7 @@ func stamp(t *testing.T, usage x509.KeyUsage) (*pkix.Identity, *pkix.Certificate
 	ku, _ := pkix.KeyUsageExtension(usage)
 	eku, _ := pkix.ExtendedKeyUsageExtension([]asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 8}})
 	eku.Critical = true
-	// The root that CreateCA made is younger than the token would be.
+	// The root that NewCA made is younger than the token would be.
 	caCert, err := pkix.CreateCertificate(&pkix.CertificateTemplate{
 		Subject: ca.Certificate.Subject, PublicKey: ca.Certificate.PublicKey, SerialNumber: big.NewInt(1),
 		NotBefore: now.AddDate(0, -1, 0), NotAfter: now.AddDate(1, 0, 0), Extensions: ca.Certificate.Extensions,

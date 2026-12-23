@@ -11,8 +11,15 @@ import (
 func ExampleEnroll() {
 	c := &est.Client{URL: "https://ca.example/.well-known/est", Authorization: "Basic ZGV2aWNlOnNlY3JldA=="}
 	get := func(ctx context.Context) error {
-		cert, key, err := est.Enroll(ctx, c, "device.example")
-		_, _ = cert, key
+		got, err := est.Enroll(ctx, c, "device.example")
+		var pending *est.PendingError
+		if errors.As(err, &pending) {
+			// Keep pending.Key; send pending.Request again later.
+			return err
+		}
+		if err == nil {
+			_, _, _ = got.Certificate, got.Chain, got.Key
+		}
 		return err
 	}
 	_ = get // Calling it contacts the server.
@@ -40,8 +47,9 @@ func ExampleClient_Enroll() {
 	c := &est.Client{URL: "https://ca.example/.well-known/est", Authorization: "Basic ZGV2aWNlOnNlY3JldA=="}
 	enroll := func(ctx context.Context, csr []byte) (*est.Response, error) {
 		r, err := c.Enroll(ctx, csr)
-		if err == nil && r.Pending {
-			err = errors.New("send the same request again after r.RetryAfter")
+		var pending *est.PendingError
+		if errors.As(err, &pending) {
+			// Send pending.Request again after pending.RetryAfter.
 		}
 		return r, err
 	}

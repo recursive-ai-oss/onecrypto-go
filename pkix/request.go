@@ -36,14 +36,13 @@ type CertificateRequest struct {
 	Signature          []byte
 }
 
-// ParseRequest reads one certification request with the default limits.
-func ParseRequest(data []byte) (*CertificateRequest, error) {
-	return ParseOptions{}.ParseRequest(data)
+// ParseRequest reads one certification request.
+// A nil opts means the default limits.
+func ParseRequest(data []byte, opts *ParseOptions) (*CertificateRequest, error) {
+	return optionsOf(opts).parseRequest(data)
 }
 
-// ParseRequest reads one certification request in DER or BER. The result
-// aliases a copy of data.
-func (o ParseOptions) ParseRequest(data []byte) (*CertificateRequest, error) {
+func (o ParseOptions) parseRequest(data []byte) (*CertificateRequest, error) {
 	const what = "certification request"
 	o = o.withDefaults()
 	e, err := decodeCopy(data, o.MaxSize, what)
@@ -199,7 +198,7 @@ func (p *Prepared) CompleteRequest(signature []byte) (*CertificateRequest, error
 	if err != nil {
 		return nil, err
 	}
-	return ParseRequest(raw)
+	return ParseRequest(raw, nil)
 }
 
 // CreateRequest makes a certification request for the signer's key.

@@ -108,7 +108,7 @@ func newParty(t failer) party {
 		must(err)
 		return out
 	}
-	ca, err := pkix.CreateCA("Test Root")
+	ca, err := pkix.NewCA("Test Root")
 	must(err)
 	id, err := ca.IssueSigner("signer@example.org")
 	must(err)

@@ -26,8 +26,12 @@ directories, and in the archives and mail inside them, and says which need
 replacing. Nothing is modified, and nothing is contacted except the servers
 -tls names.
 
-Exit status: 0 done, 1 a finding at or above -fail-on, 2 bad usage or a file
-that cannot be used.
+Exit status:
+  0  done
+  1  a finding at or above -fail-on
+  2  bad usage or a file that cannot be used; also, with -fail-on and no such
+     finding, something that could not be read, which the report lists as
+     "not read"
 `
 
 func scan(ctx context.Context, env *environment, args []string) int {
@@ -44,7 +48,7 @@ func scan(ctx context.Context, env *environment, args []string) int {
 	maxDepth := o.Int("max-depth", 8, "open containers nested at most this `deep`")
 	maxExpanded := o.Int64("max-expanded", 2<<30, "take at most this many `octets` out of containers")
 	follow := o.Bool("follow-symlinks", false, "follow symbolic links found in directories")
-	failOn := o.String("fail-on", "", "exit 1 on a finding of this `severity` or above: info, low, medium or high")
+	failOn := o.String("fail-on", "", "exit 1 on a finding of this `severity` or above, 2 when something could not be read: info, low, medium or high")
 	paths, status, done := o.parse(args)
 	if done {
 		return status
@@ -137,6 +141,10 @@ func scan(ctx context.Context, env *environment, args []string) int {
 			if int(f.Severity) >= threshold {
 				return exitFound
 			}
+		}
+		// A gate must not pass what it did not see.
+		if len(report.Issues) > 0 {
+			return exitUsage
 		}
 	}
 	return exitOK

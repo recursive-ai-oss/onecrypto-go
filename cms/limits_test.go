@@ -128,7 +128,7 @@ func TestMessageListsAndCallerResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := pkix.ParseOCSPResponse(raw)
+	response, err := pkix.ParseOCSPResponse(raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

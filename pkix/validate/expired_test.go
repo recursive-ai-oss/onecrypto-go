@@ -59,7 +59,7 @@ func archived(issuer party, c *pkix.Certificate, value []byte) *pkix.OCSPBasicRe
 		b.Sequence(func(b *der.Builder) { b.OID(asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2}) })
 		b.BitString(signature)
 	})
-	return must(pkix.ParseOCSPBasicResponse(must(out.Bytes())))
+	return must(pkix.ParseOCSPBasicResponse(must(out.Bytes()), nil))
 }
 
 // Data issued after a certificate expired shows it good only when its issuer

@@ -155,7 +155,7 @@ func certificates(list []der.Element) ([]*pkix.Certificate, error) {
 	}
 	out := make([]*pkix.Certificate, 0, len(list))
 	for _, e := range list {
-		c, err := pkix.ParseCertificate(e.Raw)
+		c, err := pkix.ParseCertificate(e.Raw, nil)
 		if err != nil {
 			return nil, err
 		}

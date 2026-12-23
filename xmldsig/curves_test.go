@@ -30,7 +30,7 @@ func TestBrainpoolAndEd448(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys = append(keys, ed)
-	ca, err := pkix.CreateCA("signer")
+	ca, err := pkix.NewCA("signer")
 	if err != nil {
 		t.Fatal(err)
 	}

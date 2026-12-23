@@ -41,7 +41,7 @@ func certificate(t testing.TB, c *pkix.Certificate) *x509.Certificate {
 }
 
 func newPKI(t testing.TB) *pki {
-	ca, err := pkix.CreateCA("Test Root")
+	ca, err := pkix.NewCA("Test Root")
 	if err != nil {
 		t.Fatal(err)
 	}

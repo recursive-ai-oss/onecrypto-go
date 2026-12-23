@@ -211,8 +211,8 @@ func pssParameters(params []byte) (scheme, error) {
 type VerifyOptions struct {
 	// Policy refuses weak algorithms and keys. Nil means policy.Standard.
 	Policy *policy.Policy
-	// At is the time the algorithms are judged at. Zero means now.
-	At time.Time
+	// Time is when the algorithms are judged. Zero means now.
+	Time time.Time
 	// PKI judges the algorithms as those of a certificate authority
 	// (policy.VerifyPKI), for a signature on a certificate or on revocation
 	// data: policy.Standard then rejects SHA-1 from 2017 on. Without it, SHA-1
@@ -262,7 +262,7 @@ func (p PublicKeyInfo) Verify(alg AlgorithmIdentifier, signed, signature []byte,
 		return none, err
 	}
 	// The policy bounds the size of an RSA key before work is done with it.
-	decision := o.Policy.CheckKey(key, use, o.At)
+	decision := o.Policy.CheckKey(key, use, o.Time)
 	if err := decision.Err(); err != nil {
 		return none, err
 	}
@@ -285,7 +285,7 @@ func (p PublicKeyInfo) Verify(alg AlgorithmIdentifier, signed, signature []byte,
 		if h == 0 {
 			continue
 		}
-		d := o.Policy.Check(policy.HashAlgorithm(h), use, o.At)
+		d := o.Policy.Check(policy.HashAlgorithm(h), use, o.Time)
 		if err := d.Err(); err != nil {
 			return none, err
 		}

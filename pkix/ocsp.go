@@ -157,13 +157,13 @@ type OCSPRequest struct {
 	Certificates       []*Certificate
 }
 
-// ParseOCSPRequest reads one request with the default limits.
-func ParseOCSPRequest(data []byte) (*OCSPRequest, error) {
-	return ParseOptions{}.ParseOCSPRequest(data)
+// ParseOCSPRequest reads one request.
+// A nil opts means the default limits.
+func ParseOCSPRequest(data []byte, opts *ParseOptions) (*OCSPRequest, error) {
+	return optionsOf(opts).parseOCSPRequest(data)
 }
 
-// ParseOCSPRequest reads one request. The result aliases a copy of data.
-func (o ParseOptions) ParseOCSPRequest(data []byte) (*OCSPRequest, error) {
+func (o ParseOptions) parseOCSPRequest(data []byte) (*OCSPRequest, error) {
 	const what = "OCSP request"
 	o = o.withDefaults()
 	e, err := decodeCopy(data, o.MaxSize, what)
@@ -291,7 +291,7 @@ func (o ParseOptions) certificateList(wrapper der.Element) ([]*Certificate, erro
 	}
 	var out []*Certificate
 	for _, item := range list {
-		c, err := o.ParseCertificate(item.Raw)
+		c, err := o.parseCertificate(item.Raw)
 		if err != nil {
 			return nil, err
 		}
@@ -338,13 +338,13 @@ type OCSPResponse struct {
 	Basic *OCSPBasicResponse
 }
 
-// ParseOCSPResponse reads one response with the default limits.
-func ParseOCSPResponse(data []byte) (*OCSPResponse, error) {
-	return ParseOptions{}.ParseOCSPResponse(data)
+// ParseOCSPResponse reads one response.
+// A nil opts means the default limits.
+func ParseOCSPResponse(data []byte, opts *ParseOptions) (*OCSPResponse, error) {
+	return optionsOf(opts).parseOCSPResponse(data)
 }
 
-// ParseOCSPResponse reads one response. The result aliases a copy of data.
-func (o ParseOptions) ParseOCSPResponse(data []byte) (*OCSPResponse, error) {
+func (o ParseOptions) parseOCSPResponse(data []byte) (*OCSPResponse, error) {
 	const what = "OCSP response"
 	o = o.withDefaults()
 	e, err := decodeCopy(data, o.MaxSize, what)
@@ -388,7 +388,7 @@ func (o ParseOptions) ParseOCSPResponse(data []byte) (*OCSPResponse, error) {
 		return nil, err
 	}
 	if r.ResponseType.Equal(oidOCSPBasic) {
-		if r.Basic, err = o.ParseOCSPBasicResponse(r.Response); err != nil {
+		if r.Basic, err = o.parseOCSPBasicResponse(r.Response); err != nil {
 			return nil, err
 		}
 	}
@@ -452,13 +452,12 @@ type OCSPBasicResponse struct {
 
 // ParseOCSPBasicResponse reads a BasicOCSPResponse, the form that signature
 // formats embed, with the default limits.
-func ParseOCSPBasicResponse(data []byte) (*OCSPBasicResponse, error) {
-	return ParseOptions{}.ParseOCSPBasicResponse(data)
+// A nil opts means the default limits.
+func ParseOCSPBasicResponse(data []byte, opts *ParseOptions) (*OCSPBasicResponse, error) {
+	return optionsOf(opts).parseOCSPBasicResponse(data)
 }
 
-// ParseOCSPBasicResponse reads a BasicOCSPResponse. The result aliases a copy
-// of data.
-func (o ParseOptions) ParseOCSPBasicResponse(data []byte) (*OCSPBasicResponse, error) {
+func (o ParseOptions) parseOCSPBasicResponse(data []byte) (*OCSPBasicResponse, error) {
 	const what = "basic OCSP response"
 	o = o.withDefaults()
 	e, err := decodeCopy(data, o.MaxSize, what)

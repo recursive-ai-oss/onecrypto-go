@@ -249,7 +249,7 @@ func order(t *testing.T, ca *pair, orders *int, refuseFirst error) func(context.
 		if *orders == 1 && refuseFirst != nil {
 			return nil, refuseFirst
 		}
-		request, err := pkix.ParseRequest(o.Request)
+		request, err := pkix.ParseRequest(o.Request, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

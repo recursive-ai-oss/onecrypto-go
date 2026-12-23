@@ -27,8 +27,10 @@
 //
 // # Errors
 //
+// A nil error means the certificate is there, or the revocation was accepted.
 // A refusal is a [*StatusError] or an *online.Error; both match
-// online.ErrRejected. An answer that cannot be read matches
+// online.ErrRejected. A request still undecided after Client.MaxPollWait is a
+// [*PendingError], which [Client.Poll] takes up again. An answer that cannot be read matches
 // onecrypto.ErrFormat, one that does not prove what it claims
 // onecrypto.ErrTampered, and an exceeded bound onecrypto.ErrLimit.
 package cmp

@@ -19,15 +19,13 @@ import (
 	"recursiveai.org/go/onecrypto/policy"
 )
 
-// Options bounds the work done on untrusted input. The zero value has the
-// default limits, and the functions of the same names as its methods use it.
-type Options struct {
+type options struct {
 	Limits policy.Limits
 }
 
-func (o Options) limits() policy.Limits { return o.Limits.WithDefaults() }
+func (o options) limits() policy.Limits { return o.Limits.WithDefaults() }
 
-func (o Options) decode(data []byte) (der.Element, error) {
+func (o options) decode(data []byte) (der.Element, error) {
 	l := o.limits()
 	if int64(len(data)) > l.MaxContentSize {
 		return der.Element{}, errs.New(errs.ErrLimit, "pkcs8: input too large")
@@ -94,10 +92,12 @@ func (v PrivateKeyInfo) GoString() string { return v.String() }
 
 // Parse reads an unencrypted PrivateKeyInfo, DER or BER. It reads a key of
 // any algorithm; [PrivateKeyInfo.Key] says whether it can be used.
-func Parse(data []byte) (*PrivateKeyInfo, error) { return Options{}.Parse(data) }
+// A zero limits means the default limits.
+func Parse(data []byte, limits policy.Limits) (*PrivateKeyInfo, error) {
+	return options{Limits: limits}.parse(data)
+}
 
-// Parse is [Parse] under the limits of o.
-func (o Options) Parse(data []byte) (*PrivateKeyInfo, error) {
+func (o options) parse(data []byte) (*PrivateKeyInfo, error) {
 	if int64(len(data)) > o.limits().MaxContentSize {
 		return nil, errs.New(errs.ErrLimit, "pkcs8: input too large")
 	}
@@ -190,7 +190,7 @@ func build(alg asn1.ObjectIdentifier, params, private []byte) (*PrivateKeyInfo, 
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrFormat, "pkcs8: cannot encode the key", err)
 	}
-	return Parse(out)
+	return Parse(out, policy.Limits{})
 }
 
 func algorithmIdentifier(b *der.Builder, alg asn1.ObjectIdentifier, params []byte) {
@@ -208,7 +208,7 @@ func New(key crypto.PrivateKey, includePublicKey bool) (*PrivateKeyInfo, error) 
 	if err != nil {
 		return nil, err
 	}
-	k, err := Parse(encoded)
+	k, err := Parse(encoded, policy.Limits{})
 	if err != nil || !includePublicKey {
 		return k, err
 	}
@@ -231,5 +231,5 @@ func New(key crypto.PrivateKey, includePublicKey bool) (*PrivateKeyInfo, error) 
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrFormat, "pkcs8: cannot encode the key", err)
 	}
-	return Parse(out)
+	return Parse(out, policy.Limits{})
 }

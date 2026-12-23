@@ -11,7 +11,7 @@ import (
 
 // A message cannot be completed as a certificate request.
 func TestPrepareMessage(t *testing.T) {
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestMLDSACertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := pkix.ParseCertificate(raw)
+	c, err := pkix.ParseCertificate(raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestMLDSACertificate(t *testing.T) {
 	for _, at := range []int{20, len(c.RawTBS) / 2, len(raw) - 1} {
 		changed := append([]byte(nil), raw...)
 		changed[at] ^= 1
-		x, err := pkix.ParseCertificate(changed)
+		x, err := pkix.ParseCertificate(changed, nil)
 		if err != nil {
 			continue
 		}

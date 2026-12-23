@@ -14,7 +14,7 @@ import (
 
 func TestOCSPFromOpenSSL(t *testing.T) {
 	ca, leaf := certificate(t, "ca.der"), certificate(t, "leaf.der")
-	req, err := pkix.ParseOCSPRequest(fixture(t, "ocsp-req.der"))
+	req, err := pkix.ParseOCSPRequest(fixture(t, "ocsp-req.der"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestOCSPFromOpenSSL(t *testing.T) {
 		t.Fatalf("%x\n%x %v", mine.Raw, req.Requests[0].CertID.Raw, err)
 	}
 
-	resp, err := pkix.ParseOCSPResponse(fixture(t, "ocsp-resp.der"))
+	resp, err := pkix.ParseOCSPResponse(fixture(t, "ocsp-resp.der"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,10 +57,10 @@ func TestMalformedOCSP(t *testing.T) {
 		raw := fixture(t, name)
 		parse := func(data []byte) error {
 			if name == "ocsp-req.der" {
-				_, err := pkix.ParseOCSPRequest(data)
+				_, err := pkix.ParseOCSPRequest(data, nil)
 				return err
 			}
-			_, err := pkix.ParseOCSPResponse(data)
+			_, err := pkix.ParseOCSPResponse(data, nil)
 			return err
 		}
 		for i := range len(raw) {
@@ -73,10 +73,10 @@ func TestMalformedOCSP(t *testing.T) {
 		}
 	}
 	// An error status carries no response; success must.
-	if r, err := pkix.ParseOCSPResponse([]byte{0x30, 3, 10, 1, 3}); err != nil || r.Status != pkix.OCSPTryLater {
+	if r, err := pkix.ParseOCSPResponse([]byte{0x30, 3, 10, 1, 3}, nil); err != nil || r.Status != pkix.OCSPTryLater {
 		t.Fatal(r, err)
 	}
-	if _, err := pkix.ParseOCSPResponse([]byte{0x30, 3, 10, 1, 0}); !errors.Is(err, onecrypto.ErrFormat) {
+	if _, err := pkix.ParseOCSPResponse([]byte{0x30, 3, 10, 1, 0}, nil); !errors.Is(err, onecrypto.ErrFormat) {
 		t.Fatal(err)
 	}
 }
@@ -85,18 +85,18 @@ func FuzzParseOCSP(f *testing.F) {
 	f.Add(fixture(f, "ocsp-req.der"))
 	f.Add(fixture(f, "ocsp-resp.der"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if r, err := pkix.ParseOCSPRequest(data); err == nil {
+		if r, err := pkix.ParseOCSPRequest(data, nil); err == nil {
 			readAll(r.Extensions)
-			if _, err := pkix.ParseOCSPRequest(r.Raw); err != nil {
+			if _, err := pkix.ParseOCSPRequest(r.Raw, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if r, err := pkix.ParseOCSPResponse(data); err == nil {
-			if _, err := pkix.ParseOCSPResponse(r.Raw); err != nil {
+		if r, err := pkix.ParseOCSPResponse(data, nil); err == nil {
+			if _, err := pkix.ParseOCSPResponse(r.Raw, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
-		pkix.ParseOCSPBasicResponse(data)
+		pkix.ParseOCSPBasicResponse(data, nil)
 	})
 }
 
@@ -105,7 +105,7 @@ func ExampleParseOCSPResponse() {
 	if err != nil {
 		panic(err)
 	}
-	resp, err := pkix.ParseOCSPResponse(data)
+	resp, err := pkix.ParseOCSPResponse(data, nil)
 	if err != nil {
 		panic(err)
 	}

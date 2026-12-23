@@ -156,7 +156,7 @@ func readFile(t *testing.T, name string) []byte {
 
 func readCertificate(t *testing.T, name string) *pkix.Certificate {
 	t.Helper()
-	c, err := pkix.ParseCertificate(derOf(readFile(t, name), "CERTIFICATE"))
+	c, err := pkix.ParseCertificate(derOf(readFile(t, name), "CERTIFICATE"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestReissue(t *testing.T) {
 
 	r = fix(t, q)
 	c := readCertificate(t, r.Files[0])
-	if _, err := c.VerifySignature(ca.cert.PublicKey, &pkix.VerifyOptions{At: fixTime}); err != nil {
+	if _, err := c.VerifySignature(ca.cert.PublicKey, &pkix.VerifyOptions{Time: fixTime}); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(c.Subject.Raw, leaf.cert.Subject.Raw) {
@@ -319,7 +319,7 @@ func TestProtectedKeys(t *testing.T) {
 			if !bytes.Contains(data, []byte("BEGIN PRIVATE KEY")) {
 				t.Fatal("not in the clear")
 			}
-		} else if _, err := (pkcs8.Options{}).ParsePEM(data, []byte(password)); err != nil ||
+		} else if _, err := pkcs8.ParsePEM(data, []byte(password), policy.Limits{}); err != nil ||
 			!bytes.Contains(data, []byte("ENCRYPTED")) {
 			t.Fatal("not protected", err)
 		}
@@ -669,7 +669,7 @@ func TestRotateOpenPGPPrimary(t *testing.T) {
 
 func readKey(t *testing.T, name string) crypto.PrivateKey {
 	t.Helper()
-	info, err := (pkcs8.Options{}).ParsePEM(readFile(t, name), nil)
+	info, err := pkcs8.ParsePEM(readFile(t, name), nil, policy.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}

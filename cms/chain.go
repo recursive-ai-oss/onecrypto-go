@@ -121,7 +121,7 @@ func revocationChoice(raw []byte, l policy.Limits) (*pkix.CRL, *pkix.OCSPBasicRe
 		return nil, nil
 	}
 	if !e.IsContext(1) {
-		crl, err := pkix.ParseCRL(raw)
+		crl, err := pkix.ParseCRL(raw, nil)
 		if err != nil {
 			return nil, nil
 		}
@@ -131,7 +131,7 @@ func revocationChoice(raw []byte, l policy.Limits) (*pkix.CRL, *pkix.OCSPBasicRe
 	if err != nil || len(f) != 2 || !isOID([][]byte{f[0].Raw}, oidRevocationOCSP) {
 		return nil, nil
 	}
-	response, err := pkix.ParseOCSPResponse(f[1].Raw)
+	response, err := pkix.ParseOCSPResponse(f[1].Raw, nil)
 	if err != nil {
 		return nil, nil
 	}

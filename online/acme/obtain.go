@@ -241,7 +241,7 @@ func (c *Client) checkChain(data []byte, want Expected) (Chain, error) {
 		return nil, err
 	}
 	leaf := chain[0]
-	parsed, err := pkix.ParseCertificate(leaf.Raw)
+	parsed, err := pkix.ParseCertificate(leaf.Raw, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -381,7 +381,7 @@ func (c *Client) Obtain(ctx context.Context, r *Request) (*Result, error) {
 // certificate must then hold.
 func (r *Request) certificateRequest(template *x509.CertificateRequest) (csr, spki []byte, err error) {
 	if r.CSR != nil {
-		parsed, err := pkix.ParseRequest(r.CSR)
+		parsed, err := pkix.ParseRequest(r.CSR, nil)
 		if err != nil {
 			return nil, nil, err
 		}

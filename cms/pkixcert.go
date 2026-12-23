@@ -19,7 +19,7 @@ func reparsed(c *pkix.Certificate) (*pkix.Certificate, error) {
 	if c == nil || len(c.Raw) == 0 {
 		return nil, malformed("certificate")
 	}
-	return pkix.ParseCertificate(c.Raw)
+	return pkix.ParseCertificate(c.Raw, nil)
 }
 
 // certificateOf returns the certificate given in one of the two forms, or nil

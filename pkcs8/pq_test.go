@@ -10,6 +10,8 @@ import (
 	"os"
 	"testing"
 
+	"recursiveai.org/go/onecrypto/policy"
+
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/composite"
 	"recursiveai.org/go/onecrypto/mldsa"
@@ -20,7 +22,7 @@ import (
 // reread writes a key and reads it back.
 func reread(t *testing.T, data []byte, form pkcs8.Form) {
 	t.Helper()
-	k, err := pkcs8.ParsePrivateKey(data)
+	k, err := pkcs8.ParsePrivateKey(data, policy.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +44,7 @@ func TestMLKeyForms(t *testing.T) {
 		reread(t, read(t, family+"-expanded.der"), pkcs8.FormDefault)
 		reread(t, read(t, family+"-both.der"), pkcs8.FormBoth)
 
-		k, err := pkcs8.ParsePrivateKey(read(t, family+"-expanded.der"))
+		k, err := pkcs8.ParsePrivateKey(read(t, family+"-expanded.der"), policy.Limits{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,7 +53,7 @@ func TestMLKeyForms(t *testing.T) {
 				t.Errorf("%s form %d without a seed: %v", family, form, err)
 			}
 		}
-		info, err := pkcs8.Parse(read(t, family+"-seed.der"))
+		info, err := pkcs8.Parse(read(t, family+"-seed.der"), policy.Limits{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +64,7 @@ func TestMLKeyForms(t *testing.T) {
 	}
 	for _, name := range []string{"mldsa-inconsistent-1", "mldsa-inconsistent-2", "mldsa-inconsistent-3",
 		"mlkem-inconsistent-1", "mlkem-inconsistent-3"} {
-		if _, err := pkcs8.ParsePrivateKey(read(t, name+".der")); !errors.Is(err, onecrypto.ErrFormat) {
+		if _, err := pkcs8.ParsePrivateKey(read(t, name+".der"), policy.Limits{}); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -104,7 +106,7 @@ func TestComposite(t *testing.T) {
 			t.Fatal(err)
 		}
 		reread(t, data, pkcs8.FormDefault)
-		k, err := pkcs8.ParsePrivateKey(data)
+		k, err := pkcs8.ParsePrivateKey(data, policy.Limits{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -143,7 +145,7 @@ func TestStatefulKeysAreNotLoaded(t *testing.T) {
 		body := append([]byte{2, 1, 0, 0x30, byte(len(alg))}, alg...)
 		body = append(body, 4, 4, 1, 2, 3, 4)
 		data := append([]byte{0x30, byte(len(body))}, body...)
-		if k, err := pkcs8.ParsePrivateKey(data); k != nil || !errors.Is(err, onecrypto.ErrUnsupported) {
+		if k, err := pkcs8.ParsePrivateKey(data, policy.Limits{}); k != nil || !errors.Is(err, onecrypto.ErrUnsupported) {
 			t.Errorf("%s: %v, %v", oid, k, err)
 		}
 	}
@@ -161,7 +163,7 @@ func ExampleMarshalForm() {
 		fmt.Println(err)
 		return
 	}
-	read, err := pkcs8.ParsePrivateKey(data)
+	read, err := pkcs8.ParsePrivateKey(data, policy.Limits{})
 	fmt.Printf("%T %d %v\n", read, len(data), err)
 	// Output: *mldsa.PrivateKey 54 <nil>
 }

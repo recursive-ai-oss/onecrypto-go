@@ -152,7 +152,7 @@ func TestNothingAuthenticatesTheAuthority(t *testing.T) {
 	server := &authority{t: t, ca: newPKI(t).ca}
 	c := pinnedTo(server)
 	c.Fingerprint = nil
-	_, _, err := Enroll(context.Background(), c, "CN=device", "challenge")
+	_, err := Enroll(context.Background(), c, "CN=device", "challenge")
 	if !errors.Is(err, onecrypto.ErrPolicy) || server.sent != 0 {
 		t.Fatal(err, server.sent)
 	}

@@ -201,7 +201,7 @@ func (f *fixer) vouchers(ca *pkix.Certificate) ([]*pkix.Certificate, error) {
 			return nil, err
 		}
 		for _, raw := range certificatesIn(data) {
-			if c, err := pkix.ParseCertificate(raw); err == nil {
+			if c, err := pkix.ParseCertificate(raw, nil); err == nil {
 				out = append(out, c)
 			}
 		}
@@ -278,7 +278,7 @@ func (f *fixer) issuedBy(c *pkix.Certificate, vouchers []*pkix.Certificate) bool
 			usageErr != nil || present && usage&x509.KeyUsageCertSign == 0 {
 			continue
 		}
-		if _, err := c.VerifySignature(v.PublicKey, &pkix.VerifyOptions{Policy: origin, At: c.NotBefore}); err == nil {
+		if _, err := c.VerifySignature(v.PublicKey, &pkix.VerifyOptions{Policy: origin, Time: c.NotBefore}); err == nil {
 			return true
 		}
 	}
@@ -322,7 +322,7 @@ func (f *fixer) loadCA() (*pkix.Certificate, crypto.Signer, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	ca, err := pkix.ParseCertificate(derOf(data, "CERTIFICATE"))
+	ca, err := pkix.ParseCertificate(derOf(data, "CERTIFICATE"), nil)
 	if err != nil {
 		return nil, nil, &FixError{UnsupportedInput, err}
 	}
@@ -360,10 +360,10 @@ func (f *fixer) reissue(data []byte) error {
 		}
 		return f.reissueKey(data)
 	}
-	if _, err := pkix.ParseCertificate(data); err == nil {
+	if _, err := pkix.ParseCertificate(data, nil); err == nil {
 		return f.reissueCertificate(data)
 	}
-	if _, err := pkix.ParseRequest(data); err == nil {
+	if _, err := pkix.ParseRequest(data, nil); err == nil {
 		return f.reissueRequest(data)
 	}
 	return f.reissueKey(data)
@@ -388,7 +388,7 @@ func (f *fixer) reissueKey(data []byte) error {
 }
 
 func (f *fixer) reissueRequest(data []byte) error {
-	old, err := pkix.ParseRequest(data)
+	old, err := pkix.ParseRequest(data, nil)
 	if err != nil {
 		return &FixError{UnsupportedInput, err}
 	}
@@ -418,7 +418,7 @@ func (f *fixer) request(subject pkix.Name, extensions pkix.Extensions, key crypt
 }
 
 func (f *fixer) reissueCertificate(data []byte) error {
-	old, err := pkix.ParseCertificate(data)
+	old, err := pkix.ParseCertificate(data, nil)
 	if err != nil {
 		return &FixError{UnsupportedInput, err}
 	}

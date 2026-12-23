@@ -94,7 +94,7 @@ func (a *AIA) FetchIssuers(ctx context.Context, cert *pkix.Certificate) ([]Fetch
 }
 
 func parseCertificates(data []byte) ([]*pkix.Certificate, error) {
-	c, derErr := pkix.ParseCertificate(data)
+	c, derErr := pkix.ParseCertificate(data, nil)
 	if derErr == nil {
 		return []*pkix.Certificate{c}, nil
 	}
@@ -117,7 +117,7 @@ func parseCertificates(data []byte) ([]*pkix.Certificate, error) {
 		if block.Type != "CERTIFICATE" {
 			return nil, errNoCertificates
 		}
-		c, err := pkix.ParseCertificate(block.Bytes)
+		c, err := pkix.ParseCertificate(block.Bytes, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -217,7 +217,7 @@ func (c *CRL) at() time.Time {
 }
 
 func parseCRL(data []byte) (*pkix.CRL, error) {
-	l, derErr := pkix.ParseCRL(data)
+	l, derErr := pkix.ParseCRL(data, nil)
 	if derErr == nil {
 		return l, nil
 	}
@@ -231,7 +231,7 @@ func parseCRL(data []byte) (*pkix.CRL, error) {
 	if next, _, err := pemutil.Next(rest); block.Type != "X509 CRL" || next != nil || err != nil {
 		return nil, errs.New(errs.ErrFormat, "online: not one PEM revocation list")
 	}
-	return pkix.ParseCRL(block.Bytes)
+	return pkix.ParseCRL(block.Bytes, nil)
 }
 
 // Fetch reads one DER or PEM revocation list at url, of at most 32 MiB.

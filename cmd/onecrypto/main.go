@@ -5,6 +5,7 @@
 //	onecrypto pgp      asks the OpenPGP web of trust about user IDs
 //	onecrypto sop      the stateless OpenPGP command line
 //	onecrypto sopv     its verification-only subset
+//	onecrypto version  says which version this is
 //
 // Each explains itself with -help, sop with the subcommands of
 // draft-dkg-openpgp-stateless-cli:
@@ -26,6 +27,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 )
 
@@ -43,7 +46,24 @@ type environment struct {
 // A command gets the arguments after its name and returns the exit status.
 type command func(ctx context.Context, env *environment, args []string) int
 
-var commands = map[string]command{}
+var commands = map[string]command{"version": versionCommand}
+
+// versionCommand prints the module version the program was built from.
+func versionCommand(_ context.Context, env *environment, args []string) int {
+	if len(args) > 0 {
+		fmt.Fprintln(env.stderr, "usage: onecrypto version")
+		if args[0] == "-help" || args[0] == "--help" || args[0] == "-h" {
+			return exitOK
+		}
+		return exitUsage
+	}
+	v := "(devel)"
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		v = info.Main.Version
+	}
+	fmt.Fprintln(env.stdout, "onecrypto", v, runtime.Version())
+	return exitOK
+}
 
 func run(ctx context.Context, env *environment, name string, args []string) int {
 	if c, ok := commands[name]; ok {
@@ -54,7 +74,7 @@ func run(ctx context.Context, env *environment, name string, args []string) int 
 			return c(ctx, env, args[1:])
 		}
 	}
-	fmt.Fprintln(env.stderr, "usage: onecrypto scan|fix|pgp|sop|sopv [arguments]; each takes -help, sop its subcommands")
+	fmt.Fprintln(env.stderr, "usage: onecrypto scan|fix|pgp|sop|sopv|version [arguments]; each takes -help, sop its subcommands")
 	return exitUnsupportedSubcommand
 }
 

@@ -393,19 +393,19 @@ func (f *fixer) privateKey(data []byte) (crypto.PrivateKey, bool, error) {
 		}
 		return k.Key, h.Cipher != "none", nil
 	}
-	o := pkcs8.Options{Limits: f.q.Limits}
+	o := f.q.Limits
 	var info *pkcs8.PrivateKeyInfo
 	var err error
 	var protected bool
 	switch {
 	case b != nil:
 		protected = hasProtectedKey(data)
-		info, err = o.ParsePEM(data, f.q.Password)
+		info, err = pkcs8.ParsePEM(data, f.q.Password, o)
 	case pkcs8.IsEncrypted(data):
 		protected = true
-		info, err = o.Decrypt(data, f.q.Password)
+		info, err = pkcs8.Decrypt(data, f.q.Password, o)
 	default:
-		info, err = o.Parse(data)
+		info, err = pkcs8.Parse(data, o)
 	}
 	if err != nil {
 		return nil, false, missing(err)

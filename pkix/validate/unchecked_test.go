@@ -109,7 +109,7 @@ func TestRefusedResponderRevocation(t *testing.T) {
 		raw := must(ocsp.CreateResponse(&ocsp.ResponseTemplate{Issuer: root.c, Responder: root.c, ProducedAt: now,
 			Responses: []ocsp.SingleResponse{about}}, root.k, &pkix.SignatureOptions{Hash: crypto.SHA384}))
 		o := validate.Options{Anchors: validate.Anchors(root.c), Time: now, Revocation: validate.RequireAll,
-			OCSP: []*pkix.OCSPBasicResponse{must(pkix.ParseOCSPResponse(raw)).Basic,
+			OCSP: []*pkix.OCSPBasicResponse{must(pkix.ParseOCSPResponse(raw, nil)).Basic,
 				said(root, resp, leaf.c, pkix.OCSPGood, now, now.Add(day), resp.c)}}
 		o.Policy = refusing(policy.SHA384)
 		expect(t, "refused answer about the responder", leaf.c, o, validate.Indeterminate, validate.Unknown)

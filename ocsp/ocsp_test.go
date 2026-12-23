@@ -16,7 +16,7 @@ import (
 
 func setup(t testing.TB) (*pkix.Identity, *pkix.Certificate, *ocsp.Responder) {
 	t.Helper()
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestVerify(t *testing.T) {
 		t.Errorf("stale: %v %v", got.Status, err)
 	}
 	// No changed octet may turn into another accepted answer.
-	original, err := pkix.ParseOCSPResponse(response)
+	original, err := pkix.ParseOCSPResponse(response, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestVerify(t *testing.T) {
 		if _, err := ocsp.Verify(changed, leaf, ca.Certificate, nil); err != nil {
 			continue
 		}
-		p, err := pkix.ParseOCSPResponse(changed)
+		p, err := pkix.ParseOCSPResponse(changed, nil)
 		if err != nil || string(p.Basic.RawTBS) != string(original.Basic.RawTBS) {
 			t.Fatalf("octet %d changed and the answer is still accepted", i)
 		}
@@ -96,7 +96,7 @@ func FuzzRespond(f *testing.F) {
 	f.Add(q)
 	f.Fuzz(func(t *testing.T, request []byte) {
 		out, _ := r.Respond(context.Background(), request, time.Time{})
-		if _, err := pkix.ParseOCSPResponse(out); err != nil {
+		if _, err := pkix.ParseOCSPResponse(out, nil); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -126,7 +126,7 @@ func FuzzParsePrepared(f *testing.F) {
 }
 
 func Example() {
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	if err != nil {
 		log.Fatal(err)
 	}

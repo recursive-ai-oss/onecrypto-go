@@ -11,11 +11,13 @@ import (
 	"crypto/sha3"
 	"crypto/sha512"
 	"encoding/asn1"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
 	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/online"
 	"recursiveai.org/go/onecrypto/online/internal/enroll"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -103,22 +105,112 @@ type Response struct {
 	Polls int
 }
 
-// Enroll makes an ECDSA P-256 key, requests an initial certificate for
-// subject, written as in RFC 4514, and returns both.
-func Enroll(ctx context.Context, c *Client, subject string) (*pkix.Certificate, crypto.Signer, error) {
+// Enrollment is what [Enroll] got.
+type Enrollment struct {
+	// Certificate is the issued certificate.
+	Certificate *pkix.Certificate
+	// Chain is the CA certificates the server offered, as sent: none of them is
+	// validated, and being offered gives them no trust.
+	Chain []*pkix.Certificate
+	// Key is the private key made for the certificate. It is secret.
+	Key crypto.Signer `json:"-"`
+}
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Enrollment) String() string { return "cmp.Enrollment" }
+
+// GoString does the same for %#v.
+func (v Enrollment) GoString() string { return v.String() }
+
+// Enroll makes an ECDSA P-256 key and requests an initial certificate for
+// subject, written as in RFC 4514. A nil error means the certificate is
+// there. A request still pending after c.MaxPollWait is a [*PendingError],
+// which holds the key; a refusal is a [*StatusError].
+func Enroll(ctx context.Context, c *Client, subject string) (*Enrollment, error) {
+	if c == nil {
+		return nil, enroll.Unsupported("cmp: no client")
+	}
 	name, err := pkix.ParseNameString(subject)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	r, err := c.Initialize(ctx, &Request{Key: key, Subject: name})
 	if err != nil {
-		return nil, nil, err
+		var pending *PendingError
+		if errors.As(err, &pending) {
+			pending.Key = key
+		}
+		return nil, err
 	}
-	return r.Certificate, key, nil
+	return &Enrollment{Certificate: r.Certificate, Chain: r.CACertificates, Key: key}, nil
+}
+
+// Transaction is a request the server has not decided yet, as [Client.Poll]
+// takes it. It is good for the Client that made it, or one with the same
+// protection.
+type Transaction struct {
+	id, theirNonce []byte
+	sender         pkix.Name
+	certReqID      int64
+	bodyType       int
+	want           enroll.Requested
+}
+
+// String shows the name of the type and none of its fields.
+func (Transaction) String() string { return "cmp.Transaction" }
+
+// GoString does the same for %#v.
+func (v Transaction) GoString() string { return v.String() }
+
+// PendingError reports that the server had not decided within
+// Client.MaxPollWait. After RetryAfter, call [Client.Poll] with Transaction.
+// It may hold a private key: handle the error value as the secret it carries.
+// Encoding it as JSON leaves the key out.
+type PendingError struct {
+	// Transaction is what [Client.Poll] takes.
+	Transaction *Transaction
+	// RetryAfter is the wait the server asked for last, zero if it named none.
+	RetryAfter time.Duration
+	// Key is the private key [Enroll] made, and nil from the methods of Client,
+	// whose caller has it. It is secret: keep it until the certificate arrives.
+	Key crypto.Signer `json:"-"`
+}
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (PendingError) String() string { return "cmp.PendingError" }
+
+// GoString does the same for %#v.
+func (v PendingError) GoString() string { return v.String() }
+
+// Error says that the request is pending.
+func (e *PendingError) Error() string { return "cmp: the request is pending" }
+
+// Poll asks again about a pending request (RFC 9810 5.3.22) and ends it as
+// the method that sent it would have: with what was asked for, a
+// [*StatusError] or another [*PendingError], whose Transaction replaces t.
+func (c *Client) Poll(ctx context.Context, t *Transaction) (*Response, error) {
+	if c == nil || t == nil {
+		return nil, enroll.Unsupported("cmp: no transaction")
+	}
+	s, err := c.newSession(t.sender)
+	if err != nil {
+		return nil, err
+	}
+	s.transaction, s.theirNonce = t.id, t.theirNonce
+	reply, err := s.pollRequest(ctx, t.certReqID)
+	if err == nil {
+		reply, err = s.await(ctx, reply, t.certReqID)
+	}
+	if t.bodyType == BodyRR {
+		return s.revoked(reply, err)
+	}
+	return s.issued(ctx, reply, err, t.bodyType, t.certReqID, t.want)
 }
 
 // Initialize sends an initialization request (ir), the first certificate of
@@ -178,8 +270,22 @@ func (c *Client) Revoke(ctx context.Context, cert *pkix.Certificate, reason pkix
 		return nil, err
 	}
 	reply, err := s.exchange(ctx, BodyRR, body, -1)
+	return s.revoked(reply, err)
+}
+
+// pending completes a PendingError with what ending the transaction needs.
+func pending(err error, bodyType int, want enroll.Requested) error {
+	var p *PendingError
+	if errors.As(err, &p) {
+		p.Transaction.bodyType, p.Transaction.want = bodyType, want
+	}
+	return err
+}
+
+// revoked reads the answer to a revocation request.
+func (s *session) revoked(reply *Message, err error) (*Response, error) {
 	if err != nil {
-		return nil, err
+		return nil, pending(err, BodyRR, enroll.Requested{})
 	}
 	if reply.BodyType != BodyRP {
 		return nil, unexpected(reply)
@@ -495,6 +601,29 @@ func (s *session) send(ctx context.Context, bodyType int, body []byte, version i
 // none.
 func (s *session) exchange(ctx context.Context, bodyType int, body []byte, certReqID int64) (*Message, error) {
 	reply, err := s.send(ctx, bodyType, body, 2)
+	if err != nil {
+		return nil, err
+	}
+	return s.await(ctx, reply, certReqID)
+}
+
+// pollRequest asks whether the answer is there.
+func (s *session) pollRequest(ctx context.Context, certReqID int64) (*Message, error) {
+	var b der.Builder
+	b.Sequence(func(b *der.Builder) {
+		b.Sequence(func(b *der.Builder) { b.Int64(certReqID) })
+	})
+	body, err := b.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	s.polls++
+	return s.send(ctx, BodyPollReq, body, 2)
+}
+
+// await polls until reply is an answer.
+func (s *session) await(ctx context.Context, reply *Message, certReqID int64) (*Message, error) {
+	var err error
 	for err == nil {
 		var wait time.Duration
 		switch reply.BodyType {
@@ -522,23 +651,16 @@ func (s *session) exchange(ctx context.Context, bodyType int, body []byte, certR
 			s.poll = enroll.NewPoll(total)
 		}
 		// The first poll after a "waiting" status goes out at once.
-		if reply.BodyType == BodyPollRep {
-			if err := s.poll.Wait(ctx, wait); err != nil {
-				return nil, err
-			}
-		} else if err := s.poll.Wait(ctx, 0); err != nil {
+		if reply.BodyType != BodyPollRep {
+			wait = 0
+		}
+		if err := s.poll.Wait(ctx, wait); errors.Is(err, errs.ErrLimit) {
+			return nil, &PendingError{RetryAfter: wait, Transaction: &Transaction{id: s.transaction,
+				theirNonce: s.theirNonce, sender: s.sender, certReqID: certReqID}}
+		} else if err != nil {
 			return nil, err
 		}
-		var b der.Builder
-		b.Sequence(func(b *der.Builder) {
-			b.Sequence(func(b *der.Builder) { b.Int64(certReqID) })
-		})
-		pollBody, perr := b.Bytes()
-		if perr != nil {
-			return nil, perr
-		}
-		s.polls++
-		reply, err = s.send(ctx, BodyPollReq, pollBody, 2)
+		reply, err = s.pollRequest(ctx, certReqID)
 	}
 	return nil, err
 }
@@ -551,18 +673,26 @@ func (s *session) enroll(ctx context.Context, bodyType int, body []byte, want en
 	if s.c.AllowOtherNames {
 		want.Subject, want.Names = pkix.Name{}, nil
 	}
-	expect, id := BodyCP, int64(0)
+	id := int64(0)
+	if bodyType == BodyP10CR {
+		id = -1
+	}
+	reply, err := s.exchange(ctx, bodyType, body, id)
+	return s.issued(ctx, reply, err, bodyType, id, want)
+}
+
+// issued reads the answer to a certificate request and confirms it.
+func (s *session) issued(ctx context.Context, reply *Message, err error, bodyType int, id int64,
+	want enroll.Requested) (*Response, error) {
+	if err != nil {
+		return nil, pending(err, bodyType, want)
+	}
+	expect := BodyCP
 	switch bodyType {
 	case BodyIR:
 		expect = BodyIP
 	case BodyKUR:
 		expect = BodyKUP
-	case BodyP10CR:
-		id = -1
-	}
-	reply, err := s.exchange(ctx, bodyType, body, id)
-	if err != nil {
-		return nil, err
 	}
 	if reply.BodyType != expect {
 		return nil, unexpected(reply)
@@ -581,7 +711,7 @@ func (s *session) enroll(ctx context.Context, bodyType int, body []byte, want en
 	if r.certificate == nil {
 		return nil, malformed("certificate response: granted without a certificate")
 	}
-	cert, err := pkix.ParseCertificate(r.certificate)
+	cert, err := pkix.ParseCertificate(r.certificate, nil)
 	if err != nil {
 		return nil, err
 	}

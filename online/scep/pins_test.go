@@ -32,7 +32,7 @@ func TestRegistrationAuthorities(t *testing.T) {
 			c.RAFingerprints = [][]byte{sum[:]}
 		}
 		r, err := c.Enroll(context.Background(), csr, key)
-		if err != nil || r.Status != Success || !server.readBySecond {
+		if err != nil || r.Certificate == nil || !server.readBySecond {
 			t.Fatal(name, r, err, server.readBySecond)
 		}
 		if listed, err := c.CACertificates(context.Background()); err != nil || len(listed) != 2 {
@@ -45,7 +45,7 @@ func TestTrustFirstAnswer(t *testing.T) {
 	csr, key := request(t)
 	c := pinnedTo(&authority{t: t, ca: newPKI(t).ca})
 	c.Fingerprint, c.TrustFirstAnswer = nil, true
-	if r, err := c.Enroll(context.Background(), csr, key); err != nil || r.Status != Success {
+	if r, err := c.Enroll(context.Background(), csr, key); err != nil || r.Certificate == nil {
 		t.Fatal(r, err)
 	}
 }

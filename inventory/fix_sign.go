@@ -52,7 +52,7 @@ func (f *fixer) signerVouchers() ([]*pkix.Certificate, error) {
 		if err != nil {
 			return nil, err
 		}
-		if ca, err = pkix.ParseCertificate(derOf(data, "CERTIFICATE")); err != nil {
+		if ca, err = pkix.ParseCertificate(derOf(data, "CERTIFICATE"), nil); err != nil {
 			return nil, &FixError{UnsupportedInput, err}
 		}
 	}

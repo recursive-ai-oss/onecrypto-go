@@ -20,7 +20,7 @@ import (
 
 func pqCertificate(t *testing.T, data []byte) *pkix.Certificate {
 	t.Helper()
-	c, err := pkix.ParseCertificate(data)
+	c, err := pkix.ParseCertificate(data, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

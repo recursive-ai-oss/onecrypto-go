@@ -140,7 +140,8 @@ type AuthorityOptions struct {
 }
 
 // Authority is a certification authority: a CA certificate, the signer holding
-// its key and the rules of issuance. It does no I/O and reads no clock. It does
+// its key and the rules of issuance. It does no I/O and reads the clock only for a start
+// that is left zero. It does
 // not remember what it issued; keep the certificates to be able to revoke them.
 type Authority struct {
 	certificate *Certificate
@@ -200,7 +201,7 @@ type IssueRequest struct {
 	Subject   Name
 	PublicKey PublicKeyInfo
 	Profile   Profile
-	// NotBefore is required.
+	// NotBefore is the start of the validity. Zero means now.
 	NotBefore time.Time
 	// Days is the validity. Zero means the profile's longest, cut back to the
 	// end of the CA certificate.
@@ -214,6 +215,14 @@ type IssueRequest struct {
 }
 
 const day = 24 * time.Hour
+
+// startOf is the start of a validity: now when none is given.
+func startOf(t time.Time) time.Time {
+	if t.IsZero() {
+		t = time.Now()
+	}
+	return t.UTC().Truncate(time.Second)
+}
 
 // template applies the rules of issuance.
 func (a *Authority) template(r *IssueRequest) (*CertificateTemplate, error) {
@@ -250,11 +259,11 @@ func (a *Authority) template(r *IssueRequest) (*CertificateTemplate, error) {
 		return nil, err
 	}
 
-	if r.NotBefore.IsZero() || r.Days < 0 {
-		return nil, refuse("validity", "a start and a positive length are required")
+	if r.Days < 0 {
+		return nil, refuse("validity", "the length of the validity is negative")
 	}
 	ca := a.certificate
-	notBefore := r.NotBefore.UTC().Truncate(time.Second)
+	notBefore := startOf(r.NotBefore)
 	// RFC 5280 6.1.3: the issuer must be valid when the certificate starts.
 	if notBefore.Before(ca.NotBefore) || notBefore.After(ca.NotAfter) {
 		return nil, refuse("issuer-validity", "the CA certificate is not valid at the start of the validity")
@@ -482,14 +491,17 @@ func (a *Authority) PrepareCRL(t *CRLTemplate) (*Prepared, error) {
 }
 
 // CreateRoot makes a self-signed root certificate under [RootProfile], valid
-// for days from notBefore.
+// for days from notBefore. A zero notBefore means now, zero days ten years.
 func CreateRoot(subject Name, signer crypto.Signer, notBefore time.Time, days int, opts *SignatureOptions) (*Certificate, error) {
 	key, err := signerKeyInfo(signer)
 	if err != nil {
 		return nil, err
 	}
 	p := RootProfile()
-	if notBefore.IsZero() || days <= 0 || days > p.MaxDays {
+	if days == 0 {
+		days = rootDays
+	}
+	if days < 0 || days > p.MaxDays {
 		return nil, refuse("validity", "a root is valid for 1 day to 25 years")
 	}
 	if len(subject.RDNs) == 0 {
@@ -503,7 +515,7 @@ func CreateRoot(subject Name, signer crypto.Signer, notBefore time.Time, days in
 	if err != nil {
 		return nil, err
 	}
-	notBefore = notBefore.UTC().Truncate(time.Second)
+	notBefore = startOf(notBefore)
 	return CreateCertificate(&CertificateTemplate{Subject: subject, PublicKey: key, NotBefore: notBefore,
 		NotAfter: notBefore.Add(time.Duration(days)*day - time.Second), Extensions: Extensions{constraints, usage}}, nil, signer, opts)
 }

@@ -223,13 +223,13 @@ func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIde
 	if p == nil {
 		p = policy.Standard()
 	}
-	info, err := key.Verify(alg, signed, signature, &pkix.VerifyOptions{Policy: p, At: at})
+	info, err := key.Verify(alg, signed, signature, &pkix.VerifyOptions{Policy: p, Time: at})
 	r := sigResult{ok: err == nil, err: err, flagged: info.Flagged}
 	if err == nil && info.Hash == crypto.SHA1 && sunset(p, at) {
 		r.err = errs.New(errs.ErrPolicy, "validate: SHA-1 signature after its cut-off for certificates")
 	}
 	if errors.Is(err, errs.ErrPolicy) {
-		_, err := key.Verify(alg, signed, signature, &pkix.VerifyOptions{Policy: permissive, At: at})
+		_, err := key.Verify(alg, signed, signature, &pkix.VerifyOptions{Policy: permissive, Time: at})
 		r.ok = err == nil
 		if err != nil {
 			r.err = err

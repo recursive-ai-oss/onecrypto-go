@@ -61,7 +61,7 @@ func TestBothCertificateForms(t *testing.T) {
 // crypto/x509 cannot hold a Brainpool certificate: it is given in pkix form.
 func TestBrainpoolPKIXCertificate(t *testing.T) {
 	for _, name := range []string{"bp256", "bp384", "bp512"} {
-		c, err := pkix.ParseCertificate(read(t, "curves/"+name+".cer"))
+		c, err := pkix.ParseCertificate(read(t, "curves/"+name+".cer"), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

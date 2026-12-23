@@ -33,7 +33,7 @@ var keyTypes = []string{"rsa", "p256", "p384", "ed25519", "ed448", "x25519", "x4
 func TestKeys(t *testing.T) {
 	for _, name := range keyTypes {
 		data := read(t, name+".key.der")
-		k, err := pkcs8.Parse(data)
+		k, err := pkcs8.Parse(data, policy.Limits{})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -59,7 +59,7 @@ func TestKeys(t *testing.T) {
 func TestRFC8410(t *testing.T) {
 	block, _ := pem.Decode(read(t, "rfc8410-public.pem"))
 	for _, name := range []string{"rfc8410-private.pem", "rfc8410-private-v2.pem"} {
-		k, err := pkcs8.ParsePEM(read(t, name), nil)
+		k, err := pkcs8.ParsePEM(read(t, name), nil, policy.Limits{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,28 +80,28 @@ func TestOpenSSLForms(t *testing.T) {
 	want := read(t, "p256.key.der")
 	for _, name := range []string{"p256.pbkdf2.der", "p256.scrypt.der", "p256.3des.der"} {
 		data := read(t, name)
-		k, err := pkcs8.Decrypt(data, []byte("secret"))
+		k, err := pkcs8.Decrypt(data, []byte("secret"), policy.Limits{})
 		if err != nil || !bytes.Equal(k.Raw, want) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		for _, bad := range [][]byte{[]byte("Secret"), {}} {
-			_, err := pkcs8.Decrypt(data, bad)
+			_, err := pkcs8.Decrypt(data, bad, policy.Limits{})
 			wrongOrDamaged(t, name, err)
 		}
 		altered := bytes.Clone(data)
 		altered[len(altered)-1] ^= 1
-		_, err = pkcs8.Decrypt(altered, []byte("secret"))
+		_, err = pkcs8.Decrypt(altered, []byte("secret"), policy.Limits{})
 		wrongOrDamaged(t, name, err)
-		if _, err := pkcs8.Decrypt(data, nil); !errors.Is(err, onecrypto.ErrPassphrase) {
+		if _, err := pkcs8.Decrypt(data, nil, policy.Limits{}); !errors.Is(err, onecrypto.ErrPassphrase) {
 			t.Errorf("%s: no password: %v", name, err)
 		}
 		for i := range data {
-			if _, err := pkcs8.Decrypt(data[:i], []byte("secret")); !errors.Is(err, onecrypto.ErrFormat) {
+			if _, err := pkcs8.Decrypt(data[:i], []byte("secret"), policy.Limits{}); !errors.Is(err, onecrypto.ErrFormat) {
 				t.Fatalf("%s truncated at %d: %v", name, i, err)
 			}
 		}
 	}
-	k, err := pkcs8.ParsePEM(read(t, "p256.dek.pem"), []byte("secret"))
+	k, err := pkcs8.ParsePEM(read(t, "p256.dek.pem"), []byte("secret"), policy.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,13 +109,13 @@ func TestOpenSSLForms(t *testing.T) {
 	if !bytes.Equal(a, read(t, "p256.pub.der")) {
 		t.Error("DEK-Info: wrong key")
 	}
-	_, err = pkcs8.ParsePEM(read(t, "p256.dek.pem"), []byte("wrong"))
+	_, err = pkcs8.ParsePEM(read(t, "p256.dek.pem"), []byte("wrong"), policy.Limits{})
 	wrongOrDamaged(t, "DEK-Info", err)
 
-	for name, convert := range map[string]func([]byte) (*pkcs8.PrivateKeyInfo, error){
+	for name, convert := range map[string]func([]byte, policy.Limits) (*pkcs8.PrivateKeyInfo, error){
 		"p256.sec1.der": pkcs8.FromSEC1, "rsa.pkcs1.der": pkcs8.FromPKCS1,
 	} {
-		k, err := convert(read(t, name))
+		k, err := convert(read(t, name), policy.Limits{})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -143,7 +143,7 @@ func TestEncrypt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		k, err := pkcs8.Decrypt(enc, []byte("pw"))
+		k, err := pkcs8.Decrypt(enc, []byte("pw"), policy.Limits{})
 		if err != nil || !bytes.Equal(k.Raw, plain) {
 			t.Fatalf("%+v: %v", opts, err)
 		}
@@ -163,13 +163,13 @@ func TestLimits(t *testing.T) {
 	for _, l := range []policy.Limits{
 		{MaxPBKDF2Iterations: 2047}, {MaxSaltSize: 4}, {MaxContentSize: 64},
 	} {
-		if _, err := (pkcs8.Options{Limits: l}).Decrypt(data, []byte("secret")); !errors.Is(err, onecrypto.ErrLimit) {
+		if _, err := pkcs8.Decrypt(data, []byte("secret"), l); !errors.Is(err, onecrypto.ErrLimit) {
 			t.Errorf("%+v: %v", l, err)
 		}
 	}
 	s := read(t, "p256.scrypt.der")
 	for _, l := range []policy.Limits{{MaxScryptWork: 8191}, {MaxKDFMemory: 1 << 19}} {
-		if _, err := (pkcs8.Options{Limits: l}).Decrypt(s, []byte("secret")); !errors.Is(err, onecrypto.ErrLimit) {
+		if _, err := pkcs8.Decrypt(s, []byte("secret"), l); !errors.Is(err, onecrypto.ErrLimit) {
 			t.Errorf("%+v: %v", l, err)
 		}
 	}
@@ -184,7 +184,7 @@ func TestOwnCurves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := pkcs8.ParsePrivateKey(enc)
+		got, err := pkcs8.ParsePrivateKey(enc, policy.Limits{})
 		if err != nil || !got.(interface{ Equal(crypto.PrivateKey) bool }).Equal(key) {
 			t.Fatalf("%T: %v", key, err)
 		}
@@ -203,16 +203,16 @@ func FuzzParse(f *testing.F) {
 		f.Add(read(f, name+".der"))
 	}
 	// Small costs keep each run short.
-	o := pkcs8.Options{Limits: policy.Limits{MaxContentSize: 1 << 16, MaxPBKDF2Iterations: 2048, MaxScryptWork: 1 << 14}}
+	o := policy.Limits{MaxContentSize: 1 << 16, MaxPBKDF2Iterations: 2048, MaxScryptWork: 1 << 14}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		o.Decrypt(data, []byte("secret"))
-		o.ParsePEM(data, []byte("secret"))
-		for _, parse := range []func([]byte) (*pkcs8.PrivateKeyInfo, error){o.Parse, o.FromPKCS1, o.FromSEC1, o.FromDSA} {
-			k, err := parse(data)
+		pkcs8.Decrypt(data, []byte("secret"), o)
+		pkcs8.ParsePEM(data, []byte("secret"), o)
+		for _, parse := range []func([]byte, policy.Limits) (*pkcs8.PrivateKeyInfo, error){pkcs8.Parse, pkcs8.FromPKCS1, pkcs8.FromSEC1, pkcs8.FromDSA} {
+			k, err := parse(data, o)
 			if err != nil {
 				continue
 			}
-			again, err := pkcs8.Parse(k.Raw)
+			again, err := pkcs8.Parse(k.Raw, policy.Limits{})
 			if err != nil || !bytes.Equal(again.Raw, k.Raw) {
 				t.Fatal("accepted key does not parse again")
 			}
@@ -233,7 +233,7 @@ func ExampleEncrypt() {
 		fmt.Println(err)
 		return
 	}
-	info, err := pkcs8.Decrypt(encrypted, []byte("correct horse"))
+	info, err := pkcs8.Decrypt(encrypted, []byte("correct horse"), policy.Limits{})
 	if err != nil {
 		fmt.Println(err)
 		return

@@ -134,7 +134,7 @@ authorities:
 func parseCertificates(list [][]byte) ([]*pkix.Certificate, error) {
 	var out []*pkix.Certificate
 	for _, b := range list {
-		c, err := pkix.ParseCertificate(b)
+		c, err := pkix.ParseCertificate(b, nil)
 		if err != nil {
 			return nil, err
 		}

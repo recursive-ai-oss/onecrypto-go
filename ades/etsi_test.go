@@ -116,7 +116,7 @@ func TestReport(t *testing.T) {
 }
 
 func ExampleXAdESResult_Report() {
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	if err != nil {
 		log.Fatal(err)
 	}

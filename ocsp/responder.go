@@ -225,7 +225,7 @@ func (r *Responder) Prepare(ctx context.Context, request []byte, now time.Time) 
 	if len(request) > maxRequestSize {
 		return refuse(pkix.OCSPMalformedRequest, nil)
 	}
-	q, err := pkix.ParseOCSPRequest(request)
+	q, err := pkix.ParseOCSPRequest(request, nil)
 	if err != nil {
 		return refuse(pkix.OCSPMalformedRequest, nil)
 	}
@@ -318,7 +318,7 @@ func (r *Responder) Preproduce(ctx context.Context, certificate *pkix.Certificat
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := pkix.ParseOCSPResponse(response)
+	parsed, err := pkix.ParseOCSPResponse(response, nil)
 	if err != nil || parsed.Status != pkix.OCSPSuccessful {
 		return nil, errs.New(errs.ErrPolicy, "ocsp: no response could be made")
 	}
@@ -363,7 +363,7 @@ func (r *Responder) serves(id pkix.OCSPCertID) bool {
 
 // current reports whether a stored response still answers for the certificate.
 func (r *Responder) current(response []byte, id pkix.OCSPCertID, now time.Time) bool {
-	parsed, err := pkix.ParseOCSPResponse(response)
+	parsed, err := pkix.ParseOCSPResponse(response, nil)
 	if err != nil || parsed.Basic == nil {
 		return false
 	}

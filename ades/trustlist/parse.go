@@ -214,7 +214,7 @@ func instance(e xmldsig.Element, l Limits) (Instance, error) {
 	}
 	// One that cannot be read identifies nothing and anchors nothing.
 	for _, der := range i.Certificates {
-		if c, err := pkix.ParseCertificate(der); err == nil {
+		if c, err := pkix.ParseCertificate(der, nil); err == nil {
 			i.parsed = append(i.parsed, c)
 		}
 	}

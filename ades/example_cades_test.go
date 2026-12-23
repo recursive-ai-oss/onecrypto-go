@@ -28,7 +28,7 @@ func check(err error) {
 // exampleSetup makes a signer, the options that trust it, and a time-stamping
 // authority in this process. Real signatures name an outside authority.
 func exampleSetup() (cms.Signer, *ades.VerifyOptions, ades.Timestamper) {
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	check(err)
 	id, err := ca.IssueSigner("signer@example.org")
 	check(err)

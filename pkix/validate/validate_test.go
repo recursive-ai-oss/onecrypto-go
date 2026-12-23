@@ -17,7 +17,7 @@ type chain struct {
 
 func newChain(t testing.TB) chain {
 	t.Helper()
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestValidate(t *testing.T) {
 	}
 	tampered := append([]byte(nil), c.leaf.Certificate.Raw...)
 	tampered[len(tampered)-3] ^= 1
-	bad, err := pkix.ParseCertificate(tampered)
+	bad, err := pkix.ParseCertificate(tampered, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestBitFlips(t *testing.T) {
 	for i := range raw {
 		changed := append([]byte(nil), raw...)
 		changed[i] ^= 1
-		cert, err := pkix.ParseCertificate(changed)
+		cert, err := pkix.ParseCertificate(changed, nil)
 		if err != nil {
 			continue
 		}
@@ -155,16 +155,16 @@ func FuzzValidate(f *testing.F) {
 	o := c.options()
 	o.Limits = validate.Limits{MaxSignatures: 64, MaxSearchSteps: 256, MaxSigners: 8}
 	f.Fuzz(func(t *testing.T, leaf, intermediate, crl []byte) {
-		target, err := pkix.ParseCertificate(leaf)
+		target, err := pkix.ParseCertificate(leaf, nil)
 		if err != nil {
 			return
 		}
 		opts := *o
 		opts.Revocation = validate.RequireAll
-		if i, err := pkix.ParseCertificate(intermediate); err == nil {
+		if i, err := pkix.ParseCertificate(intermediate, nil); err == nil {
 			opts.Intermediates = []*pkix.Certificate{i}
 		}
-		if l, err := pkix.ParseCRL(crl); err == nil {
+		if l, err := pkix.ParseCRL(crl, nil); err == nil {
 			opts.CRLs = []*pkix.CRL{l}
 		}
 		r, err := validate.Validate(target, &opts)

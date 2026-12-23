@@ -212,9 +212,9 @@ func (c *Client) reply(data []byte, ca *trustSet, t *Transaction, nonce []byte) 
 		if !ok {
 			return nil, enroll.Malformed("scep: a failure without a known reason")
 		}
-		return &Response{Status: Failure, FailInfo: name}, nil
+		return nil, &StatusError{FailInfo: name}
 	case "3":
-		return &Response{Status: Pending, Transaction: t}, nil
+		return nil, &PendingError{Transaction: t}
 	case "0":
 	default:
 		return nil, enroll.Malformed("scep: unknown status")
@@ -235,7 +235,7 @@ func (c *Client) reply(data []byte, ca *trustSet, t *Transaction, nonce []byte) 
 	if err != nil {
 		return nil, err
 	}
-	out := &Response{Status: Success, Certificates: list.Certificates}
+	out := &Response{Certificates: list.Certificates}
 	if len(list.CRLs) > 0 {
 		out.CRL = list.CRLs[0]
 	}

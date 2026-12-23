@@ -190,7 +190,7 @@ func Verify(response []byte, cert, issuer *pkix.Certificate, o *VerifyOptions) (
 	if o != nil {
 		v = *o
 	}
-	r, err := pkix.ParseOCSPResponse(response)
+	r, err := pkix.ParseOCSPResponse(response, nil)
 	if err != nil {
 		return none, err
 	}

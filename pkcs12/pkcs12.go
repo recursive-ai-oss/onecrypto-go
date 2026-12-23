@@ -167,7 +167,7 @@ func (f *File) CertificateFor(k *Key) *Certificate {
 			}
 			continue
 		}
-		if p, err := pkix.ParseCertificate(c.Raw); err != nil || spkid.Of(p.PublicKey) != want {
+		if p, err := pkix.ParseCertificate(c.Raw, nil); err != nil || spkid.Of(p.PublicKey) != want {
 			continue
 		}
 		if sameID {
@@ -178,6 +178,39 @@ func (f *File) CertificateFor(k *Key) *Certificate {
 		}
 	}
 	return first
+}
+
+// Decode reads a file that holds one key and returns it with its certificate
+// and the other certificates, in the order stored: what [Marshal] wrote. It
+// checks what [Parse] checks and validates no certificate. cert is nil when the
+// file holds none for the key. A file with several keys or none, or with a
+// certificate crypto/x509 cannot read, is an error matching
+// onecrypto.ErrUnsupported: read it with [Parse]. A nil opts means the
+// defaults.
+func Decode(data, password []byte, opts *ParseOptions) (key crypto.PrivateKey, cert *x509.Certificate, chain []*x509.Certificate, err error) {
+	f, err := Parse(data, password, opts)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(f.Keys) != 1 {
+		return nil, nil, nil, errs.New(errs.ErrUnsupported, "pkcs12: the file does not hold exactly one key; read it with Parse")
+	}
+	if key, err = f.Keys[0].Info.Key(); err != nil {
+		return nil, nil, nil, err
+	}
+	leaf := f.CertificateFor(f.Keys[0])
+	for _, c := range f.Certificates {
+		x, err := x509.ParseCertificate(c.Raw)
+		if err != nil {
+			return nil, nil, nil, errs.Wrap(errs.ErrUnsupported, "pkcs12: a certificate crypto/x509 cannot read; read the file with Parse", err)
+		}
+		if c == leaf {
+			cert = x
+		} else {
+			chain = append(chain, x)
+		}
+	}
+	return key, cert, chain, nil
 }
 
 // New returns a File holding one key, its certificate and the chain above it.
@@ -204,16 +237,16 @@ func New(key crypto.PrivateKey, cert *x509.Certificate, chain []*x509.Certificat
 	return f, nil
 }
 
-// Options bounds the work done on a file and says what is accepted. The zero
-// value has the default limits and requires a MAC.
-type Options struct {
+// ParseOptions bounds the work done on a file and says what is accepted. The zero
+// value, and a nil pointer, have the default limits and require a MAC.
+type ParseOptions struct {
 	Limits policy.Limits
 	// AllowNoMAC accepts a file without integrity protection, whose content
 	// anyone could have altered.
 	AllowNoMAC bool
 }
 
-func (o Options) decode(limits policy.Limits, data []byte) (der.Element, error) {
+func (o ParseOptions) decode(limits policy.Limits, data []byte) (der.Element, error) {
 	if int64(len(data)) > limits.MaxContentSize {
 		return der.Element{}, errs.New(errs.ErrLimit, "pkcs12: file too large")
 	}
@@ -289,7 +322,7 @@ func contentInfo(e der.Element) (asn1.ObjectIdentifier, der.Element, error) {
 
 // outer reads the PFX and returns the content of the authenticated safe and
 // the MacData element, if any.
-func (o Options) outer(limits policy.Limits, data []byte) (authSafe []byte, mac *der.Element, err error) {
+func (o ParseOptions) outer(limits policy.Limits, data []byte) (authSafe []byte, mac *der.Element, err error) {
 	e, err := o.decode(limits, data)
 	if err != nil {
 		return nil, nil, err
@@ -464,15 +497,20 @@ func verifyPBMAC1(meter *pbe.Meter, m macData, authSafe, password []byte) error 
 // whose two encodings are both tried. A wrong password and altered data give
 // the same error, which matches both onecrypto.ErrPassphrase and
 // onecrypto.ErrTampered. A file without a MAC is refused with an error
-// matching onecrypto.ErrPolicy unless [Options.AllowNoMAC] is set.
+// matching onecrypto.ErrPolicy unless [ParseOptions.AllowNoMAC] is set.
 //
 // Key derivation is bounded by MaxPBKDF2Iterations and MaxScryptWork, summed
 // over the whole file, and by MaxKDFMemory and MaxSaltSize; the structure by
 // MaxSafes, MaxBags and MaxSafeNesting.
-func Parse(data, password []byte) (*File, error) { return Options{}.Parse(data, password) }
+func Parse(data, password []byte, opts *ParseOptions) (*File, error) {
+	var o ParseOptions
+	if opts != nil {
+		o = *opts
+	}
+	return o.parse(data, password)
+}
 
-// Parse is [Parse] under the options o.
-func (o Options) Parse(data, password []byte) (*File, error) {
+func (o ParseOptions) parse(data, password []byte) (*File, error) {
 	meter := pbe.NewMeter(o.Limits)
 	limits := meter.Limits
 	if int64(len(data)) > limits.MaxContentSize {
@@ -521,7 +559,7 @@ func (o Options) Parse(data, password []byte) (*File, error) {
 }
 
 type reader struct {
-	o        Options
+	o        ParseOptions
 	meter    *pbe.Meter
 	password pbe.Password
 	file     *File
@@ -657,10 +695,10 @@ func (r *reader) safeContents(e der.Element) error {
 }
 
 func (r *reader) bag(id asn1.ObjectIdentifier, value der.Element, a Attributes) error {
-	options := pkcs8.Options{Limits: r.meter.Limits}
+	options := r.meter.Limits
 	switch {
 	case id.Equal(oidKeyBag):
-		info, err := options.Parse(value.Raw)
+		info, err := pkcs8.Parse(value.Raw, options)
 		if err != nil {
 			return err
 		}
@@ -681,7 +719,7 @@ func (r *reader) bag(id asn1.ObjectIdentifier, value der.Element, a Attributes) 
 		var info *pkcs8.PrivateKeyInfo
 		out, err := pbe.Decrypt(r.meter, alg, ct, r.password, func(p []byte) bool {
 			var err error
-			info, err = options.Parse(p)
+			info, err = pkcs8.Parse(p, options)
 			return err == nil
 		})
 		clear(out)
@@ -805,10 +843,10 @@ type Outline struct {
 }
 
 // Inspect reads the outline of a file. Nothing is verified, so it must not be
-// trusted.
-func Inspect(data []byte) (*Outline, error) {
-	var o Options
-	limits := o.Limits.WithDefaults()
+// trusted. A zero limits means the default limits.
+func Inspect(data []byte, limits policy.Limits) (*Outline, error) {
+	var o ParseOptions
+	limits = limits.WithDefaults()
 	authSafe, macElement, err := o.outer(limits, data)
 	if err != nil {
 		return nil, err

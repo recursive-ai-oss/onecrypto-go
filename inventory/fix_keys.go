@@ -84,7 +84,7 @@ func (f *fixer) reencryptCMS(data []byte) error {
 		if err != nil {
 			return &FixError{UnsupportedInput, err}
 		}
-		lossless, err := pkix.ParseCertificate(raw)
+		lossless, err := pkix.ParseCertificate(raw, nil)
 		if err != nil {
 			return &FixError{UnsupportedInput, err}
 		}

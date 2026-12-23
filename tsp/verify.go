@@ -449,7 +449,7 @@ func refusedAt(chain []validate.Certificate, anchors []validate.Anchor, p *polic
 		}
 		var refused error
 		for _, k := range keys {
-			_, err := k.Verify(c.SignatureAlgorithm, c.RawTBS, c.Signature, &pkix.VerifyOptions{Policy: p, At: at})
+			_, err := k.Verify(c.SignatureAlgorithm, c.RawTBS, c.Signature, &pkix.VerifyOptions{Policy: p, Time: at})
 			if err == nil {
 				refused = nil
 				break

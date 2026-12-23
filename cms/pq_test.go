@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"recursiveai.org/go/onecrypto/policy"
+
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/composite"
@@ -28,7 +30,7 @@ func TestPQExamples(t *testing.T) {
 	// The messages leave out their certificates, which RFC 9881 has.
 	var certificates []*pkix.Certificate
 	for _, name := range []string{"rfc9881-0-certificate.der", "rfc9881-1-certificate.der", "rfc9881-2-certificate.der"} {
-		c, err := pkix.ParseCertificate(read(t, "pq/"+name))
+		c, err := pkix.ParseCertificate(read(t, "pq/"+name), nil)
 		if err != nil {
 			t.Fatal(name, err)
 		}
@@ -44,7 +46,7 @@ func TestPQExamples(t *testing.T) {
 		{"rfc9936-1-cms.der", "rfc9936-2-private.der"},
 		{"composite-kem-1-cms.der", "composite-kem-2-private.der"},
 	} {
-		key, err := pkcs8.ParsePrivateKey(read(t, "pq/"+c[1]))
+		key, err := pkcs8.ParsePrivateKey(read(t, "pq/"+c[1]), policy.Limits{})
 		if err != nil {
 			t.Fatal(c[1], err)
 		}
@@ -176,7 +178,7 @@ func Example_postQuantum() {
 		}
 		return data
 	}
-	key, err := pkcs8.ParsePrivateKey(file("rfc9936-2-private.der"))
+	key, err := pkcs8.ParsePrivateKey(file("rfc9936-2-private.der"), policy.Limits{})
 	if err != nil {
 		panic(err)
 	}
@@ -185,7 +187,7 @@ func Example_postQuantum() {
 
 	// An RFC 9882 message signed with ML-DSA-44, whose certificate travels
 	// apart.
-	certificate, err := pkix.ParseCertificate(file("rfc9881-0-certificate.der"))
+	certificate, err := pkix.ParseCertificate(file("rfc9881-0-certificate.der"), nil)
 	if err != nil {
 		panic(err)
 	}

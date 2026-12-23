@@ -24,7 +24,7 @@ func TestArchiveIndexHash(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ca, err := pkix.CreateCA("Root")
+	ca, err := pkix.NewCA("Root")
 	check(err)
 	id, err := ca.IssueSigner("signer@example.org")
 	check(err)

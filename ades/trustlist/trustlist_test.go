@@ -78,7 +78,7 @@ type world struct {
 func newWorld(t testing.TB) world {
 	t.Helper()
 	identity := func(name string) *pkix.Identity {
-		id, err := pkix.CreateCA(name)
+		id, err := pkix.NewCA(name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,7 +307,7 @@ func TestQualify(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A certificate that only bears the listed CA's name is not the CA's.
-	impostor, err := pkix.CreateCA("Qualified CA")
+	impostor, err := pkix.NewCA("Qualified CA")
 	if err != nil {
 		t.Fatal(err)
 	}

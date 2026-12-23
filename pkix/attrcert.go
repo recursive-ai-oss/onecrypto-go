@@ -47,13 +47,12 @@ type AttributeCertificate struct {
 
 // ParseAttributeCertificate reads one attribute certificate with the default
 // limits.
-func ParseAttributeCertificate(data []byte) (*AttributeCertificate, error) {
-	return ParseOptions{}.ParseAttributeCertificate(data)
+// A nil opts means the default limits.
+func ParseAttributeCertificate(data []byte, opts *ParseOptions) (*AttributeCertificate, error) {
+	return optionsOf(opts).parseAttributeCertificate(data)
 }
 
-// ParseAttributeCertificate reads one attribute certificate of version 2. The
-// result aliases a copy of data.
-func (o ParseOptions) ParseAttributeCertificate(data []byte) (*AttributeCertificate, error) {
+func (o ParseOptions) parseAttributeCertificate(data []byte) (*AttributeCertificate, error) {
 	const what = "attribute certificate"
 	o = o.withDefaults()
 	e, err := decodeCopy(data, o.MaxSize, what)
@@ -300,7 +299,7 @@ func (p *Prepared) CompleteAttributeCertificate(signature []byte) (*AttributeCer
 	if err != nil {
 		return nil, err
 	}
-	return ParseAttributeCertificate(raw)
+	return ParseAttributeCertificate(raw, nil)
 }
 
 // CreateAttributeCertificate makes an attribute certificate issued by the

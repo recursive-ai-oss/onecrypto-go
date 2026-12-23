@@ -196,7 +196,7 @@ func TestUnreadDelegatedCRL(t *testing.T) {
 }
 
 func ocspResponse(t *ocsp.ResponseTemplate, signer party) *pkix.OCSPBasicResponse {
-	return must(pkix.ParseOCSPResponse(must(ocsp.CreateResponse(t, signer.k, nil)))).Basic
+	return must(pkix.ParseOCSPResponse(must(ocsp.CreateResponse(t, signer.k, nil)), nil)).Basic
 }
 
 func single(c *pkix.Certificate, status pkix.OCSPCertStatus, this, next time.Time) ocsp.SingleResponse {

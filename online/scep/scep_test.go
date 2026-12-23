@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -138,7 +139,7 @@ func (a *authority) reply(message []byte) []byte {
 	if messageType != pkcsReq && messageType != renewalReq {
 		csrDER, _ = request(t)
 	}
-	csr, err := pkix.ParseRequest(csrDER)
+	csr, err := pkix.ParseRequest(csrDER, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,16 +330,24 @@ func TestEnroll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Status != Success || r.Certificate == nil {
-		t.Fatal(r.Status)
+	if r.Certificate == nil {
+		t.Fatal("no certificate")
 	}
+	// A nil error always means a certificate: refusal and pending are errors.
 	r, err = client(t, fault{status: "2"}).Enroll(context.Background(), csr, key)
-	if err != nil || r.Status != Failure || r.FailInfo != "bad-request" || r.Certificate != nil {
+	var refused *StatusError
+	if r != nil || !errors.As(err, &refused) || refused.FailInfo != "bad-request" || !errors.Is(err, online.ErrRejected) {
 		t.Fatal(r, err)
 	}
 	r, err = client(t, fault{status: "3"}).Enroll(context.Background(), csr, key)
-	if err != nil || r.Status != Pending || r.Transaction == nil {
+	var pending *PendingError
+	if r != nil || !errors.As(err, &pending) || pending.Transaction == nil || pending.Key != nil {
 		t.Fatal(r, err)
+	}
+	for _, shown := range []string{fmt.Sprintf("%v %+v %#v %s", err, pending, pending, pending.Transaction), fmt.Sprintf("%#v", *pending)} {
+		if strings.Contains(shown, "0x") || len(shown) > 200 {
+			t.Fatal("the error prints its transaction")
+		}
 	}
 }
 
@@ -378,7 +387,7 @@ func TestSHA1Reply(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	c.AllowSHA1 = true
-	if r, err := c.Enroll(context.Background(), csr, key); err != nil || r.Status != Success {
+	if r, err := c.Enroll(context.Background(), csr, key); err != nil || r.Certificate == nil {
 		t.Fatal(r, err)
 	}
 }
@@ -388,9 +397,13 @@ func TestLaterRequests(t *testing.T) {
 	csr, key := request(t)
 	current, serial := certificate(t, "device", key), big.NewInt(7)
 	c := client(t, fault{status: "3"})
-	pending, err := c.Enroll(ctx, csr, key)
-	if err != nil || pending.Status != Pending {
-		t.Fatal(pending, err)
+	_, err := c.Enroll(ctx, csr, key)
+	var pending *PendingError
+	if !errors.As(err, &pending) {
+		t.Fatal(err)
+	}
+	if _, again := c.Poll(ctx, pending.Transaction); !errors.As(again, new(*PendingError)) {
+		t.Fatal(again)
 	}
 	c = client(t, fault{})
 	for name, send := range map[string]func() (*Response, error){
@@ -399,7 +412,7 @@ func TestLaterRequests(t *testing.T) {
 		"cert":  func() (*Response, error) { return c.GetCertificate(ctx, serial, current, key) },
 	} {
 		r, err := send()
-		if err != nil || r.Status != Success || r.Certificate == nil || r.Certificate.SerialNumber.Cmp(serial) != 0 {
+		if err != nil || r.Certificate == nil || r.Certificate.SerialNumber.Cmp(serial) != 0 {
 			t.Fatal(name, r, err)
 		}
 	}
@@ -415,8 +428,9 @@ func TestKeyTransportNotAsked(t *testing.T) {
 	ctx := context.Background()
 	csr, key := request(t)
 	current := certificate(t, "device", key)
-	pending, err := client(t, fault{status: "3"}).Enroll(ctx, csr, key)
-	if err != nil {
+	_, err := client(t, fault{status: "3"}).Enroll(ctx, csr, key)
+	var pending *PendingError
+	if !errors.As(err, &pending) {
 		t.Fatal(err)
 	}
 	server := &authority{t: t, ca: certificate(t, "CA", keys()[0])}
@@ -424,7 +438,7 @@ func TestKeyTransportNotAsked(t *testing.T) {
 		Fetcher: online.New(&online.Options{Transport: server, TransportChecksAddresses: true})}
 	for name, send := range map[string]func() error{
 		"enroll":   func() error { _, err := c.Enroll(ctx, csr, key); return err },
-		"one call": func() error { _, _, err := Enroll(ctx, c, "CN=device", ""); return err },
+		"one call": func() error { _, err := Enroll(ctx, c, "CN=device", ""); return err },
 		"renew":    func() error { _, err := c.Renew(ctx, csr, current, key); return err },
 		"poll":     func() error { _, err := c.Poll(ctx, pending.Transaction); return err },
 		"cert":     func() error { _, err := c.GetCertificate(ctx, big.NewInt(7), current, key); return err },

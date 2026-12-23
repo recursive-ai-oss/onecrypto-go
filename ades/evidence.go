@@ -61,7 +61,7 @@ type certificate struct {
 }
 
 func readCertificate(der []byte) *certificate {
-	full, err := pkix.ParseCertificate(der)
+	full, err := pkix.ParseCertificate(der, nil)
 	if err != nil {
 		return nil
 	}
@@ -202,7 +202,7 @@ func (e *evidence) addCRL(der []byte, embedded bool) error {
 	if n.crls >= max.crls || len(der) > max.size-n.size {
 		return limited("revocation list count or size")
 	}
-	list, err := pkix.ParseCRL(der)
+	list, err := pkix.ParseCRL(der, nil)
 	if err != nil {
 		return errs.Wrap(errs.ErrFormat, "ades: a revocation list cannot be read", err)
 	}
@@ -223,7 +223,7 @@ func (e *evidence) addOCSP(der []byte, embedded bool) error {
 	if n.ocsps >= max.ocsps || len(der) > max.size-n.size {
 		return limited("OCSP response count or size")
 	}
-	r, err := pkix.ParseOCSPResponse(der)
+	r, err := pkix.ParseOCSPResponse(der, nil)
 	if err != nil {
 		return errs.Wrap(errs.ErrFormat, "ades: an OCSP response cannot be read", err)
 	}

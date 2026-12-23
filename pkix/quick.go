@@ -1,6 +1,7 @@
 package pkix
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -8,6 +9,8 @@ import (
 	"crypto/rsa"
 	"math/big"
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,8 +68,8 @@ func NamesOf(texts ...string) []GeneralName {
 	return out
 }
 
-// CreateCA makes a new root with the common name, valid for ten years from now.
-func CreateCA(name string) (*Identity, error) {
+// NewCA makes a new root with the common name, valid for ten years from now.
+func NewCA(name string) (*Identity, error) {
 	key, err := newKey()
 	if err != nil {
 		return nil, err
@@ -83,13 +86,136 @@ func CreateCA(name string) (*Identity, error) {
 }
 
 // Issue certifies the request under the profile, from now, for as long as the
-// profile and the CA allow. The names in the request are the requester's claim.
-func (ca *Identity) Issue(request *CertificateRequest, profile Profile) (*Certificate, error) {
+// profile and the CA allow. names are the DNS names, IP and e-mail addresses
+// (read as [NamesOf] does) that the caller has checked the requester may
+// have; nothing the request claims is certified on its own word.
+//
+// With names, the certificate holds exactly those as alternative names, or
+// none under a profile that writes none. Its subject is one common name: that
+// of the request if it is one of names, else the first of names. A request
+// that asks for another name, as an alternative name or as a common name
+// without spaces, is refused with an [*IssuanceError] that lists what it asked
+// for. The rest of its subject is left out.
+//
+// Without names, a request with alternative names is refused. One with none is
+// certified with the subject it asks for, which is then the requester's claim:
+// check it first. For any other choice, use [Authority.Issue].
+func (ca *Identity) Issue(request *CertificateRequest, profile Profile, names ...string) (*Certificate, error) {
 	a, err := NewAuthority(ca.Certificate, ca.PrivateKey, nil)
 	if err != nil {
 		return nil, err
 	}
-	return a.Issue(&IssueRequest{Request: request, Profile: profile, NotBefore: time.Now()})
+	if request == nil {
+		return nil, malformed("certification request (nil)")
+	}
+	issue := &IssueRequest{Request: request, Profile: profile}
+	if err := vouched(issue, names); err != nil {
+		return nil, err
+	}
+	return a.Issue(issue)
+}
+
+// maxListed bounds the names a refusal quotes.
+const maxListed = 8
+
+// vouched holds the request of issue to names, and sets the subject and names
+// to write.
+func vouched(issue *IssueRequest, names []string) error {
+	asked, err := issue.Request.Extensions.SubjectAltNames()
+	if err != nil {
+		return err
+	}
+	allowed := NamesOf(names...)
+	var others []string
+	for _, n := range asked {
+		if !slices.ContainsFunc(allowed, func(a GeneralName) bool { return sameName(a, n) }) {
+			others = append(others, shownName(n))
+		}
+	}
+	common := ""
+	if len(names) > 0 {
+		for _, rdn := range issue.Request.Subject.RDNs {
+			for _, attribute := range rdn {
+				if !attribute.Type.Equal(OIDCommonName) {
+					continue
+				}
+				text, err := attribute.Text()
+				if err != nil {
+					return err
+				}
+				switch {
+				case slices.ContainsFunc(allowed, func(a GeneralName) bool { return sameName(a, NamesOf(text)[0]) }):
+					common = text
+				case plainName(NamesOf(text)[0]):
+					others = append(others, strconv.Quote(clip(text)))
+				}
+			}
+		}
+	}
+	if len(others) > 0 {
+		listed := strings.Join(others[:min(len(others), maxListed)], ", ")
+		if n := len(others) - maxListed; n > 0 {
+			listed += " and " + strconv.Itoa(n) + " more"
+		}
+		return refuse("names", "the request asks for names the caller did not give to Identity.Issue: "+listed)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	if common == "" {
+		common = names[0]
+	}
+	if issue.Subject, err = commonName(common); err != nil {
+		return err
+	}
+	// A profile that writes no names takes them as approval of the request only.
+	if len(issue.Profile.AllowedNames) > 0 {
+		issue.Names = allowed
+	}
+	return nil
+}
+
+// sameName compares the forms NamesOf gives: DNS names and the domains of
+// e-mail addresses without regard to ASCII case (RFC 5280 7.2, 7.5).
+func sameName(a, b GeneralName) bool {
+	if a.Kind != b.Kind {
+		return false
+	}
+	switch a.Kind {
+	case IPAddress:
+		return bytes.Equal(a.IP, b.IP)
+	case DNSName:
+		return lowerASCII(a.Text) == lowerASCII(b.Text)
+	case RFC822Name:
+		i, j := strings.LastIndexByte(a.Text, '@'), strings.LastIndexByte(b.Text, '@')
+		return i >= 0 && j >= 0 && a.Text[:i] == b.Text[:j] && lowerASCII(a.Text[i:]) == lowerASCII(b.Text[j:])
+	}
+	return false
+}
+
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// clip shortens a name from a request before it goes into an error.
+func clip(s string) string { return s[:min(len(s), 80)] }
+
+func shownName(n GeneralName) string {
+	if n.Kind == IPAddress {
+		if ip, ok := netip.AddrFromSlice(n.IP); ok {
+			return ip.String()
+		}
+	}
+	if n.Text == "" {
+		return "a name of another form"
+	}
+	return strconv.Quote(clip(n.Text))
 }
 
 func (ca *Identity) issueNew(profile Profile, key crypto.Signer, subject string, names []GeneralName) (*Identity, error) {
@@ -105,7 +231,7 @@ func (ca *Identity) issueNew(profile Profile, key crypto.Signer, subject string,
 	if err != nil {
 		return nil, err
 	}
-	c, err := a.Issue(&IssueRequest{Subject: name, PublicKey: public, Profile: profile, NotBefore: time.Now(), Names: names})
+	c, err := a.Issue(&IssueRequest{Subject: name, PublicKey: public, Profile: profile, Names: names})
 	if err != nil {
 		return nil, err
 	}

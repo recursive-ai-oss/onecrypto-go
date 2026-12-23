@@ -54,12 +54,13 @@ func (e RevokedEntry) Reason() (reason RevocationReason, present bool, err error
 	return e.Extensions.ReasonCode()
 }
 
-// ParseCRL reads one revocation list in DER or BER with the default limits.
-func ParseCRL(data []byte) (*CRL, error) { return ParseOptions{}.ParseCRL(data) }
+// ParseCRL reads one revocation list in DER or BER.
+// A nil opts means the default limits.
+func ParseCRL(data []byte, opts *ParseOptions) (*CRL, error) {
+	return optionsOf(opts).parseCRL(data)
+}
 
-// ParseCRL reads one revocation list in DER or BER. Nothing may follow it. The
-// result aliases a copy of data.
-func (o ParseOptions) ParseCRL(data []byte) (*CRL, error) {
+func (o ParseOptions) parseCRL(data []byte) (*CRL, error) {
 	const what = "CRL"
 	o = o.withDefaults()
 	e, err := decodeCRL(data, o.MaxCRLSize)
