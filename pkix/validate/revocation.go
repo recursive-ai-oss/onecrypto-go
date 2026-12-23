@@ -68,6 +68,9 @@ func (e *engine) index(c *pkix.CRL) *crlIndex {
 		return x
 	}
 	x := &crlIndex{entries: map[string][]pkix.RevokedEntry{}}
+	if e.crls == nil {
+		e.crls = map[*pkix.CRL]*crlIndex{}
+	}
 	e.crls[c] = x
 	critical := func(list pkix.Extensions, known ...asn1.ObjectIdentifier) {
 		for _, ext := range list {
@@ -191,7 +194,14 @@ func issuerKey(e pkix.RevokedEntry) string {
 
 // want marks the serial number of a certificate that lists may be asked about.
 func (e *engine) want(c *pkix.Certificate) {
+	// Only the index of a list reads these.
+	if len(e.o.CRLs)+len(e.o.EmbeddedCRLs) == 0 {
+		return
+	}
 	if c != nil && c.SerialNumber != nil {
+		if e.wanted == nil {
+			e.wanted = map[string]bool{}
+		}
 		e.wanted[serialKey(c.SerialNumber)] = true
 	}
 }
@@ -295,7 +305,7 @@ func (e *engine) anchorTarget(a *attempt) {
 	// decides is then what became of the data that says it is revoked.
 	e.target, e.read = t, map[string]bool{}
 	tried, before := 0, e.limitCount
-	for i, list := range [2][]*node{e.anchorBy[name], e.byName[name]} {
+	for i, list := range [2][]*node{e.anchorsNamed(name), e.byName[name]} {
 		for _, by := range list {
 			if tried >= e.limits.MaxCandidates {
 				e.limit()
@@ -1185,6 +1195,9 @@ func (e *engine) authorisedSigner(s, anchor *node, signed time.Time, depth int) 
 	}
 	e.work().signers++
 	cycles, limits := e.cycles, e.limitCount
+	if e.inUse == nil {
+		e.inUse = map[string]bool{}
+	}
 	e.inUse[s.identity] = true
 	found := e.build(s, request{anchors: []*node{anchor}, nested: true, depth: depth + 1})
 	delete(e.inUse, s.identity)
@@ -1196,6 +1209,9 @@ func (e *engine) authorisedSigner(s, anchor *node, signed time.Time, depth int) 
 	// A refusal that met a signer already being validated holds only here, and
 	// one that met a limit is asked again, so that it is seen to be one.
 	if r.ok || cycles == e.cycles && limits == e.limitCount {
+		if e.signerOK == nil {
+			e.signerOK = map[string]signerResult{}
+		}
 		e.signerOK[key] = r
 	}
 	return r
@@ -1600,6 +1616,9 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 		status := &evidence{e: e, signer: true}
 		if !e.inUse[s.identity] {
 			var used [2]int
+			if e.inUse == nil {
+				e.inUse = map[string]bool{}
+			}
 			e.inUse[s.identity] = true
 			e.fromCRLs(status, &used, s, issuer, anchor, depth+1)
 			e.directAnswers(status, s, issuer)

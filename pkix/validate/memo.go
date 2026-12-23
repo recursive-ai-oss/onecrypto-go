@@ -3,6 +3,7 @@ package validate
 import (
 	"crypto"
 	"crypto/sha256"
+	"encoding/asn1"
 
 	"recursiveai.org/go/onecrypto/pkix"
 )
@@ -17,6 +18,29 @@ type memo struct {
 	names   map[nameRef]nameForm
 	forms   map[string]nameForm
 	digests map[digestRef]string
+	oids    map[oidRef]string
+}
+
+type oidRef struct {
+	first *int
+	arcs  int
+}
+
+// oid is the text of an object identifier, made once.
+func (m *memo) oid(id asn1.ObjectIdentifier) string {
+	ref := oidRef{arcs: len(id)}
+	if len(id) > 0 {
+		ref.first = &id[0]
+	}
+	if s, ok := m.oids[ref]; ok {
+		return s
+	}
+	if m.oids == nil {
+		m.oids = map[oidRef]string{}
+	}
+	s := id.String()
+	m.oids[ref] = s
+	return s
 }
 
 type nameRef struct {
@@ -37,7 +61,8 @@ type digestRef struct {
 }
 
 func newMemo() *memo {
-	return &memo{names: map[nameRef]nameForm{}, forms: map[string]nameForm{}, digests: map[digestRef]string{}}
+	// The maps are made when first written.
+	return &memo{}
 }
 
 func (m *memo) name(n pkix.Name) nameForm {
@@ -52,7 +77,13 @@ func (m *memo) name(n pkix.Name) nameForm {
 	f, ok := m.forms[key]
 	if !ok {
 		f = nameForm{key, len(m.forms)}
+		if m.forms == nil {
+			m.forms = map[string]nameForm{}
+		}
 		m.forms[key] = f
+	}
+	if m.names == nil {
+		m.names = map[nameRef]nameForm{}
 	}
 	m.names[ref] = f
 	return f
@@ -78,6 +109,9 @@ func (m *memo) digest(h crypto.Hash, data []byte) string {
 		w := h.New()
 		w.Write(data)
 		d = string(w.Sum(nil))
+	}
+	if m.digests == nil {
+		m.digests = map[digestRef]string{}
 	}
 	m.digests[ref] = d
 	return d

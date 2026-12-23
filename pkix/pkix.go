@@ -327,6 +327,17 @@ var (
 	oidECPublicKey = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}
 )
 
+// brainpoolCurves has each identifier once: Curve.OID returns a copy.
+var brainpoolCurves = func() (out [3]struct {
+	curve *brainpool.Curve
+	oid   asn1.ObjectIdentifier
+}) {
+	for i, c := range []*brainpool.Curve{brainpool.P256r1(), brainpool.P384r1(), brainpool.P512r1()} {
+		out[i].curve, out[i].oid = c, c.OID()
+	}
+	return out
+}()
+
 // ownKey reads the keys the standard library has no type for. ok is false for
 // every other key.
 func (p PublicKeyInfo) ownKey() (key crypto.PublicKey, ok bool, err error) {
@@ -364,8 +375,9 @@ func (p PublicKeyInfo) ownKey() (key crypto.PublicKey, ok bool, err error) {
 		if err != nil {
 			return nil, false, nil
 		}
-		for _, c := range []*brainpool.Curve{brainpool.P256r1(), brainpool.P384r1(), brainpool.P512r1()} {
-			if id.Equal(c.OID()) {
+		for _, b := range brainpoolCurves {
+			if id.Equal(b.oid) {
+				c := b.curve
 				k, err := brainpool.NewPublicKey(c, p.PublicKey)
 				if err != nil {
 					return nil, true, err

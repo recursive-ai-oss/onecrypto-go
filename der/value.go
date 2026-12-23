@@ -156,29 +156,14 @@ func (e Element) Null() error {
 // OID returns the value of an OBJECT IDENTIFIER. Arcs above 2^31-1 are
 // rejected.
 func (e Element) OID() (asn1.ObjectIdentifier, error) {
-	if err := e.primitive(TagOID); err != nil {
+	if err := e.checkOID(); err != nil {
 		return nil, err
-	}
-	if len(e.Content) == 0 || len(e.Content) > maxOIDLen {
-		return nil, syntax("OBJECT IDENTIFIER length")
 	}
 	oid := make(asn1.ObjectIdentifier, 0, len(e.Content)+1)
 	var v uint64
-	start := true
-	for i, c := range e.Content {
-		// X.690 8.19.2: a subidentifier does not start with 0x80.
-		if start && c == 0x80 {
-			return nil, fault(ReasonNotCanonical, "OBJECT IDENTIFIER is not minimal")
-		}
+	for _, c := range e.Content {
 		v = v<<7 | uint64(c&0x7f)
-		if v > math.MaxInt32 {
-			return nil, syntax("OBJECT IDENTIFIER arc too large")
-		}
-		start = c&0x80 == 0
-		if !start {
-			if i == len(e.Content)-1 {
-				return nil, syntax("truncated OBJECT IDENTIFIER")
-			}
+		if c&0x80 != 0 {
 			continue
 		}
 		if len(oid) == 0 {
@@ -190,6 +175,34 @@ func (e Element) OID() (asn1.ObjectIdentifier, error) {
 		v = 0
 	}
 	return oid, nil
+}
+
+// checkOID is what [Element.OID] refuses, found without building the value.
+func (e Element) checkOID() error {
+	if err := e.primitive(TagOID); err != nil {
+		return err
+	}
+	if len(e.Content) == 0 || len(e.Content) > maxOIDLen {
+		return syntax("OBJECT IDENTIFIER length")
+	}
+	var v uint64
+	start := true
+	for i, c := range e.Content {
+		// X.690 8.19.2: a subidentifier does not start with 0x80.
+		if start && c == 0x80 {
+			return fault(ReasonNotCanonical, "OBJECT IDENTIFIER is not minimal")
+		}
+		v = v<<7 | uint64(c&0x7f)
+		if v > math.MaxInt32 {
+			return syntax("OBJECT IDENTIFIER arc too large")
+		}
+		if start = c&0x80 == 0; start {
+			v = 0
+		} else if i == len(e.Content)-1 {
+			return syntax("truncated OBJECT IDENTIFIER")
+		}
+	}
+	return nil
 }
 
 // segments calls emit with the content of each primitive segment of a

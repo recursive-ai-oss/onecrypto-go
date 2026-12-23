@@ -278,9 +278,9 @@ func (p PublicKeyInfo) Verify(alg AlgorithmIdentifier, signed, signature []byte,
 	if !ok {
 		return none, errs.New(errs.ErrTampered, "pkix: signature does not verify")
 	}
-	hashes := []crypto.Hash{s.hash}
+	hashes := [2]crypto.Hash{s.hash}
 	if s.mgf != s.hash {
-		hashes = append(hashes, s.mgf)
+		hashes[1] = s.mgf
 	}
 	for _, h := range hashes {
 		if h == 0 {

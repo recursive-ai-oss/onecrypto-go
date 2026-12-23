@@ -594,7 +594,7 @@ func checkElement(e Element) error {
 	case TagNull:
 		err = e.Null()
 	case TagOID:
-		_, err = e.OID()
+		err = e.checkOID()
 	case TagUTCTime, TagGeneralizedTime:
 		_, err = e.time(true)
 	}
