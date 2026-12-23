@@ -8,8 +8,11 @@ import (
 	"compress/zlib"
 	"context"
 	"encoding/ascii85"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -91,7 +94,7 @@ func TestReadOnlyChildKeepsItsValue(t *testing.T) {
 		return update(signed, "", map[int]string{4: "<< /T (order) /FT /Tx " + more + " /V (999) >>"})
 	}
 	const kids = "/Kids [5 0 R]"
-	for _, child := range []string{"/T (total) /Ff 1", "/Ff 1", "/T (total) /FT /Btn"} {
+	for _, child := range []string{"/T (total) /Ff 1", "/Ff 1", "/T (total) /Ff 1 /V (1)", "/T (total) /FT /Btn"} {
 		refused(t, p, filled(form(child, kids), kids), "may not be filled", fill)
 	}
 	// A widget that only names its parent inherits from it all the same.
@@ -137,12 +140,9 @@ func TestReadOnlyChildKeepsItsValue(t *testing.T) {
 		ades.LevelB, func(o *pdf.SignOptions) { o.Field = "Lock" })
 	file := update(locked, "", map[int]string{4: "<< /T (order) /FT /Tx /Kids [5 0 R] /V (999) >>"})
 	refused(t, p, file, "may not be filled", fill)
-	// A child that may be filled, or that has a value of its own, does not
-	// stand in the way.
-	for _, child := range []string{"/T (total)", "/T (total) /Ff 1 /V (1)"} {
-		if res, err := p.verifyUnder(filled(form(child, kids), kids), fill); err != nil {
-			t.Fatal(child, err, describeChanges(res))
-		}
+	// A child that may be filled does not stand in the way.
+	if res, err := p.verifyUnder(filled(form("/T (total)", kids), kids), fill); err != nil {
+		t.Fatal(err, describeChanges(res))
 	}
 }
 
@@ -251,5 +251,145 @@ func TestManyTwoFilterStreams(t *testing.T) {
 	bodies[0] = "<< /Type /Catalog /Pages 2 0 R /DSS << /Certs [" + strings.Join(refs, " ") + "] >> >>"
 	if res, err := p.verifyUnder(p.sign(t, objects("", bodies...), ades.LevelB, nil), pdf.ChangeOptions{}); res == nil || errors.Is(err, onecrypto.ErrLimit) {
 		t.Error("store:", err)
+	}
+}
+
+// xrefStream writes a cross-reference stream as object n, with rows of type,
+// offset and index for the numbers that index lists, and ends the file.
+func xrefStream(b *bytes.Buffer, n int, index, trailer string, rows ...[3]int) []byte {
+	start := b.Len()
+	var data []byte
+	for _, row := range append(rows, [3]int{1, start, 0}) {
+		data = append(data, byte(row[0]))
+		data = binary.BigEndian.AppendUint32(data, uint32(row[1]))
+		data = binary.BigEndian.AppendUint16(data, uint16(row[2]))
+	}
+	fmt.Fprintf(b, "%d 0 obj\n<< /Type /XRef /Size %d /W [1 4 2] /Index [%s %d 1] %s /Length %d >>\nstream\n", n, n+1, index, n, trailer, len(data))
+	b.Write(data)
+	fmt.Fprintf(b, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", start)
+	return b.Bytes()
+}
+
+// objectStream writes object holder, an object stream with the one member n.
+func objectStream(b *bytes.Buffer, holder, n int, body string) {
+	index := fmt.Sprintf("%d 0 ", n)
+	fmt.Fprintf(b, "%d 0 obj\n%s\nendobj\n", holder, stream(fmt.Sprintf("/Type /ObjStm /N 1 /First %d", len(index)), index+body))
+}
+
+// objectsPacked is objects with object n kept in an object stream.
+func objectsPacked(n int, bodies ...string) []byte {
+	b := bytes.NewBufferString("%PDF-1.7\n")
+	holder := len(bodies) + 1
+	rows := [][3]int{{0, 0, 65535}}
+	for i, body := range bodies {
+		if i+1 == n {
+			rows = append(rows, [3]int{2, holder, 0})
+			continue
+		}
+		rows = append(rows, [3]int{1, b.Len(), 0})
+		fmt.Fprintf(b, "%d 0 obj\n%s\nendobj\n", i+1, body)
+	}
+	rows = append(rows, [3]int{1, b.Len(), 0})
+	objectStream(b, holder, n, bodies[n-1])
+	return xrefStream(b, holder+1, fmt.Sprintf("0 %d", holder+1), "/Root 1 0 R", rows...)
+}
+
+// packed appends an update that keeps object n in a new object stream.
+func packed(signed []byte, n int, body string) []byte {
+	last := func(pattern string) string {
+		m := regexp.MustCompile(pattern).FindAllSubmatch(signed, -1)
+		return string(m[len(m)-1][1])
+	}
+	size, _ := strconv.Atoi(last(`/Size\s+(\d+)`))
+	b := bytes.NewBuffer(bytes.Clone(signed))
+	b.WriteString("\n")
+	at := b.Len()
+	objectStream(b, size, n, body)
+	return xrefStream(b, size+1, fmt.Sprintf("%d 1 %d 1", n, size),
+		fmt.Sprintf("/Root %s /Prev %s", last(`/Root\s+(\d+ \d+ R)`), last(`startxref\s+(\d+)`)),
+		[3]int{2, size, 0}, [3]int{1, at, 0})
+}
+
+// A viewer shows the value of a field in every widget below it, whatever value
+// a widget has of its own (Poppler and PDFium do). Setting it is filling all of
+// them.
+func TestParentValueReachesEveryWidget(t *testing.T) {
+	p := newParty(t)
+	fill := pdf.ChangeOptions{AllowFormFilling: true}
+	all := pdf.ChangeOptions{AllowFormFilling: true, AllowAnnotations: true, AllowUncheckedVisibleContent: true}
+	// signed is a form whose field 4 has the entries given, with the objects
+	// below it numbered from 5; object 5 is on the page.
+	form := func(top string, below []string) []string {
+		return append([]string{
+			"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R] >>",
+			"<< /T (order) " + top + " >>"}, below...)
+	}
+	signed := func(top string, below ...string) []byte {
+		return p.sign(t, objects("", form(top, below)...), ades.LevelB, nil)
+	}
+	// The same with field 4 kept in an object stream, where a later value goes
+	// into another.
+	signedPacked := func(top string, below ...string) []byte {
+		return p.sign(t, objectsPacked(4, form(top, below)...), ades.LevelB, nil)
+	}
+	setPacked := func(file []byte, top, value string) []byte {
+		return packed(file, 4, "<< /T (order) "+top+" "+value+" >>")
+	}
+	widget := func(entries string) string {
+		return "<< /Type /Annot /Subtype /Widget /Rect [72 700 400 750] " + entries + " >>"
+	}
+	set := func(file []byte, top, value string) []byte {
+		return update(file, "", map[int]string{4: "<< /T (order) " + top + " " + value + " >>"})
+	}
+	const kids = "/FT /Tx /Kids [5 0 R]"
+	const own = "/Parent 4 0 R /V (100) /Ff 1"
+
+	for _, c := range []struct {
+		name, top, value string
+		below            []string
+	}{
+		{"widget without a name", kids, "/V (999)", []string{widget(own)}},
+		{"named child", kids, "/V (999)", []string{widget(own + " /T (total)")}},
+		{"a value of the same text", kids, "/V (100)", []string{widget(own)}},
+		{"empty value of its own", kids, "/V (999)", []string{widget("/Parent 4 0 R /V () /Ff 1")}},
+		{"default value of its own", kids, "/V (999)", []string{widget(own + " /DV (100)")}},
+		{"parent had a value", kids + " /V (50)", "/V (999)", []string{widget(own)}},
+		{"not among the kids", "/FT /Tx", "/V (999)", []string{widget(own)}},
+		{"two levels down", "/FT /Tx /Kids [6 0 R]", "/V (999)",
+			[]string{widget("/Parent 6 0 R /V (100) /Ff 1"), "<< /Parent 4 0 R /T (mid) /Kids [5 0 R] >>"}},
+		{"two levels down under a value", "/FT /Tx /Kids [6 0 R]", "/V (999)",
+			[]string{widget("/Parent 6 0 R /Ff 1"), "<< /Parent 4 0 R /T (mid) /V (100) /Kids [5 0 R] >>"}},
+		{"two levels down, not among the kids", "/FT /Tx", "/V (999)",
+			[]string{widget("/Parent 6 0 R /V (100) /Ff 1"), "<< /Parent 4 0 R /T (mid) /V (100) >>"}},
+		{"choice", "/FT /Ch /Opt [(a) (b)] /Kids [5 0 R]", "/V (b) /I [1]",
+			[]string{widget("/Parent 4 0 R /V (a) /I [0] /Ff 1")}},
+		{"read-only above", kids + " /Ff 1", "/V (999)", []string{widget("/Parent 4 0 R /V (100) /Ff 0")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, later := range [][]byte{
+				set(signed(c.top, c.below...), c.top, c.value),
+				setPacked(signedPacked(c.top, c.below...), c.top, c.value),
+			} {
+				// The last of two entries of one name counts, so a new V
+				// after an old one is a changed value.
+				refused(t, p, later, "a form field")
+				refused(t, p, later, "may not be filled", fill)
+				refused(t, p, later, "may not be filled", all)
+			}
+		})
+	}
+
+	// Where the widget may be filled in, a value it shows is one that changes.
+	shown := set(signed(kids, widget("/Parent 4 0 R /V (100)")), kids, "/V (999)")
+	refused(t, p, shown, "a field that had a value", fill)
+	accepted(t, p, shown, all)
+	// An empty value of its own shows nothing: this is filling in.
+	blank := widget("/Parent 4 0 R /V ()")
+	for _, later := range [][]byte{set(signed(kids, blank), kids, "/V (999)"), setPacked(signedPacked(kids, blank), kids, "/V (999)")} {
+		if res, err := p.verifyUnder(later, fill); err != nil {
+			t.Fatal(err, describeChanges(res))
+		}
 	}
 }

@@ -88,6 +88,11 @@ type ChangeOptions struct {
 	// appearance is not held against the value: it can show anything inside
 	// the field's rectangle.
 	//
+	// Viewers show the value of a field in every widget below it, over a value
+	// of their own too. So a value set on a field fills in all of them: if one
+	// may not be filled in, the change is refused, and if one showed a value,
+	// the field counts as having had one.
+	//
 	// What it does not accept by itself, because what the page then shows
 	// couldn't be checked: ticking a check box or choosing a radio button, and
 	// a new value for a field that already had one. Those need
@@ -209,8 +214,10 @@ type fieldState struct {
 	// held is set when the value, here or in a parent, was not empty, and
 	// twice when the field is listed in more than one place.
 	held, twice bool
-	// blocked is set when a field that inherits its value from this one may
-	// not be filled.
+	// over is set when a field or widget below this one shows a value, which
+	// one set here takes the place of.
+	over bool
+	// blocked is set when a field or widget below this one may not be filled.
 	blocked bool
 	// filled reports that the value, here or in a parent, has changed.
 	filled bool
@@ -572,8 +579,6 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 	type entry struct {
 		state          fieldState
 		number, parent int
-		// own is set when the field has a value of its own.
-		own bool
 	}
 	var tree []entry
 	position := map[int]int{}
@@ -631,9 +636,7 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 			}
 			if it.parent < 0 || !ok || p.Number != tree[it.parent].number {
 				state.blocked = true
-				if !d.Has("V") {
-					strays = append(strays, d)
-				}
+				strays = append(strays, d)
 			}
 		}
 		if t, ok := d.Text("T"); ok {
@@ -695,11 +698,10 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		if indirect {
 			position[ref.Number] = len(tree)
 		}
-		tree = append(tree, entry{state, ref.Number, it.parent, d.Has("V")})
+		tree = append(tree, entry{state, ref.Number, it.parent})
 	}
-	// A widget inherits from the parent it names, listed among its kids or not,
-	// and so on up: the chain is followed to the first field of the tree, or to
-	// a value. walked keeps each step from being taken twice, circles included.
+	// A widget is below the parent it names, listed among its kids or not, and
+	// so on up: the chain is followed to the first field of the tree. walked keeps each step from being taken twice, circles included.
 	walked := map[onepdf.Ref]bool{}
 	for _, o := range annots {
 		if !a.step() {
@@ -710,7 +712,7 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 				continue
 			}
 		}
-		if d := dictOf(resolve(a.s, o)); d != nil && !d.Has("V") {
+		if d := dictOf(resolve(a.s, o)); d != nil {
 			strays = append(strays, d)
 		}
 	}
@@ -729,25 +731,32 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 				continue
 			}
 			up := dictOf(next)
-			if up == nil || up.Has("V") {
+			if up == nil {
 				break
 			}
 			next = up.Raw("Parent")
 		}
 	}
-	// ISO 32000-2 12.7.4.1: a field without a value of its own has that of its
-	// parent, which is filled in only if every such field may be.
+	// A value set on a field counts for every field and widget below it: viewers
+	// show it there, over a value of their own too. So the field is filled in
+	// only if all of them may be, and a value set there takes the place of any
+	// they show.
 	for i := len(tree) - 1; i >= 0 && a.step(); i-- {
 		e := tree[i]
 		if e.number != 0 {
 			e.state.twice = a.fields[e.number].twice
 		}
-		// A button among text fields, or the reverse, is not one field.
-		if !e.own && e.parent >= 0 && (!a.mayFill(e.state) || (e.state.kind == "Btn") != (tree[e.parent].state.kind == "Btn")) {
-			tree[e.parent].state.blocked = true
+		if e.parent >= 0 {
+			up := &tree[e.parent].state
+			// A button among text fields, or the reverse, is not one field.
+			if !a.mayFill(e.state) || (e.state.kind == "Btn") != (up.kind == "Btn") {
+				up.blocked = true
+			}
+			up.over = up.over || e.state.held || e.state.over
 		}
-		if f, ok := a.fields[e.number]; ok && e.state.blocked {
-			f.blocked = true
+		if f, ok := a.fields[e.number]; ok {
+			f.blocked = f.blocked || e.state.blocked
+			f.over = f.over || e.state.over
 			a.fields[e.number] = f
 		}
 	}
@@ -1815,7 +1824,7 @@ func (a *analysis) fieldRule(n int, before, after *onepdf.Dict) {
 		if state.filled && a.takes(state, before, after) {
 			v = uncheckedChange
 		}
-	case state.held:
+	case state.held || state.over:
 		description = "a field that had a value was changed"
 		if state.filled && a.takes(state, before, after) {
 			v = uncheckedChange
