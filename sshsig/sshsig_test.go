@@ -49,7 +49,7 @@ func TestToolSignatures(t *testing.T) {
 		if err := s.VerifySignatureOnly(bytes.NewReader(read(t, "message")), "git", nil); !errors.Is(err, errs.ErrPolicy) {
 			t.Error(name, "other namespace:", err)
 		}
-		s.value[len(s.value)-1] ^= 1
+		s.Blob[len(s.Blob)-1] ^= 1
 		if err := s.VerifySignatureOnly(bytes.NewReader(read(t, "message")), "file", nil); !errors.Is(err, errs.ErrTampered) {
 			t.Error(name, "altered:", err)
 		}

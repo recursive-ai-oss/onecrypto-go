@@ -4,12 +4,19 @@
 // certificates (PROTOCOL.certkeys).
 //
 // RSA, ECDSA on P-256, P-384 and P-521, and Ed25519 keys are read and
-// written; FIDO security keys (PROTOCOL.u2f) are read. DSA keys are not.
+// written; FIDO security keys (PROTOCOL.u2f) are read. The legacy DSA keys are
+// read only by the functions named for them.
+//
+// The package also checks signatures in the SSH wire form
+// ([PublicKey.VerifySignature]), issues certificates ([IssueCertificate]) and
+// reads, writes and checks key revocation lists ([RevocationList]).
 package sshkey
 
 import (
 	"bytes"
 	"crypto"
+	//lint:ignore SA1019 legacy DSA keys are read, never made
+	"crypto/dsa"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -64,8 +71,8 @@ type PublicKey struct {
 	application string
 }
 
-// Key returns the key as *rsa.PublicKey, *ecdsa.PublicKey or
-// ed25519.PublicKey. For a security key it is the key inside, which signs
+// Key returns the key as *rsa.PublicKey, *ecdsa.PublicKey,
+// ed25519.PublicKey or, from the functions that read DSA, *dsa.PublicKey. For a security key it is the key inside, which signs
 // only in the security key's own format.
 func (k *PublicKey) Key() crypto.PublicKey { return k.key }
 
@@ -82,6 +89,8 @@ func (k *PublicKey) Bits() int {
 		return p.Curve.Params().BitSize
 	case ed25519.PublicKey:
 		return 256
+	case *dsa.PublicKey:
+		return p.P.BitLen()
 	}
 	return 0
 }

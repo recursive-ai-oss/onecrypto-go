@@ -16,3 +16,18 @@ Keys and certificates made for these tests with OpenSSH `ssh-keygen` (passphrase
 | `rsa` | `d6bc3305f509e8ffd2f76efedfc2a62ebed131e6866f645c6dbc8d04faba10c2` |
 | `rsa.pub` | `019cec11f8e0c442196372df45a09d24d723d2b98ca30d82881dcbe7b0bfdcc2` |
 | `rsa.rfc4716` | `3010f8b7c3f3ce1c05a1fe890373a7d8eb26589d65e04c3a82465f129f03f2ff` |
+
+`dsa`, `dsa-enc` (passphrase `test passphrase`) and `dsa.pub` were made with PuTTY's `puttygen`, as current OpenSSH has no DSA. `openssh.krl` was made with `ssh-keygen -k` (OpenSSH 10.2) from the authority `krl-ca.pub`; it revokes `krl-revoked.pub`, serial numbers 5, 100-200, 1000, 1002, 1004, 1006, 1008, 1009 and 1013 and the key id `mallory`. `krl-cert7.pub` is a certificate of that authority with serial 7.
+
+`webauthn.json` holds assertions from section 16 of W3C Web Authentication Level 3 (<https://www.w3.org/TR/webauthn-3/>, W3C Software and Document License), with the public key taken from the registration of each.
+
+| File | SHA-256 |
+|---|---|
+| `dsa` | `138aa36d02540285724e9797d3506c602f538e0c4177e448d16cce5b9d708e4f` |
+| `dsa-enc` | `ccf5288ff8d55b416383b40a027aa40912a45fcef12450beac61f4ff3b9a8730` |
+| `dsa.pub` | `5d8a22f4a6a4dad08a8885547a1c44a4805ca2a244ac5ca7a1d974e3128a4e53` |
+| `openssh.krl` | `32bdbe5f1eb06bbe3ff6df16c1ee3c97818754b435c0d955f6f97095de2155bc` |
+| `krl-ca.pub` | `6b55bf13fc5e1d2406da5868c690d49390613bae70382f026c584ee35a3f9b4c` |
+| `krl-revoked.pub` | `b152944db6e5a4480856bd233b94f7f5c2d82339f0b268405a86664fb15105f1` |
+| `krl-cert7.pub` | `84ee762da64f8102f897ea284fc7c176c5e2b4efd108ad703eb98d7802419e7b` |
+| `webauthn.json` | `f5ece20c9c25656dcd3fd462534299a615d42af752e4a31af891db51194272ea` |
