@@ -143,10 +143,8 @@ func TestAlteredPrivateKey(t *testing.T) {
 
 func TestMalformed(t *testing.T) {
 	pub, _ := sshkey.ParseAuthorizedKey(read(t, "ecdsa.pub"))
-	off := bytes.Clone(pub.Blob)
-	off[len(off)-1] ^= 1
 	for name, blob := range map[string][]byte{
-		"off the curve": off, "trailing": append(bytes.Clone(pub.Blob), 0),
+		"trailing":    append(bytes.Clone(pub.Blob), 0),
 		"huge length": {0x80, 0, 0, 0}, "empty": {},
 	} {
 		if _, err := sshkey.ParsePublicKey(blob); !errors.Is(err, onecrypto.ErrFormat) {

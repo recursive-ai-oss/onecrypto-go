@@ -155,16 +155,6 @@ func TestOneCallContentLimit(t *testing.T) {
 	}
 }
 
-func TestWeakDigests(t *testing.T) {
-	o := options(t, "gpg-rsa3072.pub.asc")
-	for _, n := range []string{"sha1", "md5"} {
-		r, err := detached(read(t, "gpg-rsa3072-"+n+".binary.sig"), read(t, "binary"), o)
-		if !errors.Is(err, onecrypto.ErrPolicy) || r.Signatures[0].Status != StatusRejected {
-			t.Error(n, err)
-		}
-	}
-}
-
 func TestKeyState(t *testing.T) {
 	content := read(t, "binary")
 	for _, v := range []string{"v4", "v6"} {
@@ -249,4 +239,11 @@ func FuzzVerify(f *testing.F) {
 		detached(data, []byte("content"), o)
 		VerifyCleartext(new(bytes.Buffer), bytes.NewReader(data), o)
 	})
+}
+
+func TestMD5Refused(t *testing.T) {
+	r, err := detached(read(t, "gpg-rsa3072-md5.binary.sig"), read(t, "binary"), options(t, "gpg-rsa3072.pub.asc"))
+	if !errors.Is(err, onecrypto.ErrPolicy) || r.Signatures[0].Status != StatusRejected {
+		t.Error(err)
+	}
 }

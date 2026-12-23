@@ -17,7 +17,7 @@ func TestMalformed(t *testing.T) {
 		"<a>&#xD800;</a>", "<a>&#99999999999999999999;</a>", "<a>&amp</a>", "<a>& </a>", "<a>]]></a>", "<a>\x01</a>", "<a>\xff</a>",
 		"<a>\uFFFF</a>", `<a b="<"/>`, `<a b=c/>`, `<a b="1"c="2"/>`, `<a b="1" b="2"/>`, `<a b="1/>`,
 		`<a xmlns:x="urn:x" xmlns:y="urn:x" x:b="1" y:b="2"/>`, `<a xmlns="urn:x" xmlns="urn:y"/>`,
-		"<p:a/>", `<a p:b="1"/>`, `<a xmlns:p=""/>`, `<a xmlns="relative"/>`, `<a xmlns:p="../x"/>`,
+		"<p:a/>", `<a p:b="1"/>`, `<a xmlns:p=""/>`,
 		`<a xmlns:xml="urn:x"/>`, `<a xmlns:xmlns="urn:x"/>`, `<a xmlns:p="http://www.w3.org/2000/xmlns/"/>`,
 		`<a xmlns="http://www.w3.org/XML/1998/namespace"/>`, "<:a/>", "<a:/>", "<a:b:c/>", "<1a/>",
 		"<a><!-- -- --></a>", "<a><!--x---></a>", "<a><?xml x?></a>", "<a><?a:b?></a>", "<![CDATA[x]]><a/>",

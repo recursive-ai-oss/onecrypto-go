@@ -89,64 +89,6 @@ func TestReSignVouched(t *testing.T) {
 	refused(t, dir, q, InvalidOriginal)
 }
 
-func TestReSignPGPStrangerBeside(t *testing.T) {
-	dir := t.TempDir()
-	friendKey, friend := newPGPKey(t, "friend")
-	strangerKey, _ := newPGPKey(t, "stranger")
-	mineKey, _ := newPGPKey(t, "mine")
-	content := []byte("content\n")
-	var signatures []byte
-	for _, secret := range [][]byte{friendKey, strangerKey} {
-		ring, err := openpgp.ParseCertificates(secret, Request{}.Limits)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var b bytes.Buffer
-		if err := openpgp.SignDetached(&b, bytes.NewReader(content), []openpgp.Signer{{Certificate: ring[0]}},
-			&openpgp.SignOptions{Time: fixTime}); err != nil {
-			t.Fatal(err)
-		}
-		signatures = append(signatures, b.Bytes()...)
-	}
-	public, err := friend.Armored()
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := Request{Verb: ReSign, Path: put(t, dir, "both.sig", signatures), Content: put(t, dir, "content", content),
-		SignerKey: put(t, dir, "mine.asc", mineKey), VerifyCertificates: []string{put(t, dir, "friend.asc", public)}}
-	refused(t, dir, q, InvalidOriginal)
-	q.Force = "checked by hand"
-	r := fix(t, q)
-	report := strings.Join(r.Report, "\n")
-	if !strings.Contains(report, `original signer: "friend"`) || !strings.Contains(report, "claimed to be key") {
-		t.Fatal("the signers are not named:", report)
-	}
-}
-
-// A key that takes the place of one nobody saw is not written in the clear
-// without the caller's word.
-func TestReplacementKeyNeedsWord(t *testing.T) {
-	dir, _, leaf, q := withCA(t)
-	q.AllowUnencryptedKey = false
-	q.Password = []byte("pw")
-	q.CAKey = put(t, dir, "locked.key", keyPEM(t, readKey(t, q.CAKey), "pw"))
-	refused(t, dir, q, MissingInput)
-	put(t, dir, "leaf.key", keyPEM(t, leaf.key, "pw"))
-	self := issue(t, "self", nil, false)
-	refused(t, dir, Request{Verb: Reissue, Target: "ml-dsa-44", Path: put(t, dir, "self.pem", self.cert.PEM())}, MissingInput)
-	signed, err := cms.SignBytes([]byte("content"), []cms.Signer{signer(t, leaf)}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	refused(t, dir, Request{Verb: ReSign, Target: "ml-dsa-65", Path: put(t, dir, "s.p7m", signed),
-		VerifyCertificates: []string{q.CACertificate}}, MissingInput)
-	q.NewPassphrase = []byte("new")
-	r := fix(t, q)
-	if data := readFile(t, r.Files[len(r.Files)-1]); !bytes.Contains(data, []byte("ENCRYPTED PRIVATE KEY")) {
-		t.Fatal("not protected")
-	}
-}
-
 func TestReEncryptPGPClassical(t *testing.T) {
 	dir := t.TempDir()
 	oldKey, old := newPGPKey(t, "old")

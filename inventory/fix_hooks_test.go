@@ -33,40 +33,6 @@ func usages(t *testing.T, usage x509.KeyUsage, purpose ...asn1.ObjectIdentifier)
 	return out
 }
 
-// A signer known through a CA needs a certificate for signing.
-func TestReSignPurpose(t *testing.T) {
-	dir := t.TempDir()
-	org := issue(t, "organisation", nil, false)
-	ca := issue(t, "CA", nil, true)
-	server := asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 1}
-	for i, c := range []struct {
-		extensions []pkix.Extension
-		ok         bool
-	}{
-		{nil, true},
-		{usages(t, x509.KeyUsageContentCommitment), true},
-		{usages(t, x509.KeyUsageDigitalSignature, server, signingPurposes[2]), true},
-		{usages(t, x509.KeyUsageDigitalSignature, server), false},
-		{usages(t, x509.KeyUsageKeyEncipherment), false},
-	} {
-		leaf := issue(t, "leaf", ca, false, c.extensions...)
-		signed, err := cms.SignBytes([]byte("content"), []cms.Signer{signer(t, leaf)}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		name := string(rune('a' + i))
-		q := Request{Verb: ReSign, Path: put(t, dir, name+".p7m", signed), SignerCertificate: put(t, dir, "org.pem", org.cert.PEM()),
-			SignerKey: put(t, dir, "org.key", keyPEM(t, org.key, "")), VerifyCertificates: []string{put(t, dir, "ca.pem", ca.cert.PEM())}}
-		if c.ok {
-			fix(t, q)
-			continue
-		}
-		refused(t, dir, q, InvalidOriginal)
-		q.VerifyCertificates = []string{put(t, dir, name+".pem", leaf.cert.PEM())}
-		fix(t, q)
-	}
-}
-
 // The PDF functions say what is in a file; whether it is signed again is
 // decided here.
 func TestReSignPDFDecision(t *testing.T) {

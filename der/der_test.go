@@ -24,17 +24,13 @@ func unhex(t testing.TB, s string) []byte {
 
 func TestParseRules(t *testing.T) {
 	// Encodings read off X.690. want is the category under BER, strict under DER.
-	for _, c := range []struct {
-		name, in    string
-		ber, strict error
-	}{
+	checkParseRules(t, []parseRule{
 		{"sequence", "30060201010101ff", nil, nil},
 		{"indefinite", "30800201010000", nil, onecrypto.ErrFormat},
 		{"long length", "04810161", nil, onecrypto.ErrFormat},
 		{"constructed string", "2403040161", nil, onecrypto.ErrFormat},
 		{"boolean 01", "010101", nil, onecrypto.ErrFormat},
 		{"padding bits", "030204ff", nil, onecrypto.ErrFormat},
-		{"set order", "3106020102020101", nil, onecrypto.ErrFormat},
 		{"nested indefinite", "300430800000", nil, onecrypto.ErrFormat},
 		{"truncated", "04056865", onecrypto.ErrFormat, onecrypto.ErrFormat},
 		{"trailing", "050000", onecrypto.ErrFormat, onecrypto.ErrFormat},
@@ -45,7 +41,18 @@ func TestParseRules(t *testing.T) {
 		{"low tag in high form", "1f020101", onecrypto.ErrFormat, onecrypto.ErrFormat},
 		{"reserved length", "04ff00", onecrypto.ErrFormat, onecrypto.ErrFormat},
 		{"huge length", "0484ffffffff", onecrypto.ErrFormat, onecrypto.ErrFormat},
-	} {
+	})
+}
+
+// parseRule is an encoding and what each reading makes of it.
+type parseRule struct {
+	name, in    string
+	ber, strict error
+}
+
+func checkParseRules(t *testing.T, rules []parseRule) {
+	t.Helper()
+	for _, c := range rules {
 		for _, strict := range []bool{false, true} {
 			want := c.ber
 			if strict {

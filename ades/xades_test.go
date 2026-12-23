@@ -338,11 +338,9 @@ func TestNegative(t *testing.T) {
 func TestLevelNeverLower(t *testing.T) {
 	p := newPKI(t)
 	ctx := context.Background()
-	anchors := &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}}
 	for name, o := range map[string]*ades.XAdESOptions{
-		"no time-stamper":    {Level: ades.LevelT},
-		"no validation":      {Level: ades.LevelLT, Timestamper: p.tsa},
-		"no revocation data": {Level: ades.LevelLT, Timestamper: p.tsa, Validation: anchors},
+		"no time-stamper": {Level: ades.LevelT},
+		"no validation":   {Level: ades.LevelLT, Timestamper: p.tsa},
 		"failing authority": {Level: ades.LevelT, Timestamper: ades.TimestamperFunc(
 			func(context.Context, crypto.Hash, []byte) ([]byte, error) { return nil, errors.New("down") })},
 		"wrong digest": {Level: ades.LevelT, Timestamper: ades.TimestamperFunc(

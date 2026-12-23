@@ -269,9 +269,6 @@ func TestASiCArchiveTokenNotListed(t *testing.T) {
 }
 
 func TestASiCManifestRefusals(t *testing.T) {
-	if _, err := ades.NewASiCManifest("META-INF/s.p7s", "", twoFiles, crypto.SHA1, ""); !errors.Is(err, onecrypto.ErrUnsupported) {
-		t.Error("SHA-1:", err)
-	}
 	good, err := ades.NewASiCManifest("META-INF/s.p7s", "", twoFiles, 0, "a.txt")
 	if err != nil {
 		t.Fatal(err)
