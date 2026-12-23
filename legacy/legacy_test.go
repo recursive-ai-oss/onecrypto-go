@@ -72,71 +72,57 @@ func newBlowfish(t testing.TB, key []byte) *Blowfish {
 	return b
 }
 
-// Eric Young's Blowfish vectors: the single-block table, the table of key
-// lengths 1 to 24, and the CBC and CFB64 chaining cases.
-func TestEricYoungVectors(t *testing.T) {
-	var ecb, setKey int
-	var cbcNext, cfbNext, cbcDone, cfbDone bool
-	plain := unhex(t, "FEDCBA9876543210") // data[8] of the key length table
-	check := func(key, pt, ct []byte) {
-		// The engine takes key lengths the public constructor refuses.
-		c := blowfish.New(key)
-		var got [8]byte
-		c.Decrypt(got[:], ct)
-		if !bytes.Equal(got[:], pt) {
-			t.Errorf("decrypt, key %X: got %X", key, got)
-		}
-		c.Encrypt(got[:], pt)
-		if !bytes.Equal(got[:], ct) {
-			t.Errorf("encrypt, key %X: got %X", key, got)
-		}
-		if len(key) >= 4 {
-			newBlowfish(t, key).Decrypt(got[:], ct)
-			if !bytes.Equal(got[:], pt) {
-				t.Errorf("Blowfish.Decrypt, key %X: got %X", key, got)
-			}
-		}
-	}
-	for _, l := range lines(t, "testdata/eric-young.txt") {
+// Single blocks and CBC and CFB64 chaining computed by OpenSSL, for key lengths
+// 1 to 24.
+func TestOpenSSLVectors(t *testing.T) {
+	ecb, cbc, cfb := 0, 0, 0
+	for _, l := range lines(t, "testdata/openssl-blowfish.txt") {
 		f := strings.Fields(l)
-		switch {
-		case cbcNext:
-			cbcNext = false
-			b := newBlowfish(t, unhex(t, "0123456789ABCDEFF0E1D2C3B4A59687"))
-			data := unhex(t, f[len(f)-1]) // after "cipher[32]="
-			mode, err := NewCBCDecrypter(b, unhex(t, "FEDCBA9876543210"))
+		switch f[0] {
+		case "ecb":
+			key, pt, ct := unhex(t, f[1]), unhex(t, f[2]), unhex(t, f[3])
+			// The engine takes key lengths the public constructor refuses.
+			c := blowfish.New(key)
+			var got [8]byte
+			c.Decrypt(got[:], ct)
+			if !bytes.Equal(got[:], pt) {
+				t.Errorf("decrypt, key %X: got %X", key, got)
+			}
+			c.Encrypt(got[:], pt)
+			if !bytes.Equal(got[:], ct) {
+				t.Errorf("encrypt, key %X: got %X", key, got)
+			}
+			if len(key) >= 4 {
+				newBlowfish(t, key).Decrypt(got[:], ct)
+				if !bytes.Equal(got[:], pt) {
+					t.Errorf("Blowfish.Decrypt, key %X: got %X", key, got)
+				}
+			}
+			ecb++
+		case "cbc":
+			iv, pt, data := unhex(t, f[2]), unhex(t, f[3]), unhex(t, f[4])
+			mode, err := NewCBCDecrypter(newBlowfish(t, unhex(t, f[1])), iv)
 			if err != nil {
 				t.Fatal(err)
 			}
 			mode.CryptBlocks(data, data)
-			if want := "7654321 Now is the time for \x00\x00\x00\x00"; string(data) != want {
-				t.Errorf("CBC: got %q", data)
+			if !bytes.Equal(data, pt) {
+				t.Errorf("CBC: got %X", data)
 			}
-			cbcDone = true
-		case strings.HasPrefix(l, "cbc cipher text"):
-			cbcNext = true
-		case cfbNext:
-			cfbNext = false
-			b := newBlowfish(t, unhex(t, "0123456789ABCDEFF0E1D2C3B4A59687"))
-			ct := unhex(t, f[0])
-			s, err := NewCFBDecrypter(b, unhex(t, "FEDCBA9876543210"))
-			got := decrypt(t, s, err, ct)
-			if want := "7654321 Now is the time for \x00"; string(got) != want {
-				t.Errorf("CFB64: got %q", got)
+			cbc++
+		case "cfb64":
+			iv, pt, ct := unhex(t, f[2]), unhex(t, f[3]), unhex(t, f[4])
+			s, err := NewCFBDecrypter(newBlowfish(t, unhex(t, f[1])), iv)
+			if got := decrypt(t, s, err, ct); !bytes.Equal(got, pt) {
+				t.Errorf("CFB64: got %X", got)
 			}
-			cfbDone = true
-		case strings.HasPrefix(l, "cfb64 cipher text"):
-			cfbNext = true
-		case len(f) == 3 && len(f[0]) == 16 && len(f[1]) == 16 && len(f[2]) == 16:
-			check(unhex(t, f[0]), unhex(t, f[1]), unhex(t, f[2]))
-			ecb++
-		case strings.HasPrefix(l, "c=") && strings.Contains(l, "k["):
-			check(unhex(t, f[len(f)-1][strings.Index(f[len(f)-1], "=")+1:]), plain, unhex(t, f[0][2:]))
-			setKey++
+			cfb++
+		default:
+			t.Fatalf("unknown line %q", l)
 		}
 	}
-	if ecb != 34 || setKey != 24 || !cbcDone || !cfbDone {
-		t.Fatalf("read %d block vectors, %d key length vectors, CBC %v, CFB %v", ecb, setKey, cbcDone, cfbDone)
+	if ecb != 58 || cbc != 1 || cfb != 2 {
+		t.Fatalf("read %d block, %d CBC and %d CFB64 vectors", ecb, cbc, cfb)
 	}
 }
 
@@ -323,12 +309,11 @@ func FuzzCFB(f *testing.F) {
 	})
 }
 
-// Reading a Blowfish-encrypted value. The example is the CFB64 case of Eric
-// Young's test vectors.
+// Reading a Blowfish-encrypted value. The ciphertext was made with OpenSSL.
 func Example() {
-	key := []byte{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xf0, 0xe1, 0xd2, 0xc3, 0xb4, 0xa5, 0x96, 0x87}
-	iv := []byte{0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10}
-	data, _ := hex.DecodeString("e73214a2822139caf26ecf6d2eb9e76e3da3de04d1517200519d57a6")
+	key := []byte{0x7a, 0x47, 0xc4, 0x80, 0xdf, 0xff, 0xbe, 0x82, 0x2b, 0xe5, 0xe6, 0xcd, 0xe3, 0x74, 0x1b, 0x77}
+	iv := []byte{0x08, 0xb7, 0x34, 0x73, 0xb1, 0x86, 0x88, 0x35}
+	data, _ := hex.DecodeString("37b9a225e19e71507b3164302d0609db2a2f6c0ba925a432e0746ca6b925018207")
 
 	block, err := NewBlowfish(key)
 	if err != nil {
@@ -340,5 +325,5 @@ func Example() {
 	}
 	stream.XORKeyStream(data, data)
 	fmt.Printf("%s\n", data)
-	// Output: 7654321 Now is the time for
+	// Output: a value written by an old program
 }

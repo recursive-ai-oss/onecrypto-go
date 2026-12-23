@@ -103,7 +103,7 @@ func (p party) vouch(t *testing.T, target *openpgp.Certificate, userID string, e
 // A direct key signature is about a key, not about who holds it: whatever it
 // delegates, it vouches for none of the names the key gives itself.
 func TestDirectKeyVouchesForNoName(t *testing.T) {
-	const president = "President <president@whitehouse.gov>"
+	const president = "President <president@example.org>"
 	root := newParty(t, "Root <root@example.org>")
 	ca := newParty(t, "CA <ca@example.org>")
 	if err := ca.c.AddUserID(president, &openpgp.EditOptions{Key: ca.key}); err != nil {

@@ -83,8 +83,7 @@ func Anchors(certs ...*pkix.Certificate) []Anchor {
 type Scope int
 
 // The scopes. Data that is supplied is used for every certificate whatever the
-// scope, and a path that cannot read it does not hide a revocation of the
-// target that the path to another anchor shows.
+// scope.
 const (
 	// RequireAll requires it for every certificate below the anchor.
 	RequireAll Scope = iota
@@ -268,21 +267,16 @@ type Options struct {
 	// value, RequireAll, asks it of every certificate below the anchor.
 	Revocation Scope
 	// AllowUnknownRevocation accepts a path although a status that Revocation
-	// requires is unknown, when there was no data to settle it. It never
-	// accepts a status left unknown because supplied data was not read: see
-	// Revocation.Unread. The report still says unknown.
+	// requires is unknown, when there was no data to settle it. It never accepts
+	// a status left unknown because supplied data was not read (see
+	// Revocation.Unread) or because a limit stopped the search. The report still
+	// says unknown.
 	//
-	// Data can be readable under one anchor and not another. When a path is
-	// valid and data was supplied, paths to the other anchors are tried before
-	// it is accepted if the target's status is unknown, or if it is good and
-	// some supplied data says the target is revoked: a revocation that any of
-	// them shows is reported. A status that stays unknown is not accepted if
-	// data about the target was not read on one of them, or if a limit stopped
-	// that search, whatever a path that is not valid shows: the verdict is
-	// Indeterminate, and the error matches ErrRevocationUnknown. A valid path
-	// that shows the target unrevoked stands, unless data says it is revoked
-	// and either data about it was not read on another path or a limit stopped
-	// the search.
+	// With several anchors, paths to the others may be tried before a valid one
+	// is accepted, and a revocation of the target that any path shows is
+	// reported. If supplied data says the target is revoked, and it was not read
+	// on another path or a limit stopped the search, the verdict is
+	// Indeterminate and the error matches ErrRevocationUnknown.
 	AllowUnknownRevocation bool
 	// DataTime is the instant at which revocation data must be current. Zero
 	// means Time.

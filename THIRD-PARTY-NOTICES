@@ -1,0 +1,277 @@
+Third-party notices
+===================
+
+The code of this module is licensed under MIT or Apache-2.0 (LICENSE-MIT,
+LICENSE-APACHE). Some test data, and some values written into test files,
+come from others and keep their own terms, listed here. The README or
+SOURCE.md file beside each set of test data names its source, version and
+hash. None of it is compiled into programs that import the module.
+
+
+Project Wycheproof
+------------------
+
+https://github.com/C2SP/wycheproof, Apache-2.0. The licence text is in
+LICENSE-APACHE.
+
+Used in the testdata folders of brainpool, camellia, ccm,
+chacha20poly1305, cms (wycheproof), eax, ed448, internal/gcm, keywrap,
+legacy, mldsa, mlkem and x448.
+
+
+Sigstore
+--------
+
+https://github.com/sigstore/sigstore-conformance and
+https://github.com/sigstore/root-signing, Apache-2.0. The licence text is in
+LICENSE-APACHE.
+
+Used in sigstore/testdata.
+
+
+C2SP CCTV
+---------
+
+https://github.com/C2SP/CCTV. The age test kit (age/testdata) is offered
+under 0BSD, CC0 1.0 or the Unlicense, and is used here under 0BSD. The ML-KEM
+vectors (mlkem/testdata) are under CC0 1.0. Neither asks for a notice.
+
+
+NIST
+----
+
+Vectors from the NIST ACVP-Server, https://github.com/usnistgov/ACVP-Server,
+used in the testdata folders of lms, mldsa, mlkem and slhdsa. National
+Institute of Standards and Technology (NIST) is the source. Its notice:
+
+NIST-developed software is provided by NIST as a public service. You may
+use, copy, and distribute copies of the software in any medium, provided
+that you keep intact this entire notice. You may improve, modify, and create
+derivative works of the software or any portion of the software, and you may
+copy and distribute such modifications or works. Modified works should carry
+a notice stating that you changed the software and should note the date and
+nature of any such change. Please explicitly acknowledge the National
+Institute of Standards and Technology as the source of the software.
+
+NIST-developed software is expressly provided "AS IS." NIST MAKES NO
+WARRANTY OF ANY KIND, EXPRESS, IMPLIED, IN FACT, OR ARISING BY OPERATION OF
+LAW, INCLUDING, WITHOUT LIMITATION, THE IMPLIED WARRANTY OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, NON-INFRINGEMENT, AND DATA ACCURACY. NIST
+NEITHER REPRESENTS NOR WARRANTS THAT THE OPERATION OF THE SOFTWARE WILL BE
+UNINTERRUPTED OR ERROR-FREE, OR THAT ANY DEFECTS WILL BE CORRECTED. NIST
+DOES NOT WARRANT OR MAKE ANY REPRESENTATIONS REGARDING THE USE OF THE
+SOFTWARE OR THE RESULTS THEREOF, INCLUDING BUT NOT LIMITED TO THE
+CORRECTNESS, ACCURACY, RELIABILITY, OR USEFULNESS OF THE SOFTWARE.
+
+You are solely responsible for determining the appropriateness of using and
+distributing the software and you assume all risks associated with its use,
+including but not limited to the risks and costs of program errors,
+compliance with applicable laws, damage to or loss of data, programs or
+equipment, and the unavailability or interruption of operation. This
+software is not intended to be used in any situation where a failure could
+cause risk of injury or damage to property. The software developed by NIST
+employees is not subject to copyright protection within the United States.
+
+
+NTRU Prime
+----------
+
+sntrup761/testdata holds known-answer values from the NTRU Prime round-3
+submission to the NIST post-quantum project. The authors place their later
+library, libntruprime, in the public domain
+(https://libntruprime.cr.yp.to/license.html).
+
+
+IETF and IRTF documents
+-----------------------
+
+Test vectors and examples from RFCs and Internet-Drafts, each named where it
+is used, in testdata folders and in test files.
+
+The IETF Trust Legal Provisions (https://trustee.ietf.org/license-info) cover
+them. For documents of the IETF stream under those provisions, code
+components, test vectors among them, are under the Revised BSD License:
+
+Copyright (c) IETF Trust and the persons identified as authors of the code.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+- Neither the name of Internet Society, IETF or IETF Trust, nor the names of
+  specific contributors, may be used to endorse or promote products derived
+  from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+Section 4 of the provisions, which grants that licence, does not apply to
+documents of the IRTF and Independent Submission streams (RFC 7253, RFC 7748,
+RFC 8032, RFC 8439 and RFC 8554 among them). Portions of those are reproduced
+under sections 3 and 8 of the provisions, with their source named. Copyright
+(c) IETF Trust and the persons identified as the document authors.
+
+Older documents, such as RFC 2144, RFC 4134 and RFC 4418, remain under the
+terms in force when they were published. The statement of those published in
+2005 and 2006 reads as follows (here from RFC 4418; RFC 4134 is dated 2005):
+
+    Copyright (C) The Internet Society (2006).
+
+    This document is subject to the rights, licenses and restrictions
+    contained in BCP 78, and except as set forth therein, the authors
+    retain all their rights.
+
+    This document and the information contained herein are provided on an
+    "AS IS" basis and THE CONTRIBUTOR, THE ORGANIZATION HE/SHE REPRESENTS
+    OR IS SPONSORED BY (IF ANY), THE INTERNET SOCIETY AND THE INTERNET
+    ENGINEERING TASK FORCE DISCLAIM ALL WARRANTIES, EXPRESS OR IMPLIED,
+    INCLUDING BUT NOT LIMITED TO ANY WARRANTY THAT THE USE OF THE
+    INFORMATION HEREIN WILL NOT INFRINGE ANY RIGHTS OR ANY IMPLIED
+    WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+
+
+W3C documents
+-------------
+
+This software includes material copied from or derived from:
+
+- Canonical XML Version 1.0,
+  https://www.w3.org/TR/2001/REC-xml-c14n-20010315.
+  Copyright (c) 2001 World Wide Web Consortium.
+
+- Canonical XML Version 1.1,
+  https://www.w3.org/TR/2008/REC-xml-c14n11-20080502/.
+  Copyright (c) 2008 World Wide Web Consortium.
+
+- Exclusive XML Canonicalization Version 1.0,
+  https://www.w3.org/TR/2002/REC-xml-exc-c14n-20020718/.
+  Copyright (c) 2002 World Wide Web Consortium.
+
+- Web Authentication: An API for accessing Public Key Credentials, Level 3,
+  https://www.w3.org/TR/webauthn-3/.
+  Copyright (c) 2026 World Wide Web Consortium.
+
+The canonicalization examples are in internal/xmltree (testdata and tests),
+under the W3C Document License; the changes made to them are listed in
+internal/xmltree/testdata/SOURCE.md. The WebAuthn values are in
+sshkey/testdata, under the W3C Software and Document License.
+
+W3C Document License
+https://www.w3.org/copyright/document-license-2023/
+
+By using and/or copying this document, or the W3C document from which this
+statement is linked, you (the licensee) agree that you have read,
+understood, and will comply with the following terms and conditions:
+
+Permission to copy, and distribute the contents of this document, or the W3C
+document from which this statement is linked, in any medium for any purpose
+and without fee or royalty is hereby granted, provided that you include the
+following on ALL copies of the document, or portions thereof, that you use:
+
+- A link or URL to the original W3C document.
+
+- The pre-existing copyright notice of the original author, or if it doesn't
+  exist, a notice (hypertext is preferred, but a textual representation is
+  permitted) of the form: "Copyright © [$date-of-document] World Wide Web
+  Consortium. https://www.w3.org/copyright/document-license-2023/"
+
+- If it exists, the STATUS of the W3C document.
+
+When space permits, inclusion of the full text of this NOTICE should be
+provided. We request that authorship attribution be provided in any
+software, documents, or other items or products that you create pursuant to
+the implementation of the contents of this document, or any portion thereof.
+
+No right to create modifications or derivatives of W3C documents is granted
+pursuant to this license, except as follows: To facilitate implementation of
+the technical specifications set forth in this document, anyone may prepare
+and distribute derivative works and portions of this document in software,
+in supporting materials accompanying software, and in documentation of
+software, PROVIDED that all such works include the notice below. HOWEVER,
+the publication of derivative works of this document for use as a technical
+specification is expressly prohibited.
+
+In addition, "Code Components" —Web IDL in sections clearly marked as Web
+IDL; and W3C-defined markup (HTML, CSS, etc.) and computer programming
+language code clearly marked as code examples— are licensed under the W3C
+Software License.
+
+The notice is:
+
+"Copyright © 2023 W3C®. This software or document includes material copied
+from or derived from [title and URI of the W3C document]."
+
+Disclaimers
+
+THIS DOCUMENT IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO
+REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED, INCLUDING, BUT NOT
+LIMITED TO, WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE,
+NON-INFRINGEMENT, OR TITLE; THAT THE CONTENTS OF THE DOCUMENT ARE SUITABLE
+FOR ANY PURPOSE; NOR THAT THE IMPLEMENTATION OF SUCH CONTENTS WILL NOT
+INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR
+CONSEQUENTIAL DAMAGES ARISING OUT OF ANY USE OF THE DOCUMENT OR THE
+PERFORMANCE OR IMPLEMENTATION OF THE CONTENTS THEREOF.
+
+The name and trademarks of copyright holders may NOT be used in advertising
+or publicity pertaining to this document or its contents without specific,
+written prior permission. Title to copyright in this document will at all
+times remain with copyright holders.
+
+W3C Software and Document License
+https://www.w3.org/copyright/software-license-2023/
+
+By obtaining and/or copying this work, you (the licensee) agree that you
+have read, understood, and will comply with the following terms and
+conditions.
+
+Permission to copy, modify, and distribute this work, with or without
+modification, for any purpose and without fee or royalty is hereby granted,
+provided that you include the following on ALL copies of the work or
+portions thereof, including modifications:
+
+- The full text of this NOTICE in a location viewable to users of the
+  redistributed or derivative work.
+
+- Any pre-existing intellectual property disclaimers, notices, or terms and
+  conditions. If none exist, the W3C software and document short notice
+  should be included.
+
+- Notice of any changes or modifications, through a copyright statement on
+  the new code or document such as "This software or document includes
+  material copied from or derived from [title and URI of the W3C document].
+  Copyright © [$year-of-document] World Wide Web Consortium.
+  https://www.w3.org/copyright/software-license-2023/"
+
+Disclaimers
+
+THIS WORK IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS
+OR WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO, WARRANTIES
+OF MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF
+THE SOFTWARE OR DOCUMENT WILL NOT INFRINGE ANY THIRD PARTY PATENTS,
+COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR
+CONSEQUENTIAL DAMAGES ARISING OUT OF ANY USE OF THE SOFTWARE OR DOCUMENT.
+
+The name and trademarks of copyright holders may NOT be used in advertising
+or publicity pertaining to the work without specific, written prior
+permission. Title to copyright in this work will at all times remain with
+copyright holders.
