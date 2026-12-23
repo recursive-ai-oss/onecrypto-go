@@ -2,10 +2,12 @@ package validate_test
 
 import (
 	"crypto/x509"
+	"errors"
 	"math/big"
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
@@ -109,12 +111,46 @@ func TestRevokedOnAnotherPath(t *testing.T) {
 	o.Revocation = validate.RequireNone
 	expect(t, "good on another path", p.leaf.c, o, validate.Valid, validate.RevocationGood)
 
-	// A limit that stops the search leaves the valid path, and says so.
-	o = p.options(revoked)
-	o.Revocation, o.Limits.MaxPaths = validate.RequireNone, 1
-	r := expect(t, "one path allowed", p.leaf.c, o, validate.Valid, validate.RevocationUnknown)
-	if !r.LimitReached {
-		t.Error("the limit is not reported")
+	// A limit that stops the search leaves the status open, which is not the
+	// same as having no data.
+	for _, scope := range []validate.Scope{validate.RequireNone, validate.RequireAll} {
+		o = p.options(revoked)
+		o.Revocation, o.AllowUnknownRevocation, o.Limits.MaxPaths = scope, true, 1
+		r := expect(t, "one path allowed", p.leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
+		if !r.LimitReached || !errors.Is(r.Err(), validate.ErrRevocationUnknown) || r.ChainVerdict != validate.Valid {
+			t.Error("the limit:", r.LimitReached, r.Findings, r.Err())
+		}
+		// Without data, or with one anchor, there is nothing to search for.
+		o.CRLs = nil
+		expect(t, "one path allowed, no data", p.leaf.c, o, validate.Valid, validate.RevocationUnknown)
+		o.CRLs, o.Anchors = []*pkix.CRL{revoked}, validate.Anchors(p.root.c)
+		expect(t, "one path allowed, one anchor", p.leaf.c, o, validate.Valid, validate.RevocationUnknown)
+	}
+}
+
+// Data about the target that could not be read on the path to another anchor
+// is not the same as no data.
+func TestUnreadOnAnotherPath(t *testing.T) {
+	p := newTwoAnchors()
+	strange := must(pkix.CreateCRL(&pkix.CRLTemplate{
+		ThisUpdate: now.Add(-time.Hour), NextUpdate: now.Add(day), Number: big.NewInt(1 << 30),
+		Extensions: pkix.Extensions{{ID: []int{1, 2, 3, 4}, Critical: true, Value: []byte{5, 0}}},
+	}, p.lists.c, p.lists.k, nil))
+	for _, scope := range []validate.Scope{validate.RequireNone, validate.RequireAll} {
+		for _, reversed := range []bool{false, true} {
+			o := p.options(strange)
+			o.Revocation, o.AllowUnknownRevocation = scope, true
+			if reversed {
+				slices.Reverse(o.Anchors)
+			}
+			r := expect(t, "unread elsewhere", p.leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
+			if !errors.Is(r.Err(), validate.ErrRevocationUnknown) || len(r.Chain) == 0 || r.Chain[0].Revocation.Unread == "" || r.LimitReached {
+				t.Error(r.Findings, r.Err())
+			}
+			// A revocation still beats it.
+			o.CRLs = append(o.CRLs, revoking(p.lists, p.leaf.c))
+			expect(t, "unread and revoked", p.leaf.c, o, validate.Invalid, validate.RevocationRevoked)
+		}
 	}
 }
 

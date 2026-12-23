@@ -317,6 +317,10 @@ type search struct {
 	// good the anchors under which the target was shown unrevoked.
 	reached map[pathEnds]bool
 	good    []*node
+	// unread is why supplied data about the target was passed over on some
+	// path, and limited that a limit did it.
+	unread  string
+	limited bool
 }
 
 // pathEnds is what of a path decides the revocation status of its target: the
@@ -352,6 +356,9 @@ func (s *search) judge(path []*node) *attempt {
 	}
 	e.work().paths++
 	a := e.check(path, s.req)
+	if r := a.revocation[0]; r.Unread != "" {
+		s.unread, s.limited = cmp.Or(s.unread, r.Unread), s.limited || r.LimitReached
+	}
 	if len(path) > 1 {
 		s.reached[endsOf(path)] = true
 		if anchor := path[len(path)-1]; a.revocation[0].Status == RevocationGood && !slices.Contains(s.good, anchor) {
@@ -482,11 +489,17 @@ func (s *search) open() bool {
 // issuer and the anchor makes no difference to the status, so the graph is
 // walked breadth first, each certificate once, and one path is judged for each
 // issuer and anchor, however many paths there are.
+//
+// Unless some path shows the target unrevoked, the valid path is then held as
+// undecided if supplied data about the target was not read on another, or if a
+// limit kept this walk from finishing: the status is not unknown for want of
+// data.
 func (s *search) settle(target *node) {
 	o := &s.e.o
 	if !s.open() || len(s.req.anchors) < 2 || len(o.CRLs)+len(o.OCSP)+len(o.EmbeddedCRLs)+len(o.EmbeddedOCSP) == 0 {
 		return
 	}
+	before := s.e.limitCount
 	queue := [][]*node{{target}}
 	queued := map[*node]bool{}
 	for i := 0; i < len(queue); i++ {
@@ -505,12 +518,30 @@ func (s *search) settle(target *node) {
 			break
 		}
 	}
+	cut := s.e.limitCount != before
 	// An anchor whose shortest path shows the target unrevoked and fails for
 	// another reason may have a longer one that holds.
 	for i := 0; i < len(s.good) && s.open(); i++ {
 		s.req.anchors = []*node{s.good[i]}
 		s.extend([]*node{target})
 	}
+	if !s.open() || len(s.good) > 0 {
+		return
+	}
+	switch {
+	case s.unread != "":
+		s.best.hold("revocation data was not read: "+s.unread, s.unread, s.limited || cut)
+	case cut:
+		const why = "a limit stopped the search for its status"
+		s.best.hold(why, why, true)
+	}
+}
+
+// hold leaves a valid path undecided for want of the target's status.
+func (a *attempt) hold(reason, unread string, limited bool) {
+	a.revocation[0].Unread, a.revocation[0].LimitReached = unread, limited
+	a.add(RuleRevocation, Undecided, 0, "RFC 5280 6.3", reason)
+	a.held = true
 }
 
 func (e *engine) run(c *pkix.Certificate) *Report {
@@ -538,7 +569,9 @@ func (e *engine) run(c *pkix.Certificate) *Report {
 		r.Findings = []Finding{{RulePathBuilding, Failed, -1, "no path to a trust anchor", "RFC 4158"}}
 		r.ChainVerdict = Invalid
 	}
-	if e.limitHit && r.Verdict != Valid {
+	// A held path was found and checked: only its revocation status is
+	// missing.
+	if e.limitHit && r.Verdict != Valid && (s.best == nil || !s.best.held) {
 		// "Not found" is not proof that none exists (RFC 4158 3).
 		r.Findings = append(r.Findings, Finding{RuleLimit, Undecided, -1, "a work limit stopped the search", "RFC 4158 3"})
 		// What is wrong with the target itself stays wrong, whatever else
@@ -569,6 +602,8 @@ type attempt struct {
 	// signerRevokedAt is when the signer a nested validation is about was
 	// revoked, without a compromise.
 	signerRevokedAt time.Time
+	// held is set by hold.
+	held bool
 }
 
 func (a *attempt) add(rule Rule, outcome Outcome, position int, reference, reason string) {

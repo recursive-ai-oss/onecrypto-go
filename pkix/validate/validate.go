@@ -268,8 +268,10 @@ type Options struct {
 	// Data can be readable under one anchor and not another. When a path is
 	// valid, the target's status is unknown and data was supplied, paths to the
 	// other anchors are tried before it is accepted, so that a revocation they
-	// show is not missed. If a limit stops that, the path stays valid and
-	// Report.LimitReached is set.
+	// show is not missed. Unless one of the paths shows the target unrevoked,
+	// it is not accepted if data about it was not read on one of them, or if a
+	// limit stopped that search: the verdict is Indeterminate, and the error
+	// matches ErrRevocationUnknown.
 	AllowUnknownRevocation bool
 	// DataTime is the instant at which revocation data must be current. Zero
 	// means Time.
@@ -530,8 +532,8 @@ type Report struct {
 	// building.
 	Findings []Finding
 	// LimitReached means a work limit stopped the search, so that a missing
-	// path is not proof that none exists, and a status unknown on a valid path
-	// might have been settled by another.
+	// path is not proof that none exists, nor a status left unknown proof that
+	// no path settles it.
 	LimitReached bool
 	// Policies is the authorities-constrained policy set of the path
 	// (RFC 5280 6.1.6), sorted, and ExplicitPolicy whether a policy was
