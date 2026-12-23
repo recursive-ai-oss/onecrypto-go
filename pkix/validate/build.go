@@ -30,6 +30,15 @@ type node struct {
 	prepared [2][]preparedName
 	// issuesWithoutCA is Anchor.IssueWithoutCA.
 	issuesWithoutCA bool
+	// issuer is the name key of the issuer, made on first use.
+	issuer string
+}
+
+func (n *node) issuerName() string {
+	if n.issuer == "" {
+		n.issuer = n.cert.Issuer.MatchKey()
+	}
+	return n.issuer
 }
 
 func certNode(c *pkix.Certificate) *node {
@@ -52,7 +61,7 @@ func (n *node) certificate() *pkix.Certificate {
 	return &pkix.Certificate{Subject: n.name, PublicKey: n.key}
 }
 
-type sigKey struct{ signed, key, alg string }
+type sigKey struct{ signed, key, alg, params string }
 
 // sharedSigKey also holds what a result depends on besides, as validations
 // with different options may share a Budget.
@@ -127,11 +136,6 @@ var permissive = func() *policy.Policy {
 func newEngine(o Options) *engine {
 	e := &engine{
 		o: o, limits: o.Limits.withDefaults(),
-		byName: map[string][]*node{}, anchorBy: map[string][]*node{},
-		sigs: map[sigKey]sigResult{}, issuers: map[*node][]*node{},
-		nameConstraints: map[*pkix.NameConstraints]*preparedConstraints{},
-		wanted:          map[string]bool{},
-		crls:            map[*pkix.CRL]*crlIndex{}, signerOK: map[string]signerResult{}, inUse: map[string]bool{},
 	}
 	if o.Budget != nil {
 		e.nodes, e.memo = o.Budget.nodes, o.Budget.memo
@@ -157,9 +161,14 @@ func newEngine(o Options) *engine {
 			continue
 		}
 		e.anchors = append(e.anchors, n)
-		e.anchorBy[n.nameKey] = append(e.anchorBy[n.nameKey], n)
 	}
-	seen := map[string]bool{}
+	var seen map[string]bool
+	if len(o.Intermediates) > 0 {
+		e.byName = map[string][]*node{}
+	}
+	if len(o.Intermediates) > 1 {
+		seen = map[string]bool{}
+	}
 	for _, c := range o.Intermediates {
 		if c == nil {
 			continue
@@ -167,7 +176,9 @@ func newEngine(o Options) *engine {
 		e.want(c)
 		n := e.node(c)
 		if !seen[n.id] {
-			seen[n.id] = true
+			if seen != nil {
+				seen[n.id] = true
+			}
 			e.byName[n.nameKey] = append(e.byName[n.nameKey], n)
 		}
 	}
@@ -196,9 +207,29 @@ func (e *engine) limit() {
 	e.limitCount++
 }
 
+// anchorsNamed returns the anchors with a name key, in the caller's order. The
+// index is made when revocation data first asks for it.
+func (e *engine) anchorsNamed(name string) []*node {
+	if e.anchorBy == nil {
+		e.anchorBy = map[string][]*node{}
+		for _, n := range e.anchors {
+			e.anchorBy[n.nameKey] = append(e.anchorBy[n.nameKey], n)
+		}
+	}
+	return e.anchorBy[name]
+}
+
+// remember keeps the result of a signature check for this validation.
+func (e *engine) remember(k sigKey, r sigResult) {
+	if e.sigs == nil {
+		e.sigs = map[sigKey]sigResult{}
+	}
+	e.sigs[k] = r
+}
+
 // verify checks the signature of signed under key, once per pair.
 func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIdentifier, signed, signature []byte, at time.Time) sigResult {
-	k := sigKey{id, e.memo.digest(crypto.SHA256, key.Raw), alg.Algorithm.String() + e.memo.digest(crypto.SHA256, alg.Parameters)}
+	k := sigKey{id, e.memo.digest(crypto.SHA256, key.Raw), e.memo.oid(alg.Algorithm), e.memo.digest(crypto.SHA256, alg.Parameters)}
 	if r, ok := e.sigs[k]; ok {
 		return r
 	}
@@ -206,7 +237,7 @@ func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIde
 	budget := e.o.Budget
 	if budget != nil {
 		if r, ok := budget.signatureCache[shared]; ok {
-			e.sigs[k] = r
+			e.remember(k, r)
 			return r
 		}
 	}
@@ -236,7 +267,7 @@ func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIde
 			r.err = err
 		}
 	}
-	e.sigs[k] = r
+	e.remember(k, r)
 	if budget != nil {
 		budget.signatureCache[shared] = r
 	}
@@ -270,7 +301,12 @@ func (e *engine) candidates(n *node) []*node {
 	if c, ok := e.issuers[n]; ok {
 		return c
 	}
-	list := slices.Clone(e.byName[n.cert.Issuer.MatchKey()])
+	named := e.byName[n.issuerName()]
+	if len(named) <= 1 {
+		// Nothing to put in order.
+		return slices.Clip(named)
+	}
+	list := slices.Clone(named)
 	var want []byte
 	if a, err := n.cert.Extensions.AuthorityKeyID(); err == nil && a != nil {
 		want = a.KeyID
@@ -302,6 +338,9 @@ func (e *engine) candidates(n *node) []*node {
 		}
 		return bytes.Compare(a.cert.Raw, b.cert.Raw)
 	})
+	if e.issuers == nil {
+		e.issuers = map[*node][]*node{}
+	}
 	e.issuers[n] = list
 	return list
 }
@@ -342,6 +381,9 @@ type request struct {
 
 func (s *search) reject(c *node, why string) {
 	if len(s.refused) < 64 && c.cert != nil && !s.seen[c] {
+		if s.seen == nil {
+			s.seen = map[*node]bool{}
+		}
 		s.seen[c] = true
 		s.refused = append(s.refused, Rejected{c.cert, why})
 	}
@@ -360,7 +402,11 @@ func (s *search) judge(path []*node) *attempt {
 	if r := a.revocation[0]; r.Unread != "" {
 		s.unread, s.limited = cmp.Or(s.unread, r.Unread), s.limited || r.LimitReached
 	}
-	if len(path) > 1 {
+	// Only settle reads these, and only where there is a second anchor.
+	if len(path) > 1 && len(s.req.anchors) > 1 {
+		if s.reached == nil {
+			s.reached = map[pathEnds]bool{}
+		}
 		s.reached[endsOf(path)] = true
 		if anchor := path[len(path)-1]; a.revocation[0].Status == RevocationGood && !slices.Contains(s.good, anchor) {
 			s.good = append(s.good, anchor)
@@ -406,14 +452,11 @@ func (s *search) issuers(path []*node, yield func(issuer *node, anchor bool) (st
 	}
 
 	found, tried := false, 0
-	issuerName := last.cert.Issuer.MatchKey()
-	var anchors []*node
+	issuerName := last.issuerName()
 	for _, a := range s.req.anchors {
-		if a.nameKey == issuerName {
-			anchors = append(anchors, a)
+		if a.nameKey != issuerName {
+			continue
 		}
-	}
-	for _, a := range anchors {
 		if tried >= e.limits.MaxCandidates {
 			e.limit()
 			break
@@ -465,7 +508,7 @@ func (s *search) issuers(path []*node, yield func(issuer *node, anchor bool) (st
 
 // build looks for a path from target to one of the request's anchors.
 func (e *engine) build(target *node, req request) *search {
-	s := &search{e: e, req: req, seen: map[*node]bool{}, reached: map[pathEnds]bool{}}
+	s := &search{e: e, req: req}
 	for _, a := range req.anchors {
 		if a.id == target.id {
 			// RFC 5280 6.1: a target that is itself trusted.
@@ -735,6 +778,9 @@ func (a *attempt) fill(r *Report) {
 			case c.Revocation.Status == RevocationUnknown && r.Revocation == RevocationGood:
 				r.Revocation = RevocationUnknown
 			}
+		}
+		if r.Chain == nil {
+			r.Chain = make([]Certificate, 0, len(a.path))
 		}
 		r.Chain = append(r.Chain, c)
 	}

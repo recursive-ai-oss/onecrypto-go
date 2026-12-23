@@ -171,6 +171,9 @@ func (e *engine) constraints(nc *pkix.NameConstraints) *preparedConstraints {
 	}
 	c.permitted = add(nil, nc.Permitted)
 	c.excluded = add(nil, nc.Excluded)
+	if e.nameConstraints == nil {
+		e.nameConstraints = map[*pkix.NameConstraints]*preparedConstraints{}
+	}
 	e.nameConstraints[nc] = c
 	return c
 }
