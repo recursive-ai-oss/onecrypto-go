@@ -139,78 +139,52 @@ func newAddress(layer int, tree uint64, kind int) (a address) {
 
 func (a *address) set(word int, v uint32) { binary.BigEndian.PutUint32(a[4*word:], v) }
 
-// keyed returns the address with keyAndMask set to mask, hashed under the
-// public seed.
-func (p *params) keyed(seed []byte, a *address, mask uint32) []byte {
-	a.set(7, mask)
-	return p.hash(domainPRF, seed, a[:])
-}
-
-func xor(dst, src []byte) {
-	for i := range dst {
-		dst[i] ^= src[i]
-	}
-}
-
-// chain is Algorithm 2 from step start to step stop. x is not changed.
-func (p *params) chain(seed, x []byte, start, stop int, a *address) []byte {
-	for j := start; j < stop; j++ {
-		a.set(6, uint32(j))
-		key := p.keyed(seed, a, 0)
-		masked := p.keyed(seed, a, 1)
-		xor(masked, x)
-		x = p.hash(domainF, key, masked)
-	}
-	return x
-}
-
-// randHash is Algorithm 7.
-func (p *params) randHash(seed, left, right []byte, a *address) []byte {
-	key := p.keyed(seed, a, 0)
-	l, r := p.keyed(seed, a, 1), p.keyed(seed, a, 2)
-	xor(l, left)
-	xor(r, right)
-	return p.hash(domainH, key, l, r)
-}
-
 // node combines two nodes of a hash tree into their parent at height, number
-// index.
-func (p *params) node(seed []byte, layer int, tree uint64, height int, index uint32, left, right []byte) []byte {
+// index, which it writes to dst. dst may be left or right.
+func (h *hasher) node(dst []byte, layer int, tree uint64, height int, index uint32, left, right []byte) {
 	a := newAddress(layer, tree, treeAddress)
 	a.set(5, uint32(height-1))
 	a.set(6, index)
-	return p.randHash(seed, left, right, &a)
+	h.randHash(dst, left, right, &a)
 }
 
-// ltree is Algorithm 8. It overwrites ends.
-func (p *params) ltree(seed []byte, ends [][]byte, layer int, tree uint64, leaf uint32) []byte {
+// ltree is Algorithm 8 on h.ends, which it overwrites. The result is the first
+// n bytes of h.ends.
+func (h *hasher) ltree(layer int, tree uint64, leaf uint32) []byte {
 	a := newAddress(layer, tree, ltreeAddress)
 	a.set(4, leaf)
-	for height := uint32(0); len(ends) > 1; height++ {
+	n, ends := h.p.n, h.ends
+	count := h.p.chains()
+	for height := uint32(0); count > 1; height++ {
 		a.set(5, height)
-		half := len(ends) / 2
+		half := count / 2
 		for i := range half {
 			a.set(6, uint32(i))
-			ends[i] = p.randHash(seed, ends[2*i], ends[2*i+1], &a)
+			h.randHash(ends[i*n:(i+1)*n], ends[2*i*n:(2*i+1)*n], ends[(2*i+1)*n:(2*i+2)*n], &a)
 		}
-		if len(ends)%2 == 1 {
-			ends[half] = ends[len(ends)-1]
+		if count%2 == 1 {
+			copy(ends[half*n:(half+1)*n], ends[(count-1)*n:])
 			half++
 		}
-		ends = ends[:half]
+		count = half
 	}
-	return ends[0]
+	return ends[:n]
 }
 
-// digits is the message in base 16 followed by its checksum.
-func digits(m []byte) []int {
-	d := make([]int, 0, 2*len(m)+3)
+// maxDigits is the number of chains at the largest n.
+const maxDigits = 2*maxN + 3
+
+// digits writes to d the message in base 16 followed by its checksum, and
+// returns that part of d.
+func digits(d *[maxDigits]uint8, m []byte) []uint8 {
 	sum := 0
-	for _, b := range m {
-		d = append(d, int(b>>4), int(b&15))
+	for i, b := range m {
+		d[2*i], d[2*i+1] = b>>4, b&15
 		sum += 30 - int(b>>4) - int(b&15)
 	}
-	return append(d, sum>>8&15, sum>>4&15, sum&15)
+	k := 2 * len(m)
+	d[k], d[k+1], d[k+2] = uint8(sum>>8&15), uint8(sum>>4&15), uint8(sum&15)
+	return d[:k+3]
 }
 
 func otsChain(layer int, tree uint64, leaf uint32, i int) address {
@@ -220,27 +194,27 @@ func otsChain(layer int, tree uint64, leaf uint32, i int) address {
 	return a
 }
 
-// rootFromSignature is Algorithm 13: the root of the tree that would have made
-// this signature of the n-byte message.
-func (p *params) rootFromSignature(seed, sig, message []byte, layer int, tree uint64, leaf uint32) []byte {
-	ends := make([][]byte, p.chains())
-	for i, d := range digits(message) {
+// rootFromSignature is Algorithm 13: it replaces node, which holds the n-byte
+// message, with the root of the tree that would have made this signature of it.
+func (h *hasher) rootFromSignature(node, sig []byte, layer int, tree uint64, leaf uint32) {
+	n := h.p.n
+	var d [maxDigits]uint8
+	for i, digit := range digits(&d, node) {
 		a := otsChain(layer, tree, leaf, i)
-		ends[i] = p.chain(seed, sig[i*p.n:(i+1)*p.n], d, 15, &a)
+		h.chain(h.ends[i*n:], sig[i*n:(i+1)*n], int(digit), 15, &a)
 	}
-	node := p.ltree(seed, ends, layer, tree, leaf)
-	path := sig[p.chains()*p.n:]
+	copy(node, h.ltree(layer, tree, leaf))
+	path := sig[h.p.chains()*n:]
 	index := leaf
-	for height := 1; height <= p.height(); height++ {
-		left, right := node, path[:p.n]
+	for height := 1; height <= h.p.height(); height++ {
+		left, right := node, path[:n]
 		if index&1 == 1 {
 			left, right = right, left
 		}
 		index >>= 1
-		node = p.node(seed, layer, tree, height, index, left, right)
-		path = path[p.n:]
+		h.node(node, layer, tree, height, index, left, right)
+		path = path[n:]
 	}
-	return node
 }
 
 // messageHash is H_msg over r || root || toByte(index, n) and the message.
@@ -279,10 +253,11 @@ func verify(mt bool, pub, message, signature []byte) error {
 	node := p.messageHash(sig[:p.n], root, index, message)
 	sig = sig[p.n:]
 	tree := index
+	h := newHasher(p, seed)
 	for layer := range p.d {
 		leaf := uint32(tree & (1<<p.height() - 1))
 		tree >>= p.height()
-		node = p.rootFromSignature(seed, sig[:p.reducedSize()], node, layer, tree, leaf)
+		h.rootFromSignature(node, sig[:p.reducedSize()], layer, tree, leaf)
 		sig = sig[p.reducedSize():]
 	}
 	if !bytes.Equal(node, root) {

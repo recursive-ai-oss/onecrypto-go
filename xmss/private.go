@@ -23,28 +23,48 @@ type signer struct {
 	trees                            []*merkle.Tree // by layer, following the leaf in use
 	number                           []uint64       // which tree of its layer each one is
 	state                            *hbsstate.Reserver
+
+	// h and keyGen, the input of PRF_keygen, are used with mu held.
+	h      *hasher
+	keyGen [3*maxN + 32]byte
 }
 
-// secret is the start of chain i of a one-time key: PRF_keygen(S_XMSS, SEED ||
-// ADRS), SP 800-208 section 6.2.
-func (k *signer) secret(a *address) []byte {
-	return k.p.hash(domainKeyGen, k.secretSeed, k.seed, a[:])
+// initHashing sets h and keyGen from the parameters and the two seeds.
+func (k *signer) initHashing() {
+	p := k.p
+	k.h = newHasher(p, k.seed)
+	k.keyGen[p.pad-1] = domainKeyGen
+	copy(k.keyGen[p.pad:], k.secretSeed)
+	copy(k.keyGen[p.pad+p.n:], k.seed)
+}
+
+// secret writes to dst the start of chain i of a one-time key:
+// PRF_keygen(S_XMSS, SEED || ADRS), SP 800-208 section 6.2.
+func (k *signer) secret(dst []byte, a *address) {
+	prefix := k.p.pad + 2*k.p.n
+	in := k.keyGen[:prefix+len(a)]
+	copy(in[prefix:], a[:])
+	k.h.sum(dst, in)
 }
 
 func (k *signer) leaf(layer int, tree uint64, leaf uint32) []byte {
-	ends := make([][]byte, k.p.chains())
-	for i := range ends {
+	n := k.p.n
+	for i := range k.p.chains() {
 		a := otsChain(layer, tree, leaf, i)
-		ends[i] = k.p.chain(k.seed, k.secret(&a), 0, 15, &a)
+		end := k.h.ends[i*n : (i+1)*n]
+		k.secret(end, &a)
+		k.h.chain(end, end, 0, 15, &a)
 	}
-	return k.p.ltree(k.seed, ends, layer, tree, leaf)
+	return bytes.Clone(k.h.ltree(layer, tree, leaf))
 }
 
 func (k *signer) newTree(layer int, tree uint64) *merkle.Tree {
 	return merkle.New(k.p.height(),
 		func(leaf uint32) []byte { return k.leaf(layer, tree, leaf) },
 		func(height int, index uint32, left, right []byte) []byte {
-			return k.p.node(k.seed, layer, tree, height, index, left, right)
+			parent := make([]byte, k.p.n)
+			k.h.node(parent, layer, tree, height, index, left, right)
+			return parent
 		})
 }
 
@@ -67,6 +87,7 @@ func newSigner(oid uint32, mt bool, secretSeed, prfKey, publicSeed []byte, store
 		trees:      make([]*merkle.Tree, p.d),
 		number:     make([]uint64, p.d),
 	}
+	k.initHashing()
 	k.trees[p.d-1] = k.newTree(p.d-1, 0)
 	k.public = append(binary.BigEndian.AppendUint32(nil, p.oid), k.trees[p.d-1].Root()...)
 	k.public = append(k.public, k.seed...)
@@ -106,9 +127,13 @@ func (k *signer) sign(message []byte) ([]byte, error) {
 		}
 		// There is no randomizer here: a tree root is signed the same way
 		// every time.
-		for i, d := range digits(msg) {
+		var d [maxDigits]uint8
+		for i, digit := range digits(&d, msg) {
 			a := otsChain(layer, tree, leaf, i)
-			out = append(out, p.chain(k.seed, k.secret(&a), 0, d, &a)...)
+			out = append(out, make([]byte, p.n)...)
+			value := out[len(out)-p.n:]
+			k.secret(value, &a)
+			k.h.chain(value, value, 0, int(digit), &a)
 		}
 		out = k.trees[layer].AppendPath(out, leaf)
 		msg = k.trees[layer].Root()
