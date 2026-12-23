@@ -39,7 +39,12 @@
 // value, or the reverse, is a change. New ones are refused under a name
 // that a signed default appearance or appearance stream uses without defining
 // it; the one exception is a name that only default appearances use in a
-// document with no fields but signature fields.
+// document with no fields but signature fields. Nothing may be added, not a
+// category and not the entry itself, where a viewer may draw a signed field
+// itself: a field other than a signature field has a widget with a box, and
+// either no appearance for what it shows or a form with NeedAppearances.
+//
+// A field whose /Parent is not the field it is listed under is not filled in.
 //
 // [ChangeOptions.AllowFormFilling] adds values for form fields that were empty,
 // and [ChangeOptions.AllowAnnotations] annotations that show nothing on a

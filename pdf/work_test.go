@@ -110,6 +110,22 @@ func TestReadOnlyChildKeepsItsValue(t *testing.T) {
 	if res, err := p.verifyUnder(filled(deep("<< /T (mid) /Parent 5 0 R >>"), ""), fill); err != nil {
 		t.Fatal("circle:", err, describeChanges(res))
 	}
+	// A widget listed without the field above it has that field's value and
+	// flags all the same, and is not filled in.
+	for _, parent := range []string{"/V (100)", "/Ff 1"} {
+		orphan := p.sign(t, objects("",
+			"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R] >>",
+			"<< /T (total) /FT /Tx "+parent+" /Kids [5 0 R] >>",
+			"<< /Type /Annot /Subtype /Widget /FT /Tx /Parent 4 0 R /Rect [72 700 400 750] >>"), ades.LevelB, nil)
+		shown := update(orphan, "", map[int]string{
+			5:  "<< /Type /Annot /Subtype /Widget /FT /Tx /Parent 4 0 R /Rect [72 700 400 750] /V (999) /AP << /N 90 0 R >> >>",
+			90: appearanceOf("999"),
+		})
+		refused(t, p, shown, "may not be filled", fill)
+		refused(t, p, shown, "a form field")
+	}
 	// A lock that names the child.
 	locked := p.sign(t, objects("",
 		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R] /SigFlags 3 >> >>",

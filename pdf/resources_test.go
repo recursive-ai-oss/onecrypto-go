@@ -65,6 +65,9 @@ func TestDefaultResources(t *testing.T) {
 		new               string
 		more              map[int]string
 		ok                bool
+		// bare leaves the field as written, without the appearance that is
+		// otherwise added to it.
+		bare bool
 	}{
 		// What the signed revision has stays as it was.
 		{name: "differences", form: helv, field: amount, new: dr("/Font << /Helv " + font("/Encoding << /Differences [48 /space] >>") + " >>")},
@@ -91,20 +94,36 @@ func TestDefaultResources(t *testing.T) {
 		{name: "defined by the appearance itself", form: "", field: "/FT /Tx /T (amount) /V (100) /AP << /N 9 0 R >>", new: dr("/Font << /F7 " + font("") + " >>"), ok: true},
 		{name: "default colour space", form: helv, field: amount, new: dr("/Font << /Helv " + font("") + " >> /ColorSpace << /DefaultGray /DeviceRGB >>")},
 		{name: "text encoding", form: helv, field: amount, new: dr("/Font << /Helv " + font("") + " >> /Encoding << /PDFDocEncoding << /Differences [48 /space] >> >>")},
-		{name: "font a viewer falls back to", form: "", field: "/FT /Tx /T (amount) /V (100)", new: helv},
-		{name: "font of a box without appearance", form: helv, field: "/FT /Btn /T (box) /V /Yes /DA (/Helv 0 Tf 0 g)", new: dr("/Font << /Helv " + font("") + " /ZaDb " + font("") + " >>")},
+		{name: "font a viewer falls back to", form: "", field: "/FT /Tx /T (amount) /V (100)", new: helv, bare: true},
+		{name: "font of a box without appearance", form: helv, field: "/FT /Btn /T (box) /V /Yes /DA (/Helv 0 Tf 0 g)", new: dr("/Font << /Helv " + font("") + " /ZaDb " + font("") + " >>"), bare: true},
+
+		// Where the viewer may draw a field itself, no new name can be told
+		// apart from one it takes.
+		{name: "unused name beside a box without appearance", form: helv, field: amount, new: dr("/Font << /Helv " + font("") + " /F9 " + font("") + " >>"), bare: true},
+		{name: "unused name beside a signature box without appearance", form: helv, field: signature, new: dr("/Font << /Helv " + font("") + " /F9 " + font("") + " >>"), bare: true, ok: true},
+		{name: "new category beside a box without appearance", form: helv, field: amount, new: dr("/Font << /Helv " + font("") + " >> /ProcSet [/PDF]"), bare: true},
+		{name: "first resources beside a box without appearance", form: "", field: amount, new: dr(""), bare: true},
+		{name: "first resources, every field drawn", form: "", field: amount, new: dr(""), ok: true},
+		{name: "need appearances, signature fields only", form: "/NeedAppearances true " + helv, field: signature, new: "/NeedAppearances true " + dr("/Font << /Helv "+font("")+" /F9 "+font("")+" >>"), ok: true},
+		{name: "unused name where appearances are to be made", form: helv + " /NeedAppearances true", field: amount, new: dr("/Font << /Helv "+font("")+" /F9 "+font("")+" >>") + " /NeedAppearances true"},
+		{name: "unused name, state not drawn", form: helv, field: "/FT /Btn /T (box) /V /Yes /AS /Yes /AP << /N << /Off 9 0 R >> >>", new: dr("/Font << /Helv " + font("") + " /F9 " + font("") + " >>")},
+		{name: "unused name, no state for off", form: helv, field: "/FT /Btn /T (box) /V /Off /AS /Off /AP << /N << /Yes 9 0 R >> >>", new: dr("/Font << /Helv " + font("") + " /F9 " + font("") + " >>"), ok: true},
 
 		// The other things a viewer draws such a field from.
 		{name: "default appearance", form: helv + " /DA (/Helv 9 Tf 0 g)", field: amount, new: helv + " /DA (/Helv 2 Tf 1 g)"},
 		{name: "quadding", form: helv, field: amount, new: helv + " /Q 2"},
 		{name: "need appearances", form: helv, field: amount, new: helv + " /NeedAppearances true"},
-		{name: "length", form: helv, field: amount, new: helv, more: map[int]string{5: "<< /Type /Annot /Subtype /Widget /Rect [72 600 400 640] /P 3 0 R /F 4 " + amount + " /MaxLen 1 >>"}},
-		{name: "flags", form: helv, field: amount, new: helv, more: map[int]string{5: "<< /Type /Annot /Subtype /Widget /Rect [72 600 400 640] /P 3 0 R /F 4 " + amount + " /Ff 8192 >>"}},
+		{name: "length", form: helv, field: amount, new: helv, more: map[int]string{5: "<< /Type /Annot /Subtype /Widget /Rect [72 600 400 640] /P 3 0 R /F 4 " + amount + " /AP << /N 9 0 R >> /MaxLen 1 >>"}},
+		{name: "flags", form: helv, field: amount, new: helv, more: map[int]string{5: "<< /Type /Annot /Subtype /Widget /Rect [72 600 400 640] /P 3 0 R /F 4 " + amount + " /AP << /N 9 0 R >> /Ff 8192 >>"}},
 		{name: "page resources", form: helv, field: amount, new: helv, more: map[int]string{3: "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [5 0 R] /Resources << /Font << /Helv " + helvetica + " >> >> >>"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			file := drForm(c.form, c.field)
+			field := c.field
+			if !c.bare && !strings.Contains(field, "/AP") {
+				field += " /AP << /N 9 0 R >>"
+			}
+			file := drForm(c.form, field)
 			parts := bodies(string(file))
 			parts = append(parts, bare,
 				stream(nested+" /Resources << /XObject << /In 7 0 R >> >>", "/In Do"),

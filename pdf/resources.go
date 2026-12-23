@@ -6,7 +6,8 @@ package pdf
 // to them can change what a signed page shows.
 //
 // Every entry of the signed revision must stay what it was, all the way down.
-// A new entry must have a name that nothing signed is waiting for.
+// A new entry must have a name that nothing signed is waiting for. While a
+// viewer may draw a signed field itself, nothing at all may be added.
 
 import (
 	"bytes"
@@ -23,6 +24,9 @@ type leftNames struct {
 	// unknown is set when something signed could not be read, so that any name
 	// may be waited for.
 	unknown bool
+	// viewer is set when the viewer may draw a signed field itself, with what
+	// it takes from the resources at its own choice.
+	viewer bool
 }
 
 // defaultResources reports whether the change of the form's DR entry, from
@@ -33,6 +37,9 @@ func (a *analysis) defaultResources(before, after onepdf.Object) bool {
 	if !isDict {
 		if resolve(a.s, before) != nil {
 			return a.identical(before, after)
+		}
+		if resolve(a.n, after) != nil && a.viewerDraws() {
+			return false
 		}
 		old = onepdf.NewDict()
 	}
@@ -65,6 +72,9 @@ func (a *analysis) defaultResources(before, after onepdf.Object) bool {
 		}
 	}
 	for category, v := range now.All() {
+		if !old.Has(category) && a.viewerDraws() {
+			return false
+		}
 		held, isDict := resolve(a.n, v).(*onepdf.Dict)
 		if !isDict {
 			continue
@@ -74,7 +84,7 @@ func (a *analysis) defaultResources(before, after onepdf.Object) bool {
 			return false
 		}
 		for _, name := range held.Keys() {
-			if (known == nil || !known.Has(name)) && !a.mayName(onepdf.Name(category), onepdf.Name(name)) {
+			if (known == nil || !known.Has(name)) && (a.viewerDraws() || !a.mayName(onepdf.Name(category), onepdf.Name(name))) {
 				return false
 			}
 		}
@@ -85,6 +95,14 @@ func (a *analysis) defaultResources(before, after onepdf.Object) bool {
 func isReference(o onepdf.Object) bool {
 	_, ok := o.(onepdf.Ref)
 	return ok
+}
+
+// viewerDraws reports whether a viewer may draw a signed field itself.
+func (a *analysis) viewerDraws() bool {
+	if a.left == nil {
+		a.readLeftNames()
+	}
+	return a.left.viewer
 }
 
 // mayName reports whether a default resource may be added under the name.
@@ -190,14 +208,15 @@ func (a *analysis) identicalBytes(x []byte, s *onepdf.Stream) bool {
 
 // readLeftNames collects the names that the signed revision leaves to the
 // default resources: those of the default appearances, those that appearance
-// streams use and do not define, and those that viewers fall back to for a
-// field without an appearance.
+// streams use and do not define. It also finds whether the viewer may draw a
+// field itself: a widget with a box, of a field other than a signature field,
+// in a form with NeedAppearances (ISO 32000-2 Table 224) or without an
+// appearance for what it shows.
 func (a *analysis) readLeftNames() {
 	left := &leftNames{drawn: map[onepdf.Name]bool{}, da: map[onepdf.Name]bool{}}
 	a.left = left
-	for name := range a.fallback {
-		left.drawn[name] = true
-	}
+	form := dictOf(resolve(a.s, raw(a.s.Catalog(), "AcroForm")))
+	need, _ := resolve(a.s, raw(form, "NeedAppearances")).(onepdf.Bool)
 	// Streams already read, and objects already gone into.
 	seen := map[onepdf.Ref]bool{}
 	var appearances []onepdf.Object
@@ -214,6 +233,10 @@ func (a *analysis) readLeftNames() {
 			d := dictOf(o)
 			if d == nil {
 				continue
+			}
+			if !left.viewer && nameOf(d, "Subtype") == "Widget" && d.Has("Rect") && !invisible(a.s, d) {
+				kind := a.fieldType(d)
+				left.viewer = kind != "Sig" && (bool(need) || !a.hasAppearance(d, kind))
 			}
 			if d.Has("DA") {
 				// An annotation other than a widget is drawn with its own.
@@ -245,7 +268,6 @@ func (a *analysis) readLeftNames() {
 	}
 	// An appearance, and every form and pattern it can draw; then those that
 	// the default resources hold, which an appearance can draw by name.
-	form := dictOf(resolve(a.s, raw(a.s.Catalog(), "AcroForm")))
 	drawn := len(appearances)
 	appearances = append(appearances, raw(form, "DR"))
 	for i, ap := range appearances {
@@ -289,6 +311,50 @@ func (a *analysis) readLeftNames() {
 	if a.err != nil {
 		left.unknown = true
 	}
+}
+
+// fieldType returns the FT of a widget's field, its own or inherited
+// (ISO 32000-2 Table 226).
+func (a *analysis) fieldType(d *onepdf.Dict) onepdf.Name {
+	seen := map[onepdf.Ref]bool{}
+	for d != nil && a.step() {
+		if t := nameOf(d, "FT"); t != "" {
+			return t
+		}
+		next := d.Raw("Parent")
+		for p, ok := next.(onepdf.Ref); ok && a.step(); p, ok = next.(onepdf.Ref) {
+			if seen[p] {
+				return ""
+			}
+			seen[p] = true
+			next = resolve(a.s, p)
+		}
+		d = dictOf(next)
+	}
+	return ""
+}
+
+// hasAppearance reports whether the widget of a field of the type given, of
+// the signed revision, brings what it shows: a normal appearance that is a
+// stream, or has one for the state the widget is in. A button's for Off may be
+// left out (ISO 32000-2 12.7.5.2.3), and then nothing is shown.
+func (a *analysis) hasAppearance(widget *onepdf.Dict, kind onepdf.Name) bool {
+	ap, _ := resolve(a.s, widget.Raw("AP")).(*onepdf.Dict)
+	switch n := resolve(a.s, raw(ap, "N")).(type) {
+	case *onepdf.Stream:
+		return true
+	case *onepdf.Dict:
+		state := nameOf(widget, "AS")
+		if state == "" {
+			return false
+		}
+		if !n.Has(string(state)) {
+			return kind == "Btn" && state == "Off" && n.Len() > 0
+		}
+		_, ok := resolve(a.s, n.Raw(string(state))).(*onepdf.Stream)
+		return ok
+	}
+	return false
 }
 
 // followed resolves o in the signed revision. An object that is only a

@@ -153,8 +153,6 @@ type fieldState struct {
 	blocked bool
 	// filled reports that the value, here or in a parent, has changed.
 	filled bool
-	// font is set when the default appearance, here or above, names a font.
-	font bool
 }
 
 // fieldLock is a field lock or FieldMDP transform (ISO 32000-2 12.7.5.5).
@@ -193,9 +191,6 @@ type analysis struct {
 	// fields.
 	typed bool
 	names map[string]bool
-	// fallback holds the fonts a viewer takes for a field of s that has no
-	// appearance and names none.
-	fallback map[onepdf.Name]bool
 	// left is what s leaves to the default resources, read when first asked.
 	left *leftNames
 }
@@ -507,16 +502,9 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 	}
 	var tree []entry
 	position := map[int]int{}
-	// A viewer that is asked to draw the fields anew does not use what they hold.
-	need, _ := resolve(a.s, raw(form, "NeedAppearances")).(onepdf.Bool)
-	namesFont := func(o onepdf.Object) bool {
-		da, ok := resolve(a.s, o).(onepdf.String)
-		return ok && a.charge(len(da)/64) && bytes.Contains([]byte(da), []byte("/"))
-	}
 	var stack []node
-	formFont := namesFont(raw(form, "DA"))
 	for _, o := range a.list(a.s, raw(form, "Fields")) {
-		stack = append(stack, node{o: o, state: fieldState{font: formFont}, parent: -1})
+		stack = append(stack, node{o: o, parent: -1})
 	}
 	seen := map[onepdf.Ref]bool{}
 	for len(stack) > 0 && a.step() {
@@ -543,6 +531,18 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		}
 		state := it.state
 		state.twice = state.twice || twice
+		// A viewer reads what a field inherits from the parent it names
+		// (12.7.4.1). Where that is not the field it is listed under, what
+		// it holds is not known here, and it may not be filled.
+		if d.Has("Parent") {
+			p, ok := d.Raw("Parent").(onepdf.Ref)
+			if it.parent < 0 {
+				state.name, state.long = a.nameAbove(d)
+			}
+			if it.parent < 0 || !ok || p.Number != tree[it.parent].number {
+				state.blocked = true
+			}
+		}
 		if t, ok := d.Text("T"); ok {
 			if !a.charge(len(t)/64 + len(state.name)/64) {
 				return
@@ -565,18 +565,9 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 			state.signed = true
 			state.held = !emptyText(resolve(a.s, d.Raw("V")))
 		}
-		if d.Has("DA") {
-			state.font = namesFont(d.Raw("DA"))
-		}
 		kids := a.list(a.s, d.Raw("Kids"))
 		if len(kids) == 0 && !state.signature {
 			a.typed = true
-			switch bare := bool(need) || !d.Has("AP"); {
-			case bare && state.kind == "Btn":
-				a.fallback["ZaDb"] = true
-			case bare && !state.font:
-				a.fallback["Helv"] = true
-			}
 		}
 		if state.name != "" {
 			a.names[state.name] = a.names[state.name] || state.signature && state.signed
@@ -652,6 +643,37 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 			a.fields[e.number] = f
 		}
 	}
+}
+
+// nameAbove returns the name that the parents of a field give it, following
+// /Parent (ISO 32000-2 12.7.4.2), cut to maxName and reported long then.
+func (a *analysis) nameAbove(d *onepdf.Dict) (name string, long bool) {
+	seen := map[onepdf.Ref]bool{}
+	for next := d.Raw("Parent"); next != nil && a.step(); {
+		if p, ok := next.(onepdf.Ref); ok {
+			if seen[p] {
+				break
+			}
+			seen[p] = true
+			next = resolve(a.s, p)
+			continue
+		}
+		up := dictOf(next)
+		if up == nil {
+			break
+		}
+		if t, ok := up.Text("T"); ok && a.charge(len(t)/64+len(name)/64) {
+			if name != "" {
+				name = "." + name
+			}
+			name = t.Text() + name
+			if len(name) > maxName {
+				name, long = name[:maxName], true
+			}
+		}
+		next = up.Raw("Parent")
+	}
+	return name, long
 }
 
 const (
@@ -966,7 +988,7 @@ func analyse(b *budget, opts ChangeOptions, file []byte, s, n *onepdf.Document, 
 		budget: b, opts: opts, s: s, n: n,
 		roles: map[int]role{}, fields: map[int]fieldState{}, fillable: map[int]bool{},
 		inS: map[int]bool{}, referenced: map[int]bool{}, reached: map[int]bool{}, added: map[int]bool{},
-		names: map[string]bool{}, fallback: map[onepdf.Name]bool{},
+		names: map[string]bool{},
 	}
 	// What a reader could take differently from the parser used here is not
 	// compared, but refused.
@@ -1353,13 +1375,7 @@ func (a *analysis) formRule(n int, before, after *onepdf.Dict) {
 			x, y := before.IntOr(k, 0), after.IntOr(k, 0)
 			a.add(n, ChangeSignature, x&y == x, "the form's signature flags changed")
 		case "DR":
-			ok := a.defaultResources(before.Raw(k), after.Raw(k))
-			// Where appearances are made by the viewer (NeedAppearances), a
-			// new resource can change what a field looks like.
-			if need, _ := before.Get("NeedAppearances").(onepdf.Bool); bool(need) && !a.opts.AllowFormFilling {
-				ok = false
-			}
-			a.add(n, ChangeForm, ok, "the form's default resources changed")
+			a.add(n, ChangeForm, a.defaultResources(before.Raw(k), after.Raw(k)), "the form's default resources changed")
 		default:
 			a.show(n, ChangeForm, false, "the form entry /"+k+" changed")
 		}
