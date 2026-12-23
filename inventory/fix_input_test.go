@@ -20,6 +20,7 @@ import (
 	"recursiveai.org/go/onecrypto/openpgp"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/sshkey"
 )
 
 // Force goes on with a broken original, but never has a CA certify the names a
@@ -495,4 +496,49 @@ func TestReSignCleartext(t *testing.T) {
 	refused(t, dir, forced, UnsupportedInput)
 	forced.Replace = true
 	fix(t, forced)
+}
+
+// Rotating a key file replaces the whole of it, so a file that holds more than
+// the key is refused: the rest would be lost.
+func TestRotateKeyAmongOtherText(t *testing.T) {
+	dir := t.TempDir()
+	openSSH, err := sshkey.MarshalPrivateKey(newECDSA(t), "user@example", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The curve as "openssl ecparam -genkey" writes it ahead of the key.
+	parameters := pem.EncodeToMemory(&pem.Block{Type: "EC PARAMETERS", Bytes: []byte{6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7}})
+	sec1, err := x509.MarshalECPrivateKey(newECDSA(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ec := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: sec1})
+	certificate := string(issue(t, "beside", nil, false).cert.PEM())
+	for name, key := range map[string]string{"openssh": string(openSSH), "pkcs8": string(keyPEM(t, newECDSA(t), "")), "sec1": string(ec)} {
+		for where, file := range map[string]string{
+			"before":      "A note.\n" + key,
+			"after":       key + "A note.\n",
+			"marked":      "\ufeffA note.\n" + key,
+			"twice":       key + key,
+			"certificate": key + certificate,
+			"following":   certificate + key,
+			"damaged":     "-----BEGIN NOTE-----\n" + key,
+		} {
+			q := Request{Verb: Rotate, Path: put(t, dir, name+"-"+where, []byte(file)), AllowUnencryptedKey: true}
+			refused(t, dir, q, UnsupportedInput)
+		}
+		q := Request{Verb: Rotate, Path: put(t, dir, name+"-spaced", []byte("\r\n \n"+key+"\n\t\n")), AllowUnencryptedKey: true}
+		if r := fix(t, q); len(r.Files) != 2 {
+			t.Error(name, "white space around the block:", r.Files)
+		}
+	}
+	// The parameters name the curve of the key that follows and hold nothing else.
+	q := Request{Verb: Rotate, Path: put(t, dir, "ecparam", append(parameters, ec...)), AllowUnencryptedKey: true}
+	fix(t, q)
+	// The older encrypted form has headers inside its block.
+	legacy, err := os.ReadFile("../pkcs8/testdata/p256.dek.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fix(t, Request{Verb: Rotate, Path: put(t, dir, "legacy", legacy), Password: []byte("secret")})
 }

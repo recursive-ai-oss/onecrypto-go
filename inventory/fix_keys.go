@@ -245,12 +245,40 @@ func pgpRecipientKinds(message []byte, armored bool) (safe, classical bool, err 
 	}
 }
 
+// soleKey refuses a text file that is not one PEM block with only white space
+// around it. What a fix writes takes the place of the whole file, so anything
+// else in it, another block or other text, would be lost. The EC PARAMETERS that
+// OpenSSL writes ahead of an EC PRIVATE KEY only name its curve, and may stay.
+func soleKey(data []byte) error {
+	if pemutil.Text(data) == nil {
+		return nil
+	}
+	s := bytes.TrimSpace(data)
+	begin := []byte("-----BEGIN ")
+	if bytes.HasPrefix(s, []byte("-----BEGIN EC PARAMETERS-----")) && bytes.Count(s, begin) == 2 {
+		if b, rest := pem.Decode(s); b != nil && b.Type == "EC PARAMETERS" && len(b.Headers) == 0 &&
+			bytes.HasPrefix(bytes.TrimSpace(rest), []byte("-----BEGIN EC PRIVATE KEY-----")) {
+			s = bytes.TrimSpace(rest)
+		}
+	}
+	// With one BEGIN line the decoder cannot skip a damaged block for another.
+	if bytes.HasPrefix(s, begin) && bytes.Count(s, begin) == 1 {
+		if b, rest := pem.Decode(s); b != nil && len(bytes.TrimSpace(rest)) == 0 {
+			return nil
+		}
+	}
+	return refuse(UnsupportedInput, "the key is not alone in the file: what surrounds it would be lost")
+}
+
 // rotate moves a key to a new algorithm. For SSH keys, OpenSSH has no
 // post-quantum host or user key type, so Ed25519 is as far as one can go.
 // OpenPGP keys go to the post-quantum types, see rotatePGP.
 func (f *fixer) rotate(data []byte) error {
 	if a := armorOf(data); a != nil || binaryPGP(data) {
 		return f.rotatePGP(data)
+	}
+	if err := soleKey(data); err != nil {
+		return err
 	}
 	if f.q.Target != "" && f.q.Target != "ed25519" {
 		return refuse(UnsupportedTarget, "OpenSSH has no post-quantum key type: ed25519 is the only target")
