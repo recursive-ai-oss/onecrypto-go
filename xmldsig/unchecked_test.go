@@ -12,11 +12,11 @@ import (
 )
 
 func TestRevocationUnknownOnlyWhenAlone(t *testing.T) {
-	ca, err := pkix.CreateCA("Root")
+	ca, err := pkix.NewCA("Root")
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := pkix.CreateCA("Other")
+	other, err := pkix.NewCA("Other")
 	if err != nil {
 		t.Fatal(err)
 	}

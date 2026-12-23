@@ -102,7 +102,7 @@ func timestamperAt(t testing.TB, id *pkix.Identity, at *time.Time) ades.Timestam
 func crls(encoded ...[]byte) []*pkix.CRL {
 	var out []*pkix.CRL
 	for _, der := range encoded {
-		list, err := pkix.ParseCRL(der)
+		list, err := pkix.ParseCRL(der, nil)
 		if err != nil {
 			panic(err)
 		}

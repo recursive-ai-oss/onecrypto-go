@@ -192,7 +192,7 @@ func (a *Authority) certificate() (*pkix.Certificate, error) {
 	case a.Certificate != nil:
 		return pkix.FromX509(a.Certificate)
 	case a.PKIXCertificate != nil && len(a.PKIXCertificate.Raw) > 0:
-		return pkix.ParseCertificate(a.PKIXCertificate.Raw)
+		return pkix.ParseCertificate(a.PKIXCertificate.Raw, nil)
 	}
 	return nil, nil
 }

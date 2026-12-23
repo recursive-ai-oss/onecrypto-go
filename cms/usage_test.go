@@ -14,7 +14,7 @@ import (
 // Without named usages a signer is judged for e-mail: the certificate of a TLS
 // server does not sign mail.
 func TestDefaultKeyUsage(t *testing.T) {
-	ca, err := pkix.CreateCA("Root")
+	ca, err := pkix.NewCA("Root")
 	if err != nil {
 		t.Fatal(err)
 	}

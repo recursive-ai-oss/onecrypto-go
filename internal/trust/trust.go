@@ -36,7 +36,7 @@ func Certificates(field string, std []*x509.Certificate, model []*pkix.Certifica
 		if c == nil || len(c.Raw) == 0 {
 			return nil, errs.New(errs.ErrFormat, "onecrypto: malformed certificate in PKIX"+field)
 		}
-		p, err := pkix.ParseCertificate(c.Raw)
+		p, err := pkix.ParseCertificate(c.Raw, nil)
 		if err != nil {
 			return nil, err
 		}

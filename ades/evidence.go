@@ -364,7 +364,7 @@ func newValidator(opts *VerifyOptions, ev *evidence) *standardValidator {
 		// callerEvidence has refused both forms at once.
 		roots, _ := bothForms("Roots", opts.Roots, opts.PKIXRoots)
 		for _, der := range roots {
-			if p, err := pkix.ParseCertificate(der); err == nil {
+			if p, err := pkix.ParseCertificate(der, nil); err == nil {
 				v.anchors = append(v.anchors, validate.Anchor{Certificate: p})
 			}
 		}
