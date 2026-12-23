@@ -274,7 +274,8 @@ type Options struct {
 	// that search, whatever a path that is not valid shows: the verdict is
 	// Indeterminate, and the error matches ErrRevocationUnknown. A valid path
 	// that shows the target unrevoked stands, unless data says it is revoked
-	// and a limit stopped the search for a path that reads it.
+	// and either data about it was not read on another path or a limit stopped
+	// the search.
 	AllowUnknownRevocation bool
 	// DataTime is the instant at which revocation data must be current. Zero
 	// means Time.

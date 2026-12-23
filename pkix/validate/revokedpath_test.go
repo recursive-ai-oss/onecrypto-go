@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"math/big"
+	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -63,6 +64,16 @@ func newTwoAnchors() twoAnchors {
 	p.first = issue("CA", &p.root, true, x509.KeyUsageCertSign, now.Add(-90*day), now.Add(90*day))
 	p.second = reissue(p.first, p.other, x509.KeyUsageCertSign)
 	p.lists = issue("CA", &p.other, false, x509.KeyUsageCRLSign, now.Add(-80*day), now.Add(80*day))
+	p.leaf = issue("leaf", &p.first, false, x509.KeyUsageDigitalSignature, now.Add(-50*day), now.Add(50*day))
+	return p
+}
+
+// newSigningAnchors is newTwoAnchors with an authority that signs lists of its
+// own as well.
+func newSigningAnchors() twoAnchors {
+	p := newTwoAnchors()
+	p.first = issue("CA", &p.root, true, x509.KeyUsageCertSign|x509.KeyUsageCRLSign, now.Add(-90*day), now.Add(90*day))
+	p.second = reissue(p.first, p.other, x509.KeyUsageCertSign|x509.KeyUsageCRLSign)
 	p.leaf = issue("leaf", &p.first, false, x509.KeyUsageDigitalSignature, now.Add(-50*day), now.Add(50*day))
 	return p
 }
@@ -235,12 +246,7 @@ func TestSettlingWorkIsBounded(t *testing.T) {
 // response that a message carries, must not hide a revocation that only the
 // path to another anchor can read.
 func TestGoodDoesNotHideRevocationElsewhere(t *testing.T) {
-	p := newTwoAnchors()
-	// Here the authority signs lists of its own as well.
-	p.first = issue("CA", &p.root, true, x509.KeyUsageCertSign|x509.KeyUsageCRLSign, now.Add(-90*day), now.Add(90*day))
-	p.second = reissue(p.first, p.other, x509.KeyUsageCertSign|x509.KeyUsageCRLSign)
-	p.lists = issue("CA", &p.other, false, x509.KeyUsageCRLSign, now.Add(-80*day), now.Add(80*day))
-	p.leaf = issue("leaf", &p.first, false, x509.KeyUsageDigitalSignature, now.Add(-50*day), now.Add(50*day))
+	p := newSigningAnchors()
 	revoked := revoking(p.lists, p.leaf.c)
 	cas := []*pkix.CRL{clean(p.root), clean(p.other)}
 	response := answer(p.first, p.first, p.leaf.c, pkix.OCSPGood, now.Add(-time.Hour), now.Add(-time.Hour), now.Add(day))
@@ -311,5 +317,73 @@ func TestGoodOnAFailingPathSettlesNothing(t *testing.T) {
 	r = expect(t, "unread elsewhere", p.leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
 	if len(r.Chain) == 0 || r.Chain[0].Revocation.Unread == "" || r.LimitReached {
 		t.Error(r.Findings, r.Err())
+	}
+}
+
+// Data that says the target is revoked and is not read on the path that could
+// read it holds a good status that another path shows.
+func TestUnreadClaimHoldsGood(t *testing.T) {
+	p := newSigningAnchors()
+	critical := must(pkix.CreateCRL(&pkix.CRLTemplate{
+		ThisUpdate: now.Add(-time.Hour), NextUpdate: now.Add(day), Number: big.NewInt(1 << 30),
+		Entries: []pkix.RevocationEntry{{SerialNumber: p.leaf.c.SerialNumber, RevocationDate: now.Add(-day),
+			Reason: pkix.ReasonKeyCompromise, HasReason: true}},
+		Extensions: pkix.Extensions{{ID: []int{1, 2, 3, 4}, Critical: true, Value: []byte{5, 0}}},
+	}, p.lists.c, p.lists.k, nil))
+	for _, scope := range []validate.Scope{validate.RequireAll, validate.RequireNone} {
+		for _, reversed := range []bool{false, true} {
+			o := p.options(critical)
+			o.EmbeddedCRLs = []*pkix.CRL{clean(p.first), clean(p.root), clean(p.other)}
+			o.Revocation, o.AllowUnknownRevocation = scope, true
+			if reversed {
+				slices.Reverse(o.Anchors)
+			}
+			r := expect(t, "claim not read", p.leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
+			if !errors.Is(r.Err(), validate.ErrRevocationUnknown) || len(r.Chain) == 0 || r.Chain[0].Revocation.Unread == "" {
+				t.Error(r.Findings, r.Err())
+			}
+		}
+	}
+}
+
+// An OCSP "revoked" from a delegate that is itself revoked under one anchor is
+// read on the path to the other.
+func TestRevokedResponseReadOnOnePath(t *testing.T) {
+	p := newSigningAnchors()
+	under := issue("CA", &p.root, false, x509.KeyUsageCRLSign, now.Add(-80*day), now.Add(80*day))
+	delegated := responder(p.first, "delegate", now.Add(-40*day), now.Add(40*day))
+	since := now.Add(-time.Hour)
+	for _, reversed := range []bool{false, true} {
+		o := p.options(revoking(under, delegated.c))
+		o.Intermediates = append(o.Intermediates, under.c)
+		o.OCSP = []*pkix.OCSPBasicResponse{answer(p.first, delegated, p.leaf.c, pkix.OCSPRevoked, since, since, now.Add(day))}
+		o.EmbeddedOCSP = []*pkix.OCSPBasicResponse{answer(p.first, p.first, p.leaf.c, pkix.OCSPGood, since, since, now.Add(day))}
+		o.EmbeddedCRLs = []*pkix.CRL{clean(p.root), clean(p.other)}
+		o.Revocation = validate.RequireEndEntity
+		if reversed {
+			slices.Reverse(o.Anchors)
+		}
+		expect(t, "response read on one path", p.leaf.c, o, validate.Invalid, validate.RevocationRevoked)
+	}
+}
+
+// Looking for a claim in a list that nobody signed does not index it.
+func TestUnsignedListIsNotIndexedForAClaim(t *testing.T) {
+	p := newSigningAnchors()
+	var certs []*pkix.Certificate
+	for i := range 20_000 {
+		certs = append(certs, &pkix.Certificate{SerialNumber: big.NewInt(int64(1_000_000 + i))})
+	}
+	forger := issue("CA", nil, true, x509.KeyUsageCRLSign, now.Add(-day), now.Add(day))
+	for name, listed := range map[string][]*pkix.Certificate{"silent": certs, "claiming": append(certs, p.leaf.c)} {
+		o := p.options(clean(p.first), clean(p.root), clean(p.other))
+		o.EmbeddedCRLs = []*pkix.CRL{revoking(forger, listed...)}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		expect(t, name, p.leaf.c, o, validate.Valid, validate.RevocationGood)
+		runtime.ReadMemStats(&after)
+		if n := after.TotalAlloc - before.TotalAlloc; n > 5<<20 {
+			t.Errorf("%s: a list nobody signed cost %d bytes", name, n)
+		}
 	}
 }

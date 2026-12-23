@@ -334,12 +334,7 @@ func (e *engine) saidRevoked(n *node, read map[string]bool) bool {
 			if c == nil || !e.memo.sameName(c.Issuer, cert.Issuer) && !e.delegatedTo(n, c.Issuer) {
 				continue
 			}
-			entry := e.index(c).find(c, cert.Issuer, cert.SerialNumber)
-			if entry == nil || read[e.memo.digest(crypto.SHA256, c.Raw)] {
-				continue
-			}
-			// RFC 5280 5.3.1: removeFromCRL lifts a hold.
-			if reason, has, err := entry.Reason(); err != nil || !has || reason.String() != "removeFromCRL" {
+			if !read[e.memo.digest(crypto.SHA256, c.Raw)] && listsAsRevoked(c, cert.Issuer, cert.SerialNumber) {
 				return true
 			}
 		}
@@ -359,6 +354,124 @@ func (e *engine) saidRevoked(n *node, read map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// listsAsRevoked reports whether an entry of the list revokes the certificate
+// of this issuer and serial number. It builds no index and allocates nothing
+// for the entries of other serial numbers: the list may be one that nobody
+// signed, as large as whoever sent it likes.
+func listsAsRevoked(c *pkix.CRL, issuer pkix.Name, serial *big.Int) bool {
+	// The contents octets of the serial number as an INTEGER (X.690 8.3).
+	magnitude := serial
+	if serial.Sign() < 0 {
+		magnitude = new(big.Int).Not(serial)
+	}
+	want := make([]byte, magnitude.BitLen()/8+1)
+	if serial.Sign() < 0 {
+		new(big.Int).Add(serial, new(big.Int).Lsh(big.NewInt(1), uint(8*len(want)))).FillBytes(want)
+	} else {
+		serial.FillBytes(want)
+	}
+
+	options := der.Options{MaxElements: len(c.RawTBS) + 1}
+	// next takes one element off b. The list has been parsed once, so a
+	// failure only ends the reading.
+	next := func(b *[]byte) (der.Element, bool) {
+		if len(*b) == 0 {
+			return der.Element{}, false
+		}
+		e, rest, err := options.Parse(*b)
+		*b = rest
+		return e, err == nil
+	}
+	tbs, _, err := options.Parse(c.RawTBS)
+	if err != nil {
+		return false
+	}
+	// revokedCertificates is the SEQUENCE that follows thisUpdate and the
+	// optional nextUpdate (RFC 5280 5.1).
+	var entries []byte
+	timed := false
+	for b := tbs.Content; ; {
+		f, ok := next(&b)
+		if !ok {
+			return false
+		}
+		if f.IsUniversal(der.TagUTCTime) || f.IsUniversal(der.TagGeneralizedTime) {
+			timed = true
+		} else if timed {
+			if !f.IsUniversal(der.TagSequence) {
+				return false
+			}
+			entries = f.Content
+			break
+		}
+	}
+
+	// named is the value of the last certificateIssuer extension, which
+	// carries on to the entries that follow (RFC 5280 5.3.3).
+	var named, reason []byte
+	for {
+		entry, ok := next(&entries)
+		if !ok {
+			return false
+		}
+		fields := entry.Content
+		number, ok := next(&fields)
+		if !ok {
+			return false
+		}
+		next(&fields) // revocationDate
+		reason = nil
+		if extensions, ok := next(&fields); ok {
+			for b := extensions.Content; ; {
+				extension, ok := next(&b)
+				if !ok {
+					break
+				}
+				parts := extension.Content
+				id, _ := next(&parts)
+				value, ok := next(&parts)
+				if ok && value.IsUniversal(der.TagBoolean) {
+					value, ok = next(&parts)
+				}
+				if !ok {
+					continue
+				}
+				// id-ce 29 and id-ce 21 (RFC 5280 5.3.3 and 5.3.1).
+				switch string(id.Content) {
+				case "\x55\x1d\x1d":
+					named, _ = value.OctetString()
+				case "\x55\x1d\x15":
+					reason, _ = value.OctetString()
+				}
+			}
+		}
+		digits := number.Content
+		for len(digits) > 1 && (digits[0] == 0 && digits[1] < 0x80 || digits[0] == 0xff && digits[1] >= 0x80) {
+			digits = digits[1:]
+		}
+		if !bytes.Equal(digits, want) {
+			continue
+		}
+		if named == nil {
+			if !c.Issuer.Match(issuer) {
+				continue
+			}
+		} else {
+			names, err := pkix.Extensions{{ID: oidCertIssuer, Value: named}}.CertificateIssuer()
+			if err != nil || !namesContain(names, issuer) {
+				continue
+			}
+		}
+		// RFC 5280 5.3.1: removeFromCRL lifts a hold.
+		if reason == nil {
+			return true
+		}
+		if r, _, err := (pkix.Extensions{{ID: oidReasonCode, Value: reason}}).ReasonCode(); err != nil || r.String() != "removeFromCRL" {
+			return true
+		}
+	}
 }
 
 // evidence collects what the data says about one certificate.
