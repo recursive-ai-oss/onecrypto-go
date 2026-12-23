@@ -76,7 +76,8 @@ func Anchors(certs ...*pkix.Certificate) []Anchor {
 type Scope int
 
 // The scopes. Data that is supplied is used for every certificate whatever the
-// scope.
+// scope, and a path that cannot read it does not hide a revocation of the
+// target that the path to another anchor shows.
 const (
 	// RequireAll requires it for every certificate below the anchor.
 	RequireAll Scope = iota
@@ -263,6 +264,12 @@ type Options struct {
 	// requires is unknown, when there was no data to settle it. It never
 	// accepts a status left unknown because supplied data was not read: see
 	// Revocation.Unread. The report still says unknown.
+	//
+	// Data can be readable under one anchor and not another. When a path is
+	// valid, the target's status is unknown and data was supplied, paths to the
+	// other anchors are tried before it is accepted, so that a revocation they
+	// show is not missed. If a limit stops that, the path stays valid and
+	// Report.LimitReached is set.
 	AllowUnknownRevocation bool
 	// DataTime is the instant at which revocation data must be current. Zero
 	// means Time.
@@ -523,7 +530,8 @@ type Report struct {
 	// building.
 	Findings []Finding
 	// LimitReached means a work limit stopped the search, so that a missing
-	// path is not proof that none exists.
+	// path is not proof that none exists, and a status unknown on a valid path
+	// might have been settled by another.
 	LimitReached bool
 	// Policies is the authorities-constrained policy set of the path
 	// (RFC 5280 6.1.6), sorted, and ExplicitPolicy whether a policy was
