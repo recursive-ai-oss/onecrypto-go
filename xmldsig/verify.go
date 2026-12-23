@@ -851,9 +851,11 @@ func (v *verifier) checkChain(r *Signature, fromKeyInfo []*pkix.Certificate) {
 		return
 	}
 	// RFC 5280 section 4.2.1.3: a key usage extension must allow signing.
+	// The path of a certificate that may not sign is built all the same: a
+	// revocation must be reported whatever else is wrong.
+	var unfit error
 	if usage, present, err := c.KeyUsage(); err != nil || present && usage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
-		r.ChainError = errs.New(errs.ErrPolicy, "xmldsig: the key usage of the certificate does not allow signing")
-		return
+		unfit = errs.New(errs.ErrPolicy, "xmldsig: the key usage of the certificate does not allow signing")
 	}
 	report := trust.Validate(c, &validate.Options{
 		Anchors:       validate.Anchors(v.roots...),
@@ -869,6 +871,10 @@ func (v *verifier) checkChain(r *Signature, fromKeyInfo []*pkix.Certificate) {
 		Budget:                 v.paths,
 	}, v.opts.KeyUsages)
 	r.PathReport, r.Revocation = report, report.Revocation
+	if unfit != nil {
+		r.ChainError = unfit
+		return
+	}
 	if err := report.Err(); err != nil {
 		switch {
 		case errors.Is(err, validate.ErrRevocationUnknown):

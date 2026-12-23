@@ -393,9 +393,11 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 	}
 	// RFC 5280 section 4.2.1.3: a key usage extension must allow signing.
 	usage, present, err := leaf.full.KeyUsage()
+	// The path of a certificate that may not sign is built all the same: a
+	// revocation must be reported whatever else is wrong.
+	var unfit error
 	if err != nil || present && !(v.opts.AllowAnyKeyUsage && q.purpose == forSigning) && usage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
-		r.status, r.sub, r.err = ChainUntrusted, ChainConstraintsFailure, refused("the key usage of the certificate does not allow signing")
-		return r
+		unfit = refused("the key usage of the certificate does not allow signing")
 	}
 	o := &validate.Options{
 		Anchors: v.anchorsFor(q), Time: q.at, DataTime: v.opts.Time,
@@ -444,6 +446,10 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 	// The report says all that the error does.
 	report, verdictErr := validate.Validate(leaf.full, o)
 	if len(report.Chain) == 0 {
+		if unfit != nil {
+			r.status, r.sub, r.err = ChainUntrusted, ChainConstraintsFailure, unfit
+			return r
+		}
 		r.err = verdictErr
 		return r
 	}
@@ -532,6 +538,18 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 		r.revocation = RevocationUnknown
 		if r.status == ChainTrusted {
 			r.sub, r.err = RevocationDataNotYetObtained, errs.Tag(v.ev.unread, validate.ErrRevocationUnknown)
+		}
+	}
+	if unfit != nil {
+		r.status, r.sub, r.err = ChainUntrusted, ChainConstraintsFailure, unfit
+	}
+	// EN 319 102-1 section 5.2.6.4: step 2 b) and d) find a revocation before
+	// the constraints of step 3 and the validity period of step 5 are looked
+	// at, so it gives the sub-indication. The error still names the other fault.
+	if r.status != ChainTrusted && r.sub != NoCertificateChainFound && r.revocation == RevocationRevoked {
+		r.sub = RevokedCANoProof
+		if report.Chain[0].Revocation.Status == validate.RevocationRevoked {
+			r.sub = RevokedNoProof
 		}
 	}
 	return r
