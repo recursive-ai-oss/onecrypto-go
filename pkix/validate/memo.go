@@ -2,6 +2,7 @@ package validate
 
 import (
 	"crypto"
+	"crypto/sha256"
 
 	"recursiveai.org/go/onecrypto/pkix"
 )
@@ -69,9 +70,15 @@ func (m *memo) digest(h crypto.Hash, data []byte) string {
 	if d, ok := m.digests[ref]; ok {
 		return d
 	}
-	w := h.New()
-	w.Write(data)
-	d := string(w.Sum(nil))
+	var d string
+	if h == crypto.SHA256 {
+		sum := sha256.Sum256(data)
+		d = string(sum[:])
+	} else {
+		w := h.New()
+		w.Write(data)
+		d = string(w.Sum(nil))
+	}
 	m.digests[ref] = d
 	return d
 }

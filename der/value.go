@@ -255,18 +255,18 @@ func (e Element) BitString() (bits []byte, unused int, err error) {
 	if err := e.want(TagBitString); err != nil {
 		return nil, 0, err
 	}
-	bad := syntax("BIT STRING")
+	bad := func() error { return syntax("BIT STRING") }
 	valid := func(c []byte) bool { return len(c) > 0 && c[0] <= 7 && (len(c) > 1 || c[0] == 0) }
 	if !e.Constructed {
 		if !valid(e.Content) {
-			return nil, 0, bad
+			return nil, 0, bad()
 		}
 		return e.Content[1:], int(e.Content[0]), nil
 	}
 	err = e.segments(TagBitString, func(p []byte) error {
 		// Only the last segment may end inside an octet (X.690 8.6.4.1).
 		if !valid(p) || unused != 0 {
-			return bad
+			return bad()
 		}
 		if e.opts.MaxCopied > 0 && len(p)-1 > e.opts.MaxCopied-len(bits) {
 			return &LimitError{Limit: LimitCopied}
@@ -302,7 +302,7 @@ func (e Element) time(strict bool) (time.Time, error) {
 		return time.Time{}, syntax("not a time")
 	}
 	s := string(e.Content)
-	bad := syntax("malformed time")
+	bad := func() error { return syntax("malformed time") }
 	digits := func(n int) (int, bool) {
 		if len(s) < n {
 			return 0, false
@@ -331,24 +331,24 @@ func (e Element) time(strict bool) (time.Time, error) {
 		year, ok = digits(4)
 	}
 	if !ok {
-		return time.Time{}, bad
+		return time.Time{}, bad()
 	}
 	var f [5]int // month, day, hour, minute, second
 	for i := range 4 {
 		if f[i], ok = digits(2); !ok {
-			return time.Time{}, bad
+			return time.Time{}, bad()
 		}
 	}
 	hasSeconds := isDigit()
 	if hasSeconds {
 		if f[4], ok = digits(2); !ok {
-			return time.Time{}, bad
+			return time.Time{}, bad()
 		}
 	}
 	nanos := 0
 	if e.Tag == TagGeneralizedTime && len(s) > 0 && (s[0] == '.' || s[0] == ',') {
 		if !hasSeconds || strict && s[0] == ',' {
-			return time.Time{}, bad
+			return time.Time{}, bad()
 		}
 		s = s[1:]
 		n, scale, last := 0, 100000000, byte(0)
@@ -359,7 +359,7 @@ func (e Element) time(strict bool) (time.Time, error) {
 			s = s[1:]
 		}
 		if n == 0 || strict && last == '0' {
-			return time.Time{}, bad
+			return time.Time{}, bad()
 		}
 	}
 	offset := 0
@@ -374,19 +374,19 @@ func (e Element) time(strict bool) (time.Time, error) {
 		h, ok1 := digits(2)
 		m, ok2 := digits(2)
 		if !ok1 || !ok2 || h > 23 || m > 59 {
-			return time.Time{}, bad
+			return time.Time{}, bad()
 		}
 		offset = sign * (h*3600 + m*60)
 	default:
-		return time.Time{}, bad
+		return time.Time{}, bad()
 	}
 	if strict && !hasSeconds {
-		return time.Time{}, bad
+		return time.Time{}, bad()
 	}
 	t := time.Date(year, time.Month(f[0]), f[1], f[2], f[3], f[4], nanos, time.UTC)
 	// time.Date normalises out-of-range fields; reject them instead.
 	if int(t.Month()) != f[0] || t.Day() != f[1] || t.Hour() != f[2] || t.Minute() != f[3] || t.Second() != f[4] {
-		return time.Time{}, bad
+		return time.Time{}, bad()
 	}
 	return t.Add(-time.Duration(offset) * time.Second), nil
 }
@@ -415,11 +415,11 @@ func (e Element) Text() (string, error) {
 			return "", err
 		}
 	}
-	bad := syntax("malformed string")
+	bad := func() error { return syntax("malformed string") }
 	switch e.Tag {
 	case TagUTF8String:
 		if !utf8.Valid(c) {
-			return "", bad
+			return "", bad()
 		}
 		return string(c), nil
 	case TagT61String:
@@ -430,7 +430,7 @@ func (e Element) Text() (string, error) {
 		return b.String(), nil
 	case TagBMPString:
 		if len(c)%2 != 0 {
-			return "", bad
+			return "", bad()
 		}
 		u := make([]uint16, len(c)/2)
 		for i := range u {
@@ -439,13 +439,13 @@ func (e Element) Text() (string, error) {
 		return string(utf16.Decode(u)), nil
 	case TagUniversalString:
 		if len(c)%4 != 0 {
-			return "", bad
+			return "", bad()
 		}
 		var b strings.Builder
 		for i := 0; i < len(c); i += 4 {
 			r := rune(c[i])<<24 | rune(c[i+1])<<16 | rune(c[i+2])<<8 | rune(c[i+3])
 			if !utf8.ValidRune(r) {
-				return "", bad
+				return "", bad()
 			}
 			b.WriteRune(r)
 		}
@@ -453,7 +453,7 @@ func (e Element) Text() (string, error) {
 	}
 	for _, o := range c {
 		if o >= 0x80 {
-			return "", bad
+			return "", bad()
 		}
 	}
 	return string(c), nil

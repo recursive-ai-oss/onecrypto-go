@@ -13,6 +13,7 @@ import (
 	_ "crypto/sha512"
 	"crypto/x509"
 	"encoding/asn1"
+	"math/bits"
 	"time"
 
 	"recursiveai.org/go/onecrypto/brainpool"
@@ -304,18 +305,61 @@ func rsaPublicKey(data []byte) (*rsa.PublicKey, error) {
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrFormat, "pkix: malformed RSA public key", err)
 	}
-	if !bytes.Equal(x509.MarshalPKCS1PublicKey(k), data) {
+	if !bytes.Equal(rsaKeyDER(k), data) {
 		return nil, errs.New(errs.ErrFormat, "pkix: RSA public key not in DER")
 	}
 	return k, nil
 }
 
+// rsaKeyDER is the DER of RSAPublicKey (RFC 8017 A.1.1), what
+// x509.MarshalPKCS1PublicKey returns, for a key with a positive modulus and
+// exponent.
+func rsaKeyDER(k *rsa.PublicKey) []byte {
+	// An INTEGER is one octet longer than the magnitude needs when its top bit
+	// would read as a sign: BitLen/8+1 octets either way (X.690 8.3).
+	n, e := k.N.BitLen()/8+1, bits.Len(uint(k.E))/8+1
+	body := 1 + lengthSize(n) + n + 1 + lengthSize(e) + e
+	out := make([]byte, 0, 1+lengthSize(body)+body)
+	out = appendHeader(out, 0x30, body)
+	out = appendHeader(out, 0x02, n)
+	out = out[:len(out)+n]
+	k.N.FillBytes(out[len(out)-n:])
+	out = appendHeader(out, 0x02, e)
+	for i := e - 1; i >= 0; i-- {
+		out = append(out, byte(uint64(k.E)>>(8*i)))
+	}
+	return out
+}
+
+// lengthSize is the number of octets of a definite length (X.690 8.1.3).
+func lengthSize(n int) int {
+	if n < 0x80 {
+		return 1
+	}
+	return 1 + (bits.Len(uint(n))+7)/8
+}
+
+func appendHeader(out []byte, tag byte, n int) []byte {
+	out = append(out, tag)
+	if n < 0x80 {
+		return append(out, byte(n))
+	}
+	octets := lengthSize(n) - 1
+	out = append(out, 0x80|byte(octets))
+	for i := octets - 1; i >= 0; i-- {
+		out = append(out, byte(n>>(8*i)))
+	}
+	return out
+}
+
 // signingKey returns the key, if it may make signatures of the scheme.
 func (p PublicKeyInfo) signingKey(s scheme) (crypto.PublicKey, error) {
-	mismatch := errs.New(errs.ErrWrongKey, "pkix: the key does not fit the signature algorithm")
+	mismatch := func() error {
+		return errs.New(errs.ErrWrongKey, "pkix: the key does not fit the signature algorithm")
+	}
 	if p.Algorithm.Algorithm.Equal(oidRSAPSS) {
 		if s.kind != kindPSS {
-			return nil, mismatch
+			return nil, mismatch()
 		}
 		// RFC 4055 1.2: the key is an RSAPublicKey under its own identifier,
 		// and its parameters restrict the signatures (3.3).
@@ -329,7 +373,7 @@ func (p PublicKeyInfo) signingKey(s scheme) (crypto.PublicKey, error) {
 				return nil, err
 			}
 			if s.hash != r.hash || s.mgf != r.mgf || s.salt < r.salt {
-				return nil, mismatch
+				return nil, mismatch()
 			}
 		}
 		return key, nil
@@ -353,7 +397,7 @@ func (p PublicKeyInfo) signingKey(s scheme) (crypto.PublicKey, error) {
 		fits = s.kind == kindPostQuantum && p.Algorithm.Algorithm.Equal(s.oid)
 	}
 	if !fits {
-		return nil, mismatch
+		return nil, mismatch()
 	}
 	return key, nil
 }
