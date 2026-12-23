@@ -147,3 +147,85 @@ func TestHoldLifted(t *testing.T) {
 	past.CRLs = []*pkix.CRL{early.sign(root, leaf.c), released.sign(root, leaf.c)}
 	expect(t, "released before the time asked", leaf.c, past, validate.Valid, validate.RevocationGood)
 }
+
+// Nothing releases a hold that anything newer reports again, even data too old
+// to revoke by itself; and a release through removeFromCRL obeys the same rule
+// as one by a complete list.
+func TestHeldAgain(t *testing.T) {
+	root := newRoot()
+	leaf := endEntity(root)
+	delegated := delegate(root, now.Add(-50*day), now.Add(50*day), noCheck)
+	stranger := newRoot()
+	hold, remove := pkix.ReasonCertificateHold, pkix.ReasonRemoveFromCRL
+	answer := func(by party, this time.Time) *pkix.OCSPBasicResponse {
+		s := single(leaf.c, pkix.OCSPRevoked, this, now.Add(-time.Minute))
+		s.RevokedAt, s.Reason, s.HasReason = now.Add(-10*day), hold, true
+		template := &ocsp.ResponseTemplate{Issuer: root.c, Responder: by.c, ProducedAt: this, Responses: []ocsp.SingleResponse{s}}
+		if by.c != root.c {
+			template.Certificates = []*pkix.Certificate{by.c}
+		}
+		return ocspResponse(template, by)
+	}
+
+	held := holdList{this: now.Add(-2 * day), number: 10, reason: &hold}.sign(root, leaf.c)
+	stale := holdList{this: now.Add(-time.Hour), next: now.Add(-time.Minute), number: 12, reason: &hold}
+	again := stale
+	again.base = 10
+	for how, release := range map[string]holdList{
+		"a complete list": {this: now.Add(-day), number: 11},
+		"removeFromCRL":   {this: now.Add(-day), number: 11, base: 10, reason: &remove},
+	} {
+		for _, c := range []struct {
+			name   string
+			lists  []*pkix.CRL
+			ocsp   *pkix.OCSPBasicResponse
+			lifted bool
+		}{
+			{"nothing newer", nil, nil, true},
+			{"a stale complete list", []*pkix.CRL{stale.sign(root, leaf.c)}, nil, false},
+			{"a stale delta list", []*pkix.CRL{again.sign(root, leaf.c)}, nil, false},
+			{"a stale response", nil, answer(root, now.Add(-time.Hour)), false},
+			{"a stale delegated response", nil, answer(delegated, now.Add(-time.Hour)), false},
+			{"a response issued with the release", nil, answer(root, now.Add(-day)), false},
+			{"an older stale response", nil, answer(root, now.Add(-36*time.Hour)), true},
+			{"a response nobody entitled signed", nil, answer(stranger, now.Add(-time.Hour)), true},
+		} {
+			o := validate.Options{Anchors: validate.Anchors(root.c), Time: now, Revocation: validate.RequireAll}
+			o.CRLs = append([]*pkix.CRL{held, release.sign(root, leaf.c)}, c.lists...)
+			if c.ocsp != nil {
+				o.OCSP = []*pkix.OCSPBasicResponse{c.ocsp}
+			}
+			want, verdict := validate.RevocationRevoked, validate.Invalid
+			if c.lifted {
+				want, verdict = validate.RevocationGood, validate.Valid
+			}
+			expect(t, how+", "+c.name, leaf.c, o, verdict, want)
+		}
+	}
+
+	// With no hold to end, what is stale says nothing.
+	o := validate.Options{
+		Anchors: validate.Anchors(root.c), Time: now, Revocation: validate.RequireAll,
+		CRLs: []*pkix.CRL{clean(root), stale.sign(root, leaf.c)}, OCSP: []*pkix.OCSPBasicResponse{answer(root, now.Add(-time.Hour))},
+	}
+	expect(t, "no hold to end", leaf.c, o, validate.Valid, validate.RevocationGood)
+
+	// At a past time, a removal issued after it does not end a hold then in
+	// force.
+	past := validate.Options{
+		Anchors: validate.Anchors(root.c), Time: now.Add(-5 * day), DataTime: now, PastTime: true, PastTimeAllReasons: true,
+		Freshness: validate.FreshnessAny,
+	}
+	early := holdList{this: now.Add(-7 * day), number: 7, reason: &hold}.sign(root, leaf.c)
+	for _, c := range []struct {
+		issued  time.Time
+		verdict validate.Verdict
+		status  validate.RevocationStatus
+	}{
+		{now.Add(-day), validate.Invalid, validate.RevocationRevoked},
+		{now.Add(-6 * day), validate.Valid, validate.RevocationGood},
+	} {
+		past.CRLs = []*pkix.CRL{early, holdList{this: c.issued, number: 8, base: 7, reason: &remove}.sign(root, leaf.c)}
+		expect(t, "past time, removal issued "+now.Sub(c.issued).String()+" ago", leaf.c, past, c.verdict, c.status)
+	}
+}
