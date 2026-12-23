@@ -84,6 +84,10 @@ func cfbDecrypter(c packet.CipherAlgorithm, key, iv []byte) (cipher.Stream, erro
 		if err != nil {
 			return nil, err
 		}
+		// crypto/cipher runs CFB one block at a time; Camellia has a faster one.
+		if own, ok := b.(interface{ NewCFBDecrypter([]byte) cipher.Stream }); ok {
+			return own.NewCFBDecrypter(iv), nil
+		}
 		//lint:ignore SA1019 OpenPGP defines its data in CFB mode
 		return cipher.NewCFBDecrypter(b, iv), nil
 	}
