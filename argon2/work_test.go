@@ -2,6 +2,8 @@ package argon2
 
 import (
 	"errors"
+	"math"
+	"math/bits"
 	"testing"
 )
 
@@ -22,8 +24,20 @@ func TestMaxWork(t *testing.T) {
 		}
 	}
 	// The boundary itself is allowed.
+	half := Params{Passes: 8, Memory: 1 << 20, Lanes: 1}
+	if err := (Limits{}).check(nil, nil, &half, 32); err != nil {
+		t.Errorf("8 passes over 1 GiB: %v", err)
+	}
 	atDefault := Params{Passes: 4, Memory: 1 << 21, Lanes: 1}
-	if err := (Limits{}).check(nil, nil, &atDefault, 32); err != nil {
+	err := Limits{}.check(nil, nil, &atDefault, 32)
+	if bits.UintSize == 32 {
+		// 2 GiB is one KiB more than a 32-bit system can address.
+		var le *LimitError
+		want := LimitError{ID, "memory", 1 << 21, uint64(math.MaxInt) / blockBytes}
+		if !errors.As(err, &le) || *le != want {
+			t.Errorf("4 passes over 2 GiB: %v, want %v", err, &want)
+		}
+	} else if err != nil {
 		t.Errorf("4 passes over 2 GiB: %v", err)
 	}
 	l := Limits{MaxWork: 64}
