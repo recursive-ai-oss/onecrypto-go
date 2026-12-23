@@ -483,6 +483,15 @@ func TestRevocationListUpdate(t *testing.T) {
 	if err := l.RevokeKey(c.Key, SHA1Fingerprint); err != nil {
 		t.Fatal(err)
 	}
+	if l.RevokeFingerprint(make([]byte, 16)) == nil || l.RevokeFingerprint(make([]byte, 32)) != nil {
+		t.Fatal("fingerprint length")
+	}
+	if err := l.AddExtension(nil, "a@example.org", []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.AddExtension(c.SignatureKey, "b@example.org", nil); err != nil {
+		t.Fatal(err)
+	}
 	out, err := l.Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -493,6 +502,14 @@ func TestRevocationListUpdate(t *testing.T) {
 	}
 	if !errors.Is(back.CheckCertificate(c), ErrRevoked) || !errors.Is(back.Check(c.Key), ErrRevoked) || back.Comment != "test" {
 		t.Fatal("not revoked after writing")
+	}
+	got := back.Contents()
+	if len(got.Extensions) != 1 || len(got.Authorities) != 1 || len(got.Authorities[0].Extensions) != 1 || len(got.SHA1) != 1 || len(got.SHA256) != 1 {
+		t.Fatalf("contents: %+v", got)
+	}
+	// 7, 10-30, 50-60 and the greatest number.
+	if len(got.Authorities[0].Serials) != 4 || got.Authorities[0].Serials[1] != (SerialRange{10, 30}) {
+		t.Fatalf("serials: %+v", got.Authorities[0].Serials)
 	}
 	if _, err := ParseRevocationList(out, RevocationLimits{MaxRecords: 2}); !errors.Is(err, errs.ErrLimit) {
 		t.Fatal("records:", err)
