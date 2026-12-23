@@ -1,0 +1,490 @@
+package main
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/binary"
+
+	"recursiveai.org/go/onecrypto/argon2"
+	"recursiveai.org/go/onecrypto/brainpool"
+	"recursiveai.org/go/onecrypto/camellia"
+	"recursiveai.org/go/onecrypto/ccm"
+	"recursiveai.org/go/onecrypto/chacha20poly1305"
+	"recursiveai.org/go/onecrypto/composite"
+	"recursiveai.org/go/onecrypto/eax"
+	"recursiveai.org/go/onecrypto/ed448"
+	"recursiveai.org/go/onecrypto/keywrap"
+	"recursiveai.org/go/onecrypto/legacy"
+	"recursiveai.org/go/onecrypto/mldsa"
+	"recursiveai.org/go/onecrypto/mlkem"
+	"recursiveai.org/go/onecrypto/ocb"
+	"recursiveai.org/go/onecrypto/slhdsa"
+	"recursiveai.org/go/onecrypto/x448"
+)
+
+// Not measured, because their memory accesses or running time depend on the
+// secret by the definition of the algorithm, as their documentation says:
+// scrypt, Argon2d and the later passes of Argon2id, bcrypt-pbkdf, Blowfish,
+// CAST5 and RC2. LMS and XMSS signing is not measured either: what it does with
+// the secret seed is hashing of fixed-length inputs, and which hash chains it
+// walks follows from the message and randomizer, which the signature shows.
+//
+// Key generation for ML-DSA and ML-KEM from a secret seed samples a public
+// matrix by rejection, so its time varies with a public value that differs from
+// seed to seed; fixed against random seeds would report that, and it is left
+// out.
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func random(n int) []byte {
+	b := make([]byte, n)
+	rand.Read(b)
+	return b
+}
+
+// secrets gives class 0 the same secret every time and class 1 a fresh one.
+// Both get a slice of their own, so that the two pools look alike in memory.
+func secrets(fixed []byte, class int) []byte {
+	if class == 0 {
+		return append([]byte(nil), fixed...)
+	}
+	return random(len(fixed))
+}
+
+// onInput times op on an input of the two classes, copied into one buffer. The
+// fixed input of class 0 is value.
+func onInput(value []byte, op func(input []byte) error) func(int) sample {
+	buffer := make([]byte, len(value))
+	run := func() error { return op(buffer) }
+	return func(class int) sample {
+		input := secrets(value, class)
+		return sample{load: func() { copy(buffer, input) }, run: run}
+	}
+}
+
+// eitherInput is onInput for two classes made by the caller.
+func eitherInput(size int, input func(class int) []byte, op func([]byte) error) func(int) sample {
+	buffer := make([]byte, size)
+	run := func() error { return op(buffer) }
+	return func(class int) sample {
+		data := input(class)
+		if len(data) != size {
+			panic("input of the wrong size")
+		}
+		return sample{load: func() { copy(buffer, data) }, run: run}
+	}
+}
+
+// freshMessage wraps op with a message that is new for every measurement in
+// both classes: it is public, and a fixed one would make a fixed key look
+// different from random ones.
+func freshMessage(op func(message []byte) error) sample {
+	message := make([]byte, 64)
+	return sample{
+		load: func() { rand.Read(message) },
+		run:  func() error { return op(message) },
+	}
+}
+
+type mismatch struct{}
+
+func (mismatch) Error() string { return "not equal" }
+
+// leakyEqual stops at the first difference. It exists to be reported.
+//
+//go:noinline
+func leakyEqual(a, b []byte) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// controls are the leaky comparison and the constant-time one, in that order,
+// on the same inputs: equal to the reference in class 0, random in class 1.
+func controls() []target {
+	compare := func(name string, equal func(a, b []byte) bool) target {
+		return target{name: name, classes: "equal / random", want: either, build: func() func(int) sample {
+			reference := random(4096)
+			return onInput(reference, func(in []byte) error {
+				if equal(in, reference) {
+					return nil
+				}
+				return mismatch{}
+			})
+		}}
+	}
+	return []target{
+		compare("control/leaky-compare", leakyEqual),
+		compare("control/constant-compare", func(a, b []byte) bool { return subtle.ConstantTimeCompare(a, b) == 1 }),
+	}
+}
+
+func aeadTargets(name string, keySize int, newAEAD func(key []byte) (cipher.AEAD, error)) []target {
+	const size = 1350
+	seal := func(a cipher.AEAD, plaintext []byte) []byte {
+		return a.Seal(nil, make([]byte, a.NonceSize()), plaintext, nil)
+	}
+	return []target{
+		{name: name + "/seal-key", classes: "fixed key / random key", build: func() func(int) sample {
+			plaintext := random(size)
+			return onInput(random(keySize), func(key []byte) error {
+				a, err := newAEAD(key)
+				if err != nil {
+					return err
+				}
+				seal(a, plaintext)
+				return nil
+			})
+		}},
+		{name: name + "/seal-plaintext", classes: "zero plaintext / random plaintext", build: func() func(int) sample {
+			a := must(newAEAD(random(keySize)))
+			return onInput(make([]byte, size), func(plaintext []byte) error { seal(a, plaintext); return nil })
+		}},
+		// Both classes are refused, so only where the tag first differs
+		// sets them apart.
+		{name: name + "/open-tag", classes: "first tag byte wrong / last tag byte wrong", want: fails, build: func() func(int) sample {
+			a := must(newAEAD(random(keySize)))
+			sealed := seal(a, random(size))
+			nonce := make([]byte, a.NonceSize())
+			return eitherInput(len(sealed), func(class int) []byte {
+				wrong := append([]byte(nil), sealed...)
+				if class == 0 {
+					wrong[len(wrong)-a.Overhead()] ^= 1
+				} else {
+					wrong[len(wrong)-1] ^= 1
+				}
+				return wrong
+			}, func(in []byte) error { _, err := a.Open(nil, nonce, in, nil); return err })
+		}},
+	}
+}
+
+// rawWrap is the wrapping function W of RFC 3394 2.2.1 with the initial value
+// left to the caller, to make wrapped data that fails in a chosen way.
+func rawWrap(block cipher.Block, iv uint64, plaintext []byte) []byte {
+	n := len(plaintext) / 8
+	out := make([]byte, 8+len(plaintext))
+	copy(out[8:], plaintext)
+	var b [16]byte
+	a := iv
+	for j := range 6 {
+		for i := 1; i <= n; i++ {
+			binary.BigEndian.PutUint64(b[:8], a)
+			copy(b[8:], out[8*i:])
+			block.Encrypt(b[:], b[:])
+			a = binary.BigEndian.Uint64(b[:8]) ^ uint64(n*j+i)
+			copy(out[8*i:], b[8:])
+		}
+	}
+	binary.BigEndian.PutUint64(out, a)
+	return out
+}
+
+func keywrapTargets() []target {
+	unwrap := func(name, classes string, padded bool, iv func(class int) uint64) target {
+		return target{name: name, classes: classes, want: fails, build: func() func(int) sample {
+			block := must(aes.NewCipher(random(32)))
+			return eitherInput(40, func(class int) []byte { return rawWrap(block, iv(class), random(32)) }, func(in []byte) error {
+				if padded {
+					_, err := keywrap.UnwrapPadded(block, in)
+					return err
+				}
+				_, err := keywrap.Unwrap(block, in)
+				return err
+			})
+		}}
+	}
+	return []target{
+		{name: "keywrap/wrap", classes: "zero key data / random key data", build: func() func(int) sample {
+			block := must(aes.NewCipher(random(32)))
+			return onInput(make([]byte, 32), func(in []byte) error { _, err := keywrap.Wrap(block, in); return err })
+		}},
+		// RFC 3394 2.2.3.1: the initial value is A6A6A6A6A6A6A6A6.
+		unwrap("keywrap/unwrap-check", "first check byte wrong / last check byte wrong", false, func(class int) uint64 {
+			if class == 0 {
+				return 0xa6a6a6a6a6a6a6a6 ^ 1<<56
+			}
+			return 0xa6a6a6a6a6a6a6a6 ^ 1
+		}),
+		// RFC 5649 3: A65959A6 and the length; 32 octets of blocks hold 25 to 32.
+		unwrap("keywrap/unwrap-padded", "wrong constant / right constant, impossible length", true, func(class int) uint64 {
+			if class == 0 {
+				return 0xa65959a700000020
+			}
+			return 0xa65959a600000040
+		}),
+	}
+}
+
+type decrypter interface{ Decrypt(dst, src []byte) }
+
+func blockTargets() []target {
+	legacyKey := func(name string, size int, newCipher func([]byte) (decrypter, error)) target {
+		return target{name: name + "/decrypt-key", classes: "fixed key / random key", build: func() func(int) sample {
+			in, out := random(16), make([]byte, 16)
+			return onInput(random(size), func(key []byte) error {
+				c, err := newCipher(key)
+				if err != nil {
+					return err
+				}
+				c.Decrypt(out, in)
+				return nil
+			})
+		}}
+	}
+	return []target{
+		{name: "camellia/encrypt-key", classes: "fixed key / random key", build: func() func(int) sample {
+			in, out := random(16), make([]byte, 16)
+			return onInput(random(32), func(key []byte) error {
+				c, err := camellia.NewCipher(key)
+				if err != nil {
+					return err
+				}
+				c.Encrypt(out, in)
+				return nil
+			})
+		}},
+		{name: "camellia/encrypt-block", classes: "zero blocks / random blocks", build: func() func(int) sample {
+			c, out := must(camellia.NewCipher(random(32))), make([]byte, 16)
+			return onInput(make([]byte, 16*64), func(in []byte) error {
+				for ; len(in) > 0; in = in[16:] {
+					c.Encrypt(out, in)
+				}
+				return nil
+			})
+		}},
+		legacyKey("twofish", 32, func(k []byte) (decrypter, error) { return legacy.NewTwofish(k) }),
+		legacyKey("idea", 16, func(k []byte) (decrypter, error) { return legacy.NewIDEA(k) }),
+		// Argon2i reads memory in an order that does not depend on the password.
+		{name: "argon2i/password", classes: "fixed password / random password", build: func() func(int) sample {
+			salt := random(16)
+			params := argon2.Params{Mode: argon2.I, Passes: 1, Memory: 64, Lanes: 1}
+			return onInput(random(32), func(password []byte) error {
+				_, err := argon2.Key(password, salt, params, 32)
+				return err
+			})
+		}},
+	}
+}
+
+func curveTargets() []target {
+	all := []target{
+		{name: "ed448/newkey", classes: "fixed seed / random seed", build: func() func(int) sample {
+			return onInput(random(ed448.SeedSize), func(seed []byte) error { ed448.NewKeyFromSeed(seed); return nil })
+		}},
+		{name: "ed448/sign", classes: "fixed key / random key", build: func() func(int) sample {
+			fixed := random(ed448.SeedSize)
+			return func(class int) sample {
+				key := ed448.NewKeyFromSeed(secrets(fixed, class))
+				return freshMessage(func(m []byte) error { ed448.Sign(key, m); return nil })
+			}
+		}},
+		{name: "x448/newkey", classes: "fixed key / random key", build: func() func(int) sample {
+			return onInput(random(x448.PrivateKeySize), func(k []byte) error { _, err := x448.NewPrivateKey(k); return err })
+		}},
+		{name: "x448/ecdh", classes: "fixed key / random key", build: func() func(int) sample {
+			fixed := random(x448.PrivateKeySize)
+			peer := must(x448.GenerateKey(rand.Reader)).PublicKey()
+			return func(class int) sample {
+				key := must(x448.NewPrivateKey(secrets(fixed, class)))
+				return sample{run: func() error { _, err := key.ECDH(peer); return err }}
+			}
+		}},
+	}
+	for _, c := range []struct {
+		name  string
+		curve *brainpool.Curve
+	}{{"brainpoolP256r1", brainpool.P256r1()}, {"brainpoolP384r1", brainpool.P384r1()}, {"brainpoolP512r1", brainpool.P512r1()}} {
+		// keys makes one private key of each class from its encoding, so that
+		// both are built the same way.
+		keys := func() func(int) *brainpool.PrivateKey {
+			scalar := func() []byte { return must(brainpool.GenerateKey(c.curve, rand.Reader)).Bytes() }
+			fixed := scalar()
+			return func(class int) *brainpool.PrivateKey {
+				encoded := append([]byte(nil), fixed...)
+				if class == 1 {
+					encoded = scalar()
+				}
+				return must(brainpool.NewPrivateKey(c.curve, encoded))
+			}
+		}
+		all = append(all,
+			target{name: c.name + "/ecdh", classes: "fixed key / random key", build: func() func(int) sample {
+				key, peer := keys(), must(brainpool.GenerateKey(c.curve, rand.Reader)).PublicKey()
+				return func(class int) sample {
+					k := key(class)
+					return sample{run: func() error { _, err := k.ECDH(peer); return err }}
+				}
+			}},
+			target{name: c.name + "/sign", classes: "fixed key / random key", build: func() func(int) sample {
+				key := keys()
+				return func(class int) sample {
+					k := key(class)
+					return freshMessage(func(m []byte) error { _, err := brainpool.SignASN1(rand.Reader, k, m[:32]); return err })
+				}
+			}},
+		)
+	}
+	return all
+}
+
+// mlkemTargets measure decapsulation with one key. FIPS 203 6.3: a rejected
+// ciphertext must not show in the time, nor must the message inside one.
+func mlkemTargets(name string, newKey func() *mlkem.DecapsulationKey) []target {
+	build := func(input func(class int, valid func() []byte) []byte) func() func(int) sample {
+		return func() func(int) sample {
+			key := newKey()
+			valid := func() []byte {
+				_, ct := key.EncapsulationKey().Encapsulate()
+				return ct
+			}
+			return eitherInput(len(valid()), func(class int) []byte { return input(class, valid) },
+				func(ct []byte) error { _, err := key.Decapsulate(ct); return err })
+		}
+	}
+	var fixed []byte
+	return []target{
+		{name: name + "/decapsulate-rejection", classes: "valid ciphertext / altered ciphertext", build: build(func(class int, valid func() []byte) []byte {
+			ct := valid()
+			if class == 1 {
+				ct[0] ^= 1
+			}
+			return ct
+		})},
+		{name: name + "/decapsulate-message", classes: "one ciphertext / random ciphertexts", build: func() func(int) sample {
+			fixed = nil
+			return build(func(class int, valid func() []byte) []byte {
+				if class == 1 {
+					return valid()
+				}
+				if fixed == nil {
+					fixed = valid()
+				}
+				return append([]byte(nil), fixed...)
+			})()
+		}},
+	}
+}
+
+func latticeTargets() []target {
+	var all []target
+	for _, p := range []struct {
+		name   string
+		params *mldsa.Parameters
+	}{{"mldsa44", mldsa.MLDSA44()}, {"mldsa65", mldsa.MLDSA65()}, {"mldsa87", mldsa.MLDSA87()}} {
+		// Signing is hedged, so the number of rounds varies in both classes
+		// alike.
+		all = append(all, target{name: p.name + "/sign", classes: "fixed key / random key", build: func() func(int) sample {
+			fixed := random(mldsa.SeedSize)
+			return func(class int) sample {
+				key := must(mldsa.NewPrivateKey(p.params, secrets(fixed, class)))
+				return freshMessage(func(m []byte) error { _, err := key.Sign(nil, m, nil); return err })
+			}
+		}})
+	}
+	all = append(all, mlkemTargets("mlkem512", func() *mlkem.DecapsulationKey {
+		return must(mlkem.GenerateKey(mlkem.MLKEM512()))
+	})...)
+	// A key imported in expanded form is used by our own code at every size.
+	all = append(all, mlkemTargets("mlkem768-expanded", func() *mlkem.DecapsulationKey {
+		key := must(mlkem.GenerateKey(mlkem.MLKEM768()))
+		return must(mlkem.NewDecapsulationKeyFromExpanded(mlkem.MLKEM768(), key.Expanded()))
+	})...)
+	for _, set := range []slhdsa.ParameterSet{slhdsa.SHA2_128f, slhdsa.SHAKE_128f, slhdsa.SHA2_256f} {
+		all = append(all, target{name: set.String() + "/sign", classes: "fixed key / random key", pool: 32, build: func() func(int) sample {
+			fixed := random(set.SeedSize())
+			return func(class int) sample {
+				key := must(slhdsa.NewPrivateKey(set, secrets(fixed, class)))
+				return freshMessage(func(m []byte) error { _, err := key.Sign(nil, m, nil); return err })
+			}
+		}})
+	}
+	return all
+}
+
+// compositeTargets cover the composites whose traditional half is not RSA,
+// which is the standard library's.
+func compositeTargets() []target {
+	var all []target
+	for _, c := range []struct {
+		name string
+		alg  composite.KEMAlgorithm
+	}{
+		{"mlkem768-x25519", composite.MLKEM768_X25519_SHA3_256},
+		{"mlkem768-brainpoolP256r1", composite.MLKEM768_ECDH_BrainpoolP256r1_SHA3_256},
+		{"mlkem1024-x448", composite.MLKEM1024_X448_SHA3_256},
+	} {
+		all = append(all, target{name: c.name + "/decapsulate-rejection", classes: "valid ciphertext / altered ML-KEM part", build: func() func(int) sample {
+			key := must(composite.GenerateDecapsulationKey(c.alg))
+			encapsulate := func() []byte {
+				_, ct, err := key.EncapsulationKey().Encapsulate()
+				if err != nil {
+					panic(err)
+				}
+				return ct
+			}
+			return eitherInput(len(encapsulate()), func(class int) []byte {
+				ct := encapsulate()
+				if class == 1 {
+					ct[0] ^= 1
+				}
+				return ct
+			}, func(ct []byte) error { _, err := key.Decapsulate(ct); return err })
+		}})
+	}
+	for _, c := range []struct {
+		name string
+		alg  composite.SignatureAlgorithm
+	}{
+		{"mldsa65-ed25519", composite.MLDSA65_Ed25519_SHA512},
+		{"mldsa65-brainpoolP256r1", composite.MLDSA65_ECDSA_BrainpoolP256r1_SHA512},
+		{"mldsa87-ed448", composite.MLDSA87_Ed448_SHAKE256},
+	} {
+		all = append(all, target{name: c.name + "/sign", classes: "fixed key / random key", pool: 32, build: func() func(int) sample {
+			encoded := func() []byte { return must(composite.GenerateKey(c.alg)).Bytes() }
+			fixed := encoded()
+			return func(class int) sample {
+				b := append([]byte(nil), fixed...)
+				if class == 1 {
+					b = encoded()
+				}
+				key := must(composite.NewPrivateKey(c.alg, b))
+				return freshMessage(func(m []byte) error { _, err := key.Sign(nil, m, nil); return err })
+			}
+		}})
+	}
+	return all
+}
+
+func targets() []target {
+	var all []target
+	all = append(all, aeadTargets("chacha20poly1305", 32, chacha20poly1305.New)...)
+	for _, mode := range []struct {
+		name string
+		new  func(cipher.Block) (cipher.AEAD, error)
+	}{{"ocb", ocb.New}, {"eax", eax.New}, {"ccm", ccm.New}} {
+		all = append(all, aeadTargets(mode.name, 16, func(key []byte) (cipher.AEAD, error) {
+			block, err := aes.NewCipher(key)
+			if err != nil {
+				return nil, err
+			}
+			return mode.new(block)
+		})...)
+	}
+	all = append(all, keywrapTargets()...)
+	all = append(all, blockTargets()...)
+	all = append(all, curveTargets()...)
+	all = append(all, latticeTargets()...)
+	all = append(all, compositeTargets()...)
+	return append(all, messageTargets()...)
+}
