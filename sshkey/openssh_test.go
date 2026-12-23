@@ -453,6 +453,10 @@ func TestRevocationListFromSSHKeygen(t *testing.T) {
 	if !errors.Is(l.CheckCertificate(&c), ErrRevoked) {
 		t.Error("revoked authority")
 	}
+	var why *RevokedError
+	if !errors.As(l.CheckCertificate(&c), &why) || why.Reason != RevokedAuthority || !errors.Is(why, errs.ErrPolicy) {
+		t.Error("reason:", why)
+	}
 	var none *RevocationList
 	if none.Check(ca) == nil || none.CheckCertificate(cert) == nil {
 		t.Error("no list is not \"not revoked\"")

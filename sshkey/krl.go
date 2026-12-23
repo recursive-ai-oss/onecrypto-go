@@ -55,9 +55,36 @@ func (l RevocationLimits) withDefaults() RevocationLimits {
 	return l
 }
 
-// ErrRevoked is the error of a key or certificate that a revocation list
-// revokes. It also matches onecrypto.ErrPolicy.
+// ErrRevoked matches, with errors.Is, the error of a key or certificate that a
+// revocation list revokes. It also matches onecrypto.ErrPolicy. The error is a
+// [*RevokedError], which says why.
 var ErrRevoked = errs.New(errs.ErrPolicy, "sshkey: the key is revoked")
+
+// RevocationReason says what in a list revokes a key or certificate.
+type RevocationReason int
+
+// The reasons. A key listed in more than one way reports the first of them.
+const (
+	// RevokedKey: the key is listed in full.
+	RevokedKey RevocationReason = iota + 1
+	// RevokedSHA1 and RevokedSHA256: the key's fingerprint is listed.
+	RevokedSHA1
+	RevokedSHA256
+	// RevokedSerial and RevokedKeyID: the certificate's serial number or key
+	// id is listed for its authority or for any.
+	RevokedSerial
+	RevokedKeyID
+	// RevokedAuthority: the key of the authority that signed is revoked.
+	RevokedAuthority
+)
+
+// RevokedError is the error of a revoked key or certificate.
+type RevokedError struct{ Reason RevocationReason }
+
+func (e *RevokedError) Error() string { return ErrRevoked.Error() }
+
+// Unwrap makes the error match [ErrRevoked].
+func (e *RevokedError) Unwrap() error { return ErrRevoked }
 
 type serialRange struct{ lo, hi uint64 }
 
@@ -428,9 +455,18 @@ func (c *revokedCerts) has(serial uint64) bool {
 
 var errNoList = errs.New(errs.ErrPolicy, "sshkey: nothing to check, or no revocation list to check it against")
 
-func (l *RevocationList) hasKey(blob []byte) bool {
+// hasKey returns how a key is listed, or zero.
+func (l *RevocationList) hasKey(blob []byte) RevocationReason {
 	s1, s256 := sha1.Sum(blob), sha256.Sum256(blob)
-	return l.keys[string(blob)] || l.sha1s[string(s1[:])] || l.sha256s[string(s256[:])]
+	switch {
+	case l.keys[string(blob)]:
+		return RevokedKey
+	case l.sha1s[string(s1[:])]:
+		return RevokedSHA1
+	case l.sha256s[string(s256[:])]:
+		return RevokedSHA256
+	}
+	return 0
 }
 
 // Check returns nil if the list does not revoke the key, and an error that
@@ -440,8 +476,8 @@ func (l *RevocationList) Check(key *PublicKey) error {
 	if l == nil || key == nil || len(key.Blob) == 0 {
 		return errNoList
 	}
-	if l.hasKey(key.Blob) {
-		return ErrRevoked
+	if reason := l.hasKey(key.Blob); reason != 0 {
+		return &RevokedError{reason}
 	}
 	return nil
 }
@@ -454,13 +490,20 @@ func (l *RevocationList) CheckCertificate(c *Certificate) error {
 	if l == nil || c == nil || c.Key == nil || c.SignatureKey == nil {
 		return errNoList
 	}
-	if l.hasKey(c.Key.Blob) || l.hasKey(c.SignatureKey.Blob) {
-		return ErrRevoked
+	if reason := l.hasKey(c.Key.Blob); reason != 0 {
+		return &RevokedError{reason}
+	}
+	if l.hasKey(c.SignatureKey.Blob) != 0 {
+		return &RevokedError{RevokedAuthority}
 	}
 	for _, ca := range []string{string(c.SignatureKey.Blob), ""} {
 		r := l.certs[ca]
-		if r != nil && (r.ids[c.KeyID] || c.Serial != 0 && r.has(c.Serial)) {
-			return ErrRevoked
+		switch {
+		case r == nil:
+		case c.Serial != 0 && r.has(c.Serial):
+			return &RevokedError{RevokedSerial}
+		case r.ids[c.KeyID]:
+			return &RevokedError{RevokedKeyID}
 		}
 	}
 	return nil
