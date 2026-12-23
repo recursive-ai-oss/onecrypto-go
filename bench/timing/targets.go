@@ -286,7 +286,12 @@ func curveTargets() []target {
 			fixed := random(ed448.SeedSize)
 			return func(class int) sample {
 				key := ed448.NewKeyFromSeed(secrets(fixed, class))
-				return freshMessage(func(m []byte) error { ed448.Sign(key, m); return nil })
+				s := freshMessage(func(m []byte) error { ed448.Sign(key, m); return nil })
+				// Signing remembers the public keys of a few seeds. Sign once
+				// untimed, so that both classes are timed with theirs known.
+				fill := s.load
+				s.load = func() { ed448.Sign(key, nil); fill() }
+				return s
 			}
 		}},
 		{name: "x448/newkey", classes: "fixed key / random key", build: func() func(int) sample {

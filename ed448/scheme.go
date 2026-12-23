@@ -54,33 +54,42 @@ func hash(prehashed bool, context string, parts ...[]byte) []byte {
 }
 
 // expand derives the secret scalar and the nonce prefix of a seed
-// (RFC 8032 5.2.5).
-func expand(seed []byte) (s, prefix []byte) {
-	h := sha3.SumSHAKE256(seed, 114)
-	s, prefix = h[:57], h[57:]
+// (RFC 8032 5.2.5), and the tag under which its public key is remembered. The
+// three share one buffer, returned first for wiping.
+func expand(seed []byte) (h, s, prefix, tag []byte) {
+	// 136 bytes are what SHAKE256 gives for one permutation.
+	h = sha3.SumSHAKE256(seed, 114+tagSize)
+	s, prefix, tag = h[:56], h[57:114], h[114:]
 	s[0] &= 0xfc
 	s[55] |= 0x80
-	s[56] = 0
-	return s[:56], prefix
+	return h, s, prefix, tag
 }
 
 func publicKey(seed []byte) []byte {
-	s, prefix := expand(seed)
+	h, s, _, tag := expand(seed)
 	var a edwards448.Point
-	a.ScalarBaseMult(s)
-	clear(s)
-	clear(prefix)
-	return a.Encode()
+	pub := a.ScalarBaseMult(s).Encode()
+	remember(pub, tag)
+	clear(h)
+	return pub
 }
 
-func sign(seed, message []byte, prehashed bool, context string) []byte {
-	s, prefix := expand(seed)
+// sign signs with a seed and the public key stored beside it, which is not
+// trusted.
+func sign(seed, claimed, message []byte, prehashed bool, context string) []byte {
+	h, s, prefix, tag := expand(seed)
 	var a, rb edwards448.Point
 	r := reduceScalar(hash(prehashed, context, prefix, message))
 	rBytes := scalarBytes(&r)
-	// The public key is derived again rather than read from the private key: a
-	// wrong one there would let two signatures give away the secret scalar.
-	pub, encodedR := edwards448.EncodePair(a.ScalarBaseMult(s), rb.ScalarBaseMult(rBytes))
+	rb.ScalarBaseMult(rBytes)
+	var encodedR []byte
+	pub := recall(claimed, tag)
+	if pub != nil {
+		encodedR = rb.Encode()
+	} else {
+		pub, encodedR = edwards448.EncodePair(a.ScalarBaseMult(s), &rb)
+		remember(pub, tag)
+	}
 	k := reduceScalar(hash(prehashed, context, encodedR, pub, message))
 
 	// S = r + k*s mod L
@@ -94,8 +103,7 @@ func sign(seed, message []byte, prehashed bool, context string) []byte {
 	signature := make([]byte, SignatureSize)
 	copy(signature, encodedR)
 	copy(signature[57:], scalarBytes(&sum))
-	clear(s)
-	clear(prefix)
+	clear(h)
 	clear(rBytes)
 	return signature
 }
