@@ -99,12 +99,13 @@ type ChangeOptions struct {
 	// after a certification of level 3, added links without an appearance
 	// whose border is given no width, which show nothing.
 	//
-	// Such a link can cover a whole page and lead to any address, and whoever
-	// holds the signed file can add it, with no key. It is listed in
-	// [Signature.Changes] as "a link was added": show that list to a person
-	// before they follow links in the document. A link that runs a script
-	// (also by a javascript, vbscript or data address), has further actions or
-	// another kind of action than going to a place or a URI is refused.
+	// Such a link can cover a whole page and lead to any web or mail address,
+	// and whoever holds the signed file can add it, with no key. It is listed
+	// in [Signature.Changes] as "a link was added": show that list to a person
+	// before they follow links in the document. A link may go to a place in
+	// the document or to an http, https or mailto address written in printable
+	// ASCII without spaces. Any other address (a relative one too), a script,
+	// further actions and other kinds of action are refused.
 	//
 	// An added note, highlight or other markup, which level 3 permits, shows
 	// something that couldn't be checked and needs
@@ -114,7 +115,9 @@ type ChangeOptions struct {
 	// markup is drawn as its appearance says and can cover a whole page.
 	//
 	// An annotation that was there when the document was signed may change
-	// only its dates and name, and may not be deleted, with any option.
+	// only its dates and name, and may not be deleted, with any option. This
+	// is judged on the file as it ends up: a change that a later revision
+	// undoes is accepted.
 	AllowAnnotations bool
 	// AllowUncheckedVisibleContent accepts visible changes that the document
 	// permits but whose looks couldn't be checked: those listed with
@@ -129,7 +132,7 @@ type ChangeOptions struct {
 	// only when a person is shown the list in [Signature.Changes] before
 	// relying on the document.
 	//
-	// It never accepts what the document forbids (certification level, field
+	// Judged on the file as it ends up, it never accepts what the document forbids (certification level, field
 	// locks, read-only fields), a script or an action on an added note, a
 	// change to an annotation that was there, a value of another type than the
 	// field's, a value reached through a parent the form does not list the
@@ -1261,7 +1264,7 @@ func (a *analysis) deleted(n int) {
 // revision and in the file, nil where there is none. It passes a certification
 // of level 3 when it shows nothing before and after. An added note or markup
 // is a change that cannot be checked. An annotation that was there may change
-// only its dates and name, and may not be deleted; an added link that shows
+// only its dates and name in the file as it ends up, and may not be deleted; an added link that shows
 // nothing may only lead somewhere. No option changes that.
 func (a *analysis) annotationChange(n int, what string, was, is *onepdf.Dict) {
 	v := refusedChange
@@ -1305,7 +1308,7 @@ func (a *analysis) onlyDates(was, is *onepdf.Dict) bool {
 
 // plainLink reports whether following a link does no more than lead somewhere:
 // it has a destination, or one URI or GoTo action (ISO 32000-2 12.6), with
-// nothing chained to it and no address that is run as a script.
+// nothing chained to it and no address but a web or mail address.
 func (a *analysis) plainLink(d *onepdf.Dict) bool {
 	if d == nil || d.Has("AA") || d.Has("PA") {
 		return false
@@ -1322,29 +1325,23 @@ func (a *analysis) plainLink(d *onepdf.Dict) bool {
 		return true
 	case "URI":
 		uri, ok := action.Text("URI")
-		return ok && a.charge(len(uri)/64) && !scriptAddress(uri.Text())
+		return ok && a.charge(len(uri)/64) && webAddress(string(uri))
 	}
 	return false
 }
 
-// scriptAddress reports whether a viewer may run the address as code. Spaces
-// and control characters are passed over, as browsers do in a scheme.
-func scriptAddress(uri string) bool {
-	var scheme []byte
-	for i := 0; i < len(uri) && len(scheme) <= len("javascript"); i++ {
-		switch c := uri[i]; {
-		case c <= ' ':
-		case c == ':':
-			switch string(scheme) {
-			case "javascript", "vbscript", "data":
-				return true
-			}
+// webAddress reports whether uri, the bytes of the string as they are, is a web
+// or mail address. ISO 32000-2 12.6.4.8 has a URI in 7-bit ASCII. Anything
+// else is refused, spaces and control characters included, so that no reading
+// of the string, as PDF text or as a browser takes it, finds another scheme.
+func webAddress(uri string) bool {
+	for i := 0; i < len(uri); i++ {
+		if uri[i] <= ' ' || uri[i] > '~' {
 			return false
-		default:
-			scheme = append(scheme, c|0x20)
 		}
 	}
-	return false
+	scheme, _, found := strings.Cut(uri, ":")
+	return found && (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https") || strings.EqualFold(scheme, "mailto"))
 }
 
 // The markup annotations that are notes and marks on a page (ISO 32000-2

@@ -48,9 +48,10 @@
 //
 // [ChangeOptions.AllowFormFilling] adds values for form fields that were empty,
 // and [ChangeOptions.AllowAnnotations] links that show nothing on a document
-// certified with level 3; such a link may lead to any address and is listed as
-// added. An annotation that was there may change only its dates and name, and
-// may not be deleted. The security store, metadata, information and field
+// certified with level 3; such a link may lead to any web or mail address and
+// is listed as added. In the file as it ends up, an annotation that was there
+// may differ only in its dates and name, and may not be deleted; a change that
+// a later revision undoes is accepted. The security store, metadata, information and field
 // appearances may change only in objects that nothing else in the file refers
 // to.
 //

@@ -5,6 +5,7 @@ package pdf_test
 
 import (
 	"bytes"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -86,7 +87,7 @@ func TestAddedLink(t *testing.T) {
 	annotate := pdf.ChangeOptions{AllowAnnotations: true}
 	for _, file := range [][]byte{
 		add(invisibleLink(evil)),
-		add(invisibleLink("/A << /S /URI /URI (page.html?at=data:1) >>")),
+		add(invisibleLink("/A << /S /URI /URI (HTTP://example.org/?at=data:1) >>")),
 		add(invisibleLink("/A << /S /GoTo /D [3 0 R /Fit] >>")),
 		add(invisibleLink("/Dest [3 0 R /Fit]")),
 		add(invisibleLink("/A 91 0 R"), "<< /S /URI /URI 92 0 R >>", "(mailto:a@example.org)"),
@@ -117,6 +118,11 @@ func TestAddedLink(t *testing.T) {
 		"/A << /S /URI /URI ( Java\\tScript:alert\\(1\\)) >>",
 		"/A << /S /URI /URI (data:text/html,x) >>",
 		"/A << /S /URI /URI (vbscript:x) >>",
+		"/A << /S /URI /URI (page.html) >>",
+		"/A << /S /URI /URI (file:///etc/passwd) >>",
+		"/A << /S /URI /URI (https://example.org/a b) >>",
+		"/A << /S /URI /URI <feff006a006100760061007300630072006900700074003a0031> >>",
+		"/A << /S /URI /URI <efbbbf6a6176617363726970743a31> >>",
 	} {
 		never(t, p, add(invisibleLink(entries)))
 	}
@@ -131,6 +137,19 @@ func TestAddedLink(t *testing.T) {
 	}
 	changed[3] = strings.Replace(page, "[", "["+refs, 1)
 	never(t, p, update(signed, "", changed))
+}
+
+// A browser drops leading control bytes before the scheme, and PDF text reads
+// some of them as accents, so an address is taken only as its bytes are.
+func TestScriptAddressControlByte(t *testing.T) {
+	p := newParty(t)
+	signed := p.sign(t, linkPage(""), ades.LevelB, certify3)
+	for b := range 33 {
+		for _, address := range []string{`javascript:app.alert\(1\)`, "https://example.org/"} {
+			uri := fmt.Sprintf("/A << /S /URI /URI (\\%03o%s) >>", b, address)
+			never(t, p, update(signed, "", map[int]string{3: listing(lastBody(signed, "3")), 90: invisibleLink(uri)}))
+		}
+	}
 }
 
 // ISO 32000-2 12.7.5: the value of a field is of its type, filled in for the
