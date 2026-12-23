@@ -19,7 +19,9 @@ func AnyOverlap(x, y []byte) bool {
 		return false
 	}
 	// The address of the first element, not the slice: a slice put into
-	// reflect.ValueOf is allocated on the heap, a pointer is not.
+	// reflect.ValueOf is allocated on the heap, a pointer is not. The arrays
+	// themselves must be on the heap, or a growing stack could move them between
+	// the two reads; passing their address to reflect.ValueOf makes them escape.
 	a, b := reflect.ValueOf(&x[0]).Pointer(), reflect.ValueOf(&y[0]).Pointer()
 	return a < b+uintptr(len(y)) && b < a+uintptr(len(x))
 }
