@@ -21,11 +21,11 @@ import (
 )
 
 // opensslCMS runs "openssl cms" on a message and returns what it writes, or
-// nil without an openssl command.
+// nil without an OpenSSL command that can.
 func opensslCMS(t *testing.T, msg []byte, args ...string) []byte {
 	t.Helper()
-	path, err := exec.LookPath("openssl")
-	if err != nil {
+	path := opensslNeeding(t, 1, 1)
+	if path == "" {
 		return nil
 	}
 	dir := t.TempDir()
