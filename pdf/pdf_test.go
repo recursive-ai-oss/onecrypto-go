@@ -21,6 +21,7 @@ import (
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/pdf"
 	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/tsp"
 	"recursiveai.org/go/onepdf"
 )
@@ -116,10 +117,10 @@ func newParty(t failer) party {
 	must(err)
 	crl, err := ca.Revoke(0)
 	must(err)
-	authority := &tsp.Authority{Certificate: x(tsa.Certificate), Signer: tsa.PrivateKey, Policy: asn1.ObjectIdentifier{1, 2, 3}}
+	authority := &tsp.Authority{Certificate: x(tsa.Certificate), Key: tsa.PrivateKey, TSAPolicy: asn1.ObjectIdentifier{1, 2, 3}}
 	return party{
 		signer: cms.Signer{Key: id.PrivateKey, Certificate: x(id.Certificate)},
-		trust:  ades.VerifyOptions{Roots: []*x509.Certificate{x(ca.Certificate)}, CRLs: [][]byte{crl.Raw}},
+		trust:  ades.VerifyOptions{Roots: []*x509.Certificate{x(ca.Certificate)}, CRLs: []*pkix.CRL{crl}},
 		stamps: ades.TimestamperFunc(func(_ context.Context, h crypto.Hash, digest []byte) ([]byte, error) {
 			q, err := tsp.NewRequest(h, digest, nil)
 			if err != nil {
@@ -129,7 +130,7 @@ func newParty(t failer) party {
 			if err != nil {
 				return nil, err
 			}
-			r, err := tsp.ParseResponse(raw)
+			r, err := tsp.ParseResponse(raw, policy.Limits{})
 			if err != nil {
 				return nil, err
 			}
@@ -181,7 +182,7 @@ func (p party) expect(t testing.TB, file []byte, want string) *pdf.Result {
 	res := p.verify(t, file)
 	if got := describe(res); got != want {
 		for _, s := range res.Signatures {
-			t.Log(s.Field, s.Error, s.Changes)
+			t.Log(s.Field, s.Err, s.Changes)
 		}
 		t.Fatalf("got %q, want %q", got, want)
 	}
@@ -203,7 +204,7 @@ func TestLevels(t *testing.T) {
 		res := p.verify(t, signed)
 		if got := describe(res); !strings.HasPrefix(got, want) {
 			for _, s := range res.Signatures {
-				t.Log(s.Error, s.Changes)
+				t.Log(s.Err, s.Changes)
 			}
 			t.Errorf("level %v: %q", level, got)
 		}
@@ -288,7 +289,7 @@ func TestCertification(t *testing.T) {
 	}
 	if res := p.verify(t, out); !res.AllValid() {
 		for _, s := range res.Signatures {
-			t.Log(s.Error, s.Changes)
+			t.Log(s.Err, s.Changes)
 		}
 		t.Fatal(describe(res))
 	}
@@ -371,8 +372,8 @@ func TestByteRange(t *testing.T) {
 		"huge":    replace(0, r[1], 999999999, 999999999),
 	} {
 		res := p.verify(t, file)
-		if len(res.Signatures) != 1 || res.AllValid() || !errors.Is(res.Signatures[0].Error, onecrypto.ErrFormat) && name != "wider" {
-			t.Errorf("%s: %v", name, res.Signatures[0].Error)
+		if len(res.Signatures) != 1 || res.AllValid() || !errors.Is(res.Signatures[0].Err, onecrypto.ErrFormat) && name != "wider" {
+			t.Errorf("%s: %v", name, res.Signatures[0].Err)
 		}
 	}
 	// Every byte of the signed part and of Contents counts.

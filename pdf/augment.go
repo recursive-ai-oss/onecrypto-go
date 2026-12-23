@@ -118,7 +118,7 @@ func augment(ctx context.Context, file []byte, level ades.Level, o *AugmentOptio
 	}
 	for _, s := range after.result.Signatures {
 		if s.Field == field && !s.Valid() {
-			return nil, fmt.Errorf("%w: the document time-stamp does not verify: %w", ErrTimestamp, s.Error)
+			return nil, fmt.Errorf("%w: the document time-stamp does not verify: %w", ErrTimestamp, s.Err)
 		}
 	}
 	return out, nil

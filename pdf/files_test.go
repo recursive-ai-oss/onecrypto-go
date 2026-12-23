@@ -39,7 +39,7 @@ func (p party) lifecycle(t *testing.T, file []byte, password string) []byte {
 	res, err := pdf.Verify(context.Background(), file, &pdf.VerifyOptions{VerifyOptions: p.trust, Password: password})
 	if err != nil {
 		for _, s := range res.Signatures {
-			t.Log(s.Field, s.Error, s.Changes)
+			t.Log(s.Field, s.Err, s.Changes)
 		}
 		t.Fatal(err)
 	}

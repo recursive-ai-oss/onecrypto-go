@@ -26,7 +26,7 @@ func pdfHooks(password string) *inventory.PDF {
 			for _, s := range result.Signatures {
 				entry := inventory.PDFSignature{DocumentTimestamp: s.DocumentTimestamp}
 				if !s.Valid() {
-					entry.Err = cmp.Or(s.Error, errors.New("the signature did not pass"))
+					entry.Err = cmp.Or(s.Err, errors.New("the signature did not pass"))
 				}
 				if s.Integrity == ades.Passed {
 					entry.Certificate = s.PKIXCertificate
