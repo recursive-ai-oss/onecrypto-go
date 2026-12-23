@@ -4,7 +4,8 @@ package hwkeys
 
 // These tests make keys of their own under names no one else uses, in the
 // current user's software provider, and delete them when each test ends,
-// however it ends. They add no certificate to any store.
+// however it ends. They add no certificate to any store. Those that make a key
+// run only when ONECRYPTO_TEST_CNG=1 asks for them.
 
 import (
 	"bytes"
@@ -19,6 +20,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"os"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +33,9 @@ import (
 // for RSA.
 func makeKey(t *testing.T, algorithm string, bits int) string {
 	t.Helper()
+	if os.Getenv("ONECRYPTO_TEST_CNG") != "1" {
+		t.Skip("set ONECRYPTO_TEST_CNG=1 to run tests that keep keys in the user's provider for their duration")
+	}
 	lib, err := ffi.Open("ncrypt.dll")
 	if err != nil {
 		t.Fatal(err)

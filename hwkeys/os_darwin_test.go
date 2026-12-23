@@ -3,8 +3,9 @@
 package hwkeys
 
 // These tests use keys made in memory, which belong to no keychain, and name a
-// keychain file that does not exist. They read and change no keychain of the
-// user, and nothing they do can show a window.
+// keychain file that does not exist. They change no keychain of the user, and
+// nothing they do can show a window. Those that use a key run only when
+// ONECRYPTO_TEST_KEYCHAIN=1 asks for them.
 
 import (
 	"bytes"
@@ -16,12 +17,41 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/hwkeys/internal/seckey"
 )
+
+// keychainTest skips unless the environment asks for keychain tests, and fails
+// the test if the user's keychain search list or default keychain is not after
+// it what it was before. It only reads them.
+func keychainTest(t *testing.T) {
+	t.Helper()
+	if os.Getenv("ONECRYPTO_TEST_KEYCHAIN") != "1" {
+		t.Skip("set ONECRYPTO_TEST_KEYCHAIN=1 to run tests that use keychain services")
+	}
+	read := func() string {
+		var all []byte
+		for _, command := range []string{"list-keychains", "default-keychain"} {
+			out, err := exec.Command("/usr/bin/security", command, "-d", "user").CombinedOutput()
+			if err != nil {
+				t.Fatalf("security %s: %v", command, err)
+			}
+			all = append(append(all, command+":\n"...), out...)
+		}
+		return string(all)
+	}
+	before := read()
+	t.Cleanup(func() {
+		if after := read(); after != before {
+			t.Errorf("the keychain settings changed\nbefore:\n%safter:\n%s", before, after)
+		}
+	})
+}
 
 func memoryKey(t *testing.T, public crypto.PublicKey, external []byte, isRSA bool) OSKey {
 	t.Helper()
@@ -38,6 +68,7 @@ func memoryKey(t *testing.T, public crypto.PublicKey, external []byte, isRSA boo
 }
 
 func TestSecurityRSA(t *testing.T) {
+	keychainTest(t)
 	private, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +134,7 @@ func TestSecurityRSA(t *testing.T) {
 }
 
 func TestSecurityEC(t *testing.T) {
+	keychainTest(t)
 	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384(), elliptic.P521()} {
 		name := curve.Params().Name
 		private, err := ecdsa.GenerateKey(curve, rand.Reader)
