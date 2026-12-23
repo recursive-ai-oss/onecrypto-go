@@ -39,8 +39,10 @@ type Outcome struct {
 	Certificate     *x509.Certificate
 	PKIXCertificate *pkix.Certificate
 	Chain           ChainStatus
-	// Chains holds the verified path, leaf first.
+	// Chains holds the verified path, leaf first, when crypto/x509 can read
+	// all of it. PKIXChain holds it whatever its keys.
 	Chains     [][]*x509.Certificate
+	PKIXChain  []*pkix.Certificate
 	Revocation RevocationStatus
 	Timestamps []*Timestamp
 	// BestSignatureTime is the earliest time the signature is proven to have
@@ -304,7 +306,7 @@ func (c *examination) readStamp(s *stamp, proof time.Time) error {
 func (c *examination) readToken(s *stamp, a alternative, proof time.Time) error {
 	token, err := c.val.token(a.der, a.input, proof)
 	if token != nil {
-		s.result.Time, s.result.Certificate = token.time, token.signer.x
+		s.result.Time, s.result.Certificate, s.result.PKIXCertificate = token.time, token.signer.x, token.signer.full
 	}
 	if err != nil {
 		return err
@@ -413,9 +415,10 @@ func (c *examination) certificate() {
 	if p.x509Chain != nil {
 		c.out.Chains = [][]*x509.Certificate{p.x509Chain}
 	}
+	c.out.PKIXChain = p.pkixChain()
 	if !c.accepts(p) {
 		if p.revocation == RevocationUnknown {
-			c.out.Chain, c.out.Chains = ChainRevocationUnknown, nil
+			c.out.Chain, c.out.Chains, c.out.PKIXChain = ChainRevocationUnknown, nil, nil
 		}
 		c.fail(Indeterminate, p.sub, p.err)
 	}

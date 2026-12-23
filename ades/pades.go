@@ -400,8 +400,14 @@ func (d *pdfDocument) examineTimestamp(i int, result *PAdESSignature) (*examinat
 	c.out.BestSignatureTime = own.token.time
 	p := c.val.path(c.signer, pathQuery{at: c.proofFor(own), purpose: forTimestamping})
 	c.out.Chain, c.out.Revocation = p.status, p.revocation
-	if p.x509Chain != nil {
-		c.out.Chains = append(c.out.Chains, p.x509Chain)
+	switch {
+	case p.status == ChainTrusted && p.revocation == RevocationUnknown && !c.accepts(p):
+		c.out.Chain = ChainRevocationUnknown
+	case p.status == ChainTrusted:
+		if p.x509Chain != nil {
+			c.out.Chains = append(c.out.Chains, p.x509Chain)
+		}
+		c.out.PKIXChain = p.pkixChain()
 	}
 	return c, nil
 }
@@ -568,7 +574,7 @@ func TimestampPAdES(ctx context.Context, contents []byte, opts *CAdESOptions) ([
 	if err != nil {
 		return nil, err
 	}
-	if len(verify.Roots) > 0 || verify.TrustedLists != nil {
+	if verify.hasRoots() || verify.TrustedLists != nil {
 		if p := c.val.path(t.signer, pathQuery{at: verify.Time, purpose: forTimestamping}); p.status != ChainTrusted || p.revocation == RevocationRevoked {
 			return nil, p.err
 		}

@@ -367,6 +367,9 @@ type SignOptions struct {
 	ContentType asn1.ObjectIdentifier
 	// Certificates are carried in addition to the signers' own and chains.
 	Certificates []*x509.Certificate
+	// PKIXCertificates is Certificates in the form that also holds keys
+	// crypto/x509 cannot; set one of the two.
+	PKIXCertificates []*pkix.Certificate
 	// CRLs are encoded certificate lists to carry.
 	CRLs [][]byte
 	// NoCertificates carries no certificate at all. A reader then needs the

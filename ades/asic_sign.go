@@ -228,7 +228,7 @@ func requestToken(ctx context.Context, opts *AugmentOptions, data []byte) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	if len(o.Roots) > 0 || o.TrustedLists != nil {
+	if o.hasRoots() || o.TrustedLists != nil {
 		if p := c.val.path(t.signer, pathQuery{at: o.Time, purpose: forTimestamping}); p.status != ChainTrusted || p.revocation == RevocationRevoked {
 			return nil, p.err
 		}
@@ -368,7 +368,7 @@ func (a *ASiC) Archive(ctx context.Context, opts *AugmentOptions) error {
 		if err != nil {
 			return err
 		}
-		if len(o.Validation.Roots) > 0 || o.Validation.TrustedLists != nil {
+		if o.Validation.hasRoots() || o.Validation.TrustedLists != nil {
 			if err := next.completeToken(m.Signature, data, &o); err != nil {
 				return err
 			}

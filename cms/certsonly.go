@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 
 	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/pkix"
 )
 
 // CertificatesOnly returns a DER SignedData without content or signers that
@@ -11,8 +12,30 @@ import (
 // (RFC 8551 3.8). crls are encoded CertificateLists. Read it with
 // [ParseSignedData]; verifying it returns [ErrNoSigners].
 func CertificatesOnly(certs []*x509.Certificate, crls [][]byte) ([]byte, error) {
+	raw := make([][]byte, len(certs))
+	for i, c := range certs {
+		if c != nil {
+			raw[i] = c.Raw
+		}
+	}
+	return certificatesOnly(raw, crls)
+}
+
+// PKIXCertificatesOnly is CertificatesOnly for certificates with keys
+// crypto/x509 cannot hold.
+func PKIXCertificatesOnly(certs []*pkix.Certificate, crls [][]byte) ([]byte, error) {
+	raw := make([][]byte, len(certs))
+	for i, c := range certs {
+		if c != nil {
+			raw[i] = c.Raw
+		}
+	}
+	return certificatesOnly(raw, crls)
+}
+
+func certificatesOnly(certs, crls [][]byte) ([]byte, error) {
 	for _, c := range certs {
-		if c == nil || len(c.Raw) == 0 {
+		if len(c) == 0 {
 			return nil, malformed("certificate")
 		}
 	}
@@ -33,7 +56,7 @@ func CertificatesOnly(certs []*x509.Certificate, crls [][]byte) ([]byte, error) 
 				if len(certs) > 0 {
 					b.SetOf(der.ClassContext, 0, func(b *der.Builder) {
 						for _, c := range certs {
-							b.Raw(c.Raw)
+							b.Raw(c)
 						}
 					})
 				}

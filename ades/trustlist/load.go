@@ -26,6 +26,9 @@ type Options struct {
 	// Signers are the certificates the list of lists may be signed with. They
 	// are the root of all trust here. Without one nothing is used.
 	Signers []*x509.Certificate
+	// PKIXSigners is Signers in the form that also holds keys crypto/x509
+	// cannot; set one of the two.
+	PKIXSigners []*pkix.Certificate
 	// Time is the instant at which lists must be current. Zero means now.
 	Time time.Time
 	// Territories limits the national lists loaded to these country codes.
@@ -117,9 +120,19 @@ func Load(ctx context.Context, listOfLists []byte, fetch Fetch, o *Options) (*Se
 
 	s := &Set{}
 	var keys []crypto.PublicKey
+	if len(opts.Signers) > 0 && len(opts.PKIXSigners) > 0 {
+		return nil, formatError("set Signers or PKIXSigners, not both")
+	}
 	for _, c := range opts.Signers {
 		if c != nil {
 			keys = append(keys, c.PublicKey)
+		}
+	}
+	for _, c := range opts.PKIXSigners {
+		if c != nil {
+			if key, err := c.PublicKey.Key(); err == nil {
+				keys = append(keys, key)
+			}
 		}
 	}
 	top, list, err := opts.open(listOfLists, keys)

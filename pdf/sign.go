@@ -92,7 +92,7 @@ func (o *SignOptions) check() error {
 		return fmt.Errorf("%w: Certify is 1, 2 or 3", ErrArgument)
 	case o.Level > ades.LevelB && o.Timestamper == nil:
 		return ErrNoTimestamper
-	case o.Level > ades.LevelT && (o.Validation == nil || len(o.Validation.Roots) == 0 && o.Validation.TrustedLists == nil):
+	case o.Level > ades.LevelT && (o.Validation == nil || len(o.Validation.Roots) == 0 && len(o.Validation.PKIXRoots) == 0 && o.Validation.TrustedLists == nil):
 		return ErrValidationData
 	}
 	return nil

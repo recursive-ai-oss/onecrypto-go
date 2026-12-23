@@ -85,6 +85,7 @@ import (
 	"recursiveai.org/go/onecrypto/ades/trustlist"
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/xmldsig"
@@ -279,6 +280,9 @@ type VerifyOptions struct {
 	// Roots are the trust anchors, for signers and for time-stamping
 	// authorities.
 	Roots []*x509.Certificate
+	// PKIXRoots is Roots in the form that also holds keys crypto/x509 cannot;
+	// set one of the two.
+	PKIXRoots []*pkix.Certificate
 	// TrustedLists, when not nil, is the only source of trust, in place of
 	// Roots: certificates chain to the services that were granted at the time
 	// judged, and each signature is given a Qualification. Time-stamping
@@ -287,6 +291,8 @@ type VerifyOptions struct {
 	// Certificates are untrusted certificates that may be the signer's or
 	// complete a path, besides those in the signature.
 	Certificates []*x509.Certificate
+	// PKIXCertificates is Certificates in the other form; set one of them.
+	PKIXCertificates []*pkix.Certificate
 	// CRLs holds DER revocation lists. These, OCSPResponses, Certificates and
 	// Roots are taken in before anything the signature carries, and do not
 	// share its bounds (up to 4096 of each kind, 256 MiB together). One that

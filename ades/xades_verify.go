@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/xmldsig"
 )
@@ -62,8 +63,10 @@ type Timestamp struct {
 	Warnings []policy.Decision
 	// Time is the time the token states.
 	Time time.Time
-	// Certificate is that of the authority, when the token could be read.
-	Certificate *x509.Certificate
+	// Certificate is that of the authority, when the token could be read and
+	// crypto/x509 can read it. PKIXCertificate holds it whatever its key.
+	Certificate     *x509.Certificate
+	PKIXCertificate *pkix.Certificate
 }
 
 // XAdESSignature is what was found out about one signature.

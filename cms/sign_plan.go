@@ -141,9 +141,18 @@ func carried(signers []Signer, o SignOptions) (certificates, crls [][]byte, err 
 			return nil, nil, errBothForms
 		}
 	}
+	if len(o.Certificates) > 0 && len(o.PKIXCertificates) > 0 {
+		return nil, nil, errBothForms
+	}
 	if !o.NoCertificates {
 		var all [][]byte
 		for _, c := range o.Certificates {
+			if c == nil || len(c.Raw) == 0 {
+				return nil, nil, malformed("certificate")
+			}
+			all = append(all, c.Raw)
+		}
+		for _, c := range o.PKIXCertificates {
 			if c == nil || len(c.Raw) == 0 {
 				return nil, nil, malformed("certificate")
 			}

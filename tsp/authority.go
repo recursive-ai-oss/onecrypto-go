@@ -25,10 +25,15 @@ type Authority struct {
 	// Certificate must carry a critical extended key usage naming
 	// time-stamping alone (RFC 3161 2.3).
 	Certificate *x509.Certificate
-	Key         crypto.Signer
+	// PKIXCertificate is Certificate in the form that also holds keys
+	// crypto/x509 cannot; set one of the two.
+	PKIXCertificate *pkix.Certificate
+	Key             crypto.Signer
 	// Chain travels with the authority's certificate when a request asks for
 	// certificates.
 	Chain []*x509.Certificate
+	// PKIXChain is Chain in the other form; set one of them.
+	PKIXChain []*pkix.Certificate
 	// TSAPolicy is the TSA policy stamped under, required. AcceptedPolicies are
 	// others a request may ask for.
 	TSAPolicy        asn1.ObjectIdentifier
@@ -96,7 +101,10 @@ func (a *Authority) info(request []byte, now time.Time) (info []byte, q *Request
 	case slices.ContainsFunc(q.Extensions, func(x pkix.Extension) bool { return x.Critical }):
 		return nil, q, UnacceptedExtension, nil
 	}
-	c := a.Certificate
+	c, err := a.certificate()
+	if err != nil {
+		return nil, q, SystemFailure, err
+	}
 	if err := usableAuthority(c); err != nil {
 		return nil, q, SystemFailure, err
 	}
@@ -152,7 +160,7 @@ func (a *Authority) info(request []byte, now time.Time) (info []byte, q *Request
 		}
 		if a.IncludeName {
 			b.Explicit(0, func(b *der.Builder) {
-				b.Explicit(4, func(b *der.Builder) { b.Raw(c.RawSubject) })
+				b.Explicit(4, func(b *der.Builder) { b.Raw(c.Subject.Raw) })
 			})
 		}
 	})
@@ -177,20 +185,31 @@ func unsigned(n int) []byte {
 	return b
 }
 
-func usableAuthority(c *x509.Certificate) error {
+func (a *Authority) certificate() (*pkix.Certificate, error) {
+	switch {
+	case a.Certificate != nil && a.PKIXCertificate != nil:
+		return nil, errs.New(errs.ErrFormat, "tsp: set Certificate or PKIXCertificate, not both")
+	case a.Certificate != nil:
+		return pkix.FromX509(a.Certificate)
+	case a.PKIXCertificate != nil && len(a.PKIXCertificate.Raw) > 0:
+		return pkix.ParseCertificate(a.PKIXCertificate.Raw)
+	}
+	return nil, nil
+}
+
+func usableAuthority(c *pkix.Certificate) error {
 	bad := errs.New(errs.ErrPolicy, "tsp: the certificate is not for time-stamping alone (RFC 3161 2.3)")
 	if c == nil {
 		return bad
 	}
-	if len(c.ExtKeyUsage) != 1 || c.ExtKeyUsage[0] != x509.ExtKeyUsageTimeStamping || len(c.UnknownExtKeyUsage) != 0 {
+	usages, err := c.Extensions.ExtendedKeyUsage()
+	if err != nil || len(usages) != 1 || !usages[0].Equal(oidTimeStamping) {
 		return bad
 	}
-	for _, x := range c.Extensions {
-		if x.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 37}) && x.Critical {
-			return nil
-		}
+	if x, ok := c.Extension(asn1.ObjectIdentifier{2, 5, 29, 37}); !ok || !x.Critical {
+		return bad
 	}
-	return bad
+	return nil
 }
 
 func genTime(t time.Time, digits int) string {
@@ -205,9 +224,9 @@ func genTime(t time.Time, digits int) string {
 }
 
 func (a *Authority) signer(q *Request, key crypto.Signer) cms.Signer {
-	s := cms.Signer{Certificate: a.Certificate, Key: key, PSS: a.PSS}
+	s := cms.Signer{Certificate: a.Certificate, PKIXCertificate: a.PKIXCertificate, Key: key, PSS: a.PSS}
 	if q.CertReq {
-		s.Chain = a.Chain
+		s.Chain, s.PKIXChain = a.Chain, a.PKIXChain
 	}
 	return s
 }

@@ -41,6 +41,9 @@ type Signer struct {
 	PKIXCertificate *pkix.Certificate
 	// Chain holds further certificates for KeyInfo.
 	Chain []*x509.Certificate
+	// PKIXChain is Chain in the form that also holds keys crypto/x509 cannot;
+	// set one of the two.
+	PKIXChain []*pkix.Certificate
 	// Hash is the hash of the signature and of the references that name none.
 	// Zero means [cms.DefaultDigest] of the key.
 	Hash crypto.Hash
@@ -423,6 +426,9 @@ func Prepare(d *Document, signer Signer, opts *SignOptions) (*Prepared, error) {
 		w.open("X509Data")
 		list := [][]byte{der}
 		for _, c := range signer.Chain {
+			list = append(list, c.Raw)
+		}
+		for _, c := range signer.PKIXChain {
 			list = append(list, c.Raw)
 		}
 		for _, c := range list {

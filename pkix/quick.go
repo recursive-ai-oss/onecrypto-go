@@ -19,7 +19,8 @@ import (
 // ECDSA P-256 for signing and RSA of 3072 bits for encryption. Anything else is
 // the business of [Authority].
 
-// Identity is a certificate with its private key.
+// Identity is a certificate with its private key. They feed the signers of
+// packages cms and xmldsig as they are, as PKIXCertificate and Key.
 type Identity struct {
 	Certificate *Certificate
 	PrivateKey  crypto.Signer

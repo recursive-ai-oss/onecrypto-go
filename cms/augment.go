@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"recursiveai.org/go/onecrypto/der"
+	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -27,9 +28,12 @@ type Additions struct {
 	// Certificates, CRLs (encoded CertificateLists) and OCSPResponses (encoded
 	// OCSPResponses, carried as RFC 5940 describes) are carried in the message.
 	// Those already there are not repeated. Nothing about them is verified.
-	Certificates  []*x509.Certificate
-	CRLs          [][]byte
-	OCSPResponses [][]byte
+	Certificates []*x509.Certificate
+	// PKIXCertificates is Certificates in the form that also holds keys
+	// crypto/x509 cannot; set one of the two.
+	PKIXCertificates []*pkix.Certificate
+	CRLs             [][]byte
+	OCSPResponses    [][]byte
 }
 
 // Augment adds to a SignedData and returns the new message, as is done to keep
@@ -56,7 +60,16 @@ func Augment(msg []byte, add Additions, limits policy.Limits) ([]byte, error) {
 		}
 		a.signer, a.attributes = add.SignerIndex, add.UnsignedAttributes
 	}
+	if len(add.Certificates) > 0 && len(add.PKIXCertificates) > 0 {
+		return nil, errBothForms
+	}
 	for _, c := range add.Certificates {
+		if c == nil || len(c.Raw) == 0 {
+			return nil, malformed("certificate")
+		}
+		a.certificates = append(a.certificates, c.Raw)
+	}
+	for _, c := range add.PKIXCertificates {
 		if c == nil || len(c.Raw) == 0 {
 			return nil, malformed("certificate")
 		}
