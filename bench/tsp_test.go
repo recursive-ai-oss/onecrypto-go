@@ -48,7 +48,7 @@ type tsaLib struct {
 // its request.
 func tsaLibs(request *tsp.Request) []tsaLib {
 	id := tsaID()
-	authority := &tsp.Authority{Certificate: id.cert, Signer: id.key, Policy: tsaPolicy, Serial: tsp.Counter(1)}
+	authority := &tsp.Authority{Certificate: id.cert, Key: id.key, TSAPolicy: tsaPolicy, Serial: tsp.Counter(1)}
 	serial := big.NewInt(1 << 40)
 	return []tsaLib{
 		{

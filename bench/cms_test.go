@@ -43,7 +43,7 @@ var cmsLibs = []cmsLib{
 			return cms.EncryptBytes(content, []cms.Recipient{{Certificate: to.cert, PKCS1v15: true}}, &cms.EncryptOptions{Cipher: policy.AES256CBC})
 		},
 		decrypt: func(msg []byte, to identity) ([]byte, error) {
-			content, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{Certificate: to.cert, Key: to.key}}, nil)
+			content, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{Certificate: to.cert, Key: to.key}}, &cms.DecryptOptions{AllowUnauthenticated: true})
 			return content, err
 		},
 	},

@@ -27,7 +27,7 @@ type pgpKey struct {
 
 func newPGPKey(name string, typ openpgp.KeyType) pgpKey {
 	cert := must(openpgp.Generate(&openpgp.GenerateOptions{UserIDs: []string{"Bench <bench@example.org>"}, Version: 4, Type: typ}))
-	armored := must(cert.Armored())
+	armored := must(cert.ArmoredSecret())
 	return pgpKey{
 		name:   name,
 		ours:   must(openpgp.ParseCertificates(armored, policy.Limits{})),
@@ -110,7 +110,7 @@ func (k pgpKey) signTheirs(src io.Reader) ([]byte, error) {
 }
 
 func (k pgpKey) verifyOurs(sig []byte, src io.Reader) error {
-	_, err := openpgp.VerifyDetached(bytes.NewReader(sig), src, &openpgp.VerifyOptions{Certificates: k.ours})
+	_, err := openpgp.VerifyDetached(bytes.NewReader(sig), src, &openpgp.VerifyOptions{Signers: k.ours})
 	return err
 }
 

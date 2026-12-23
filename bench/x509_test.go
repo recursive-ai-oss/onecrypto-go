@@ -32,7 +32,7 @@ var chains = sync.OnceValue(func() map[string]chain {
 // validators returns both libraries' path validation of one chain, without
 // revocation, which crypto/x509 does not check.
 func validators(c chain) (mine, other func() error) {
-	parse := func(id identity) *pkix.Certificate { return must(pkix.ParseCertificate(id.cert.Raw)) }
+	parse := func(id identity) *pkix.Certificate { return must(pkix.ParseCertificate(id.cert.Raw, nil)) }
 	options := &validate.Options{
 		Anchors:       validate.Anchors(parse(c.root)),
 		Intermediates: []*pkix.Certificate{parse(c.intermediate)},
@@ -56,7 +56,7 @@ func validators(c chain) (mine, other func() error) {
 
 func TestCertificates(t *testing.T) {
 	for name, c := range chains() {
-		mine, err := pkix.ParseCertificate(c.leaf.cert.Raw)
+		mine, err := pkix.ParseCertificate(c.leaf.cert.Raw, nil)
 		ok(t, name, err)
 		same(t, "signed part", mine.RawTBS, c.leaf.cert.RawTBSCertificate)
 		if mine.SerialNumber.Cmp(c.leaf.cert.SerialNumber) != 0 {
@@ -73,7 +73,7 @@ func BenchmarkCertificates(b *testing.B) {
 		c := chains()[name]
 		raw := c.leaf.cert.Raw
 		versus(b, name+"-parse", len(raw),
-			side{ours, func() error { _, err := pkix.ParseCertificate(raw); return err }},
+			side{ours, func() error { _, err := pkix.ParseCertificate(raw, nil); return err }},
 			side{"stdlib", func() error { _, err := x509.ParseCertificate(raw); return err }},
 		)
 		mine, other := validators(c)
@@ -98,7 +98,7 @@ var pkcs12Names = []string{"ourfile", "gopkcs12file"}
 func TestPKCS12(t *testing.T) {
 	for _, name := range pkcs12Names {
 		file := pkcs12Files()[name]
-		mine, err := pkcs12.Parse(file, []byte(password))
+		mine, err := pkcs12.Parse(file, []byte(password), nil)
 		ok(t, name+" our read", err)
 		key, cert, err := gopkcs12.Decode(file, password)
 		ok(t, name+" go-pkcs12 read", err)
@@ -115,7 +115,7 @@ func BenchmarkPKCS12(b *testing.B) {
 	for _, name := range pkcs12Names {
 		file := pkcs12Files()[name]
 		versus(b, "read-"+name, 0,
-			side{ours, func() error { _, err := pkcs12.Parse(file, []byte(password)); return err }},
+			side{ours, func() error { _, err := pkcs12.Parse(file, []byte(password), nil); return err }},
 			side{"gopkcs12", func() error { _, _, err := gopkcs12.Decode(file, password); return err }},
 		)
 	}
