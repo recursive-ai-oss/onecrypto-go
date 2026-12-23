@@ -12,8 +12,10 @@
 //	// ...
 //	result, err := sshsig.Verify(sig, message, "file", "alice@example.com", signers, nil)
 //
-// Signatures by Ed25519, ECDSA and RSA keys are supported; security key
-// signatures are not.
+// Signatures by Ed25519, ECDSA and RSA keys are made and verified, and those of
+// security keys, in their WebAuthn form too, are verified. As with
+// "ssh-keygen -Y verify", a security key need not have been touched:
+// [Result.Details] says whether it was.
 //
 // This library has not had an independent security audit.
 package sshsig
@@ -29,6 +31,7 @@ import (
 	"crypto/sha512"
 	"encoding/asn1"
 	"encoding/base64"
+	"errors"
 	"io"
 	"math/big"
 	"strings"
@@ -81,8 +84,7 @@ type Signature struct {
 	// Algorithm is the signature algorithm, such as "ssh-ed25519".
 	Algorithm string
 	// Blob is the signature as SSH encodes it: the algorithm and the value.
-	Blob  []byte
-	value []byte
+	Blob []byte
 }
 
 func newHash(name string) (crypto.Hash, bool) {
@@ -137,15 +139,13 @@ func Parse(data []byte) (*Signature, error) {
 	}
 	inner := sshkey.NewReader(s.Blob)
 	algorithm, err1 := inner.Bytes()
-	value, err2 := inner.Bytes()
+	_, err2 := inner.Bytes()
 	if err1 != nil || err2 != nil {
 		return nil, malformed("signature value")
 	}
-	s.Algorithm, s.value = string(algorithm), value
-	if strings.HasPrefix(s.Algorithm, "sk-") {
-		return nil, unsupported("security key signature")
-	}
-	if inner.Len() != 0 {
+	s.Algorithm = string(algorithm)
+	// A security key signature has more after the value, read when verified.
+	if inner.Len() != 0 && !strings.HasPrefix(s.Algorithm, "sk-") && s.Algorithm != sshkey.SignatureWebAuthn {
 		return nil, malformed("signature value")
 	}
 	typ, err := sshkey.NewReader(fields[0]).Bytes()
@@ -153,7 +153,7 @@ func Parse(data []byte) (*Signature, error) {
 		return nil, malformed("public key")
 	}
 	if strings.Contains(string(typ), "-cert-") {
-		if s.Certificate, err = sshkey.ParseCertificate(fields[0]); err != nil {
+		if s.Certificate, err = sshkey.ParseStrictCertificate(fields[0]); err != nil {
 			return nil, err
 		}
 		s.PublicKey = s.Certificate.Key
@@ -241,68 +241,45 @@ func curveHash(bits int) crypto.Hash {
 // A wrong namespace gives an error matching onecrypto.ErrPolicy before the
 // message is read.
 func (s *Signature) VerifySignatureOnly(message io.Reader, namespace string, p *policy.Policy) error {
+	_, err := s.check(message, namespace, p, time.Now())
+	return err
+}
+
+// VerifySignatureDetails is [Signature.VerifySignatureOnly] that also says what
+// verified: for a security key, whether it was touched.
+func (s *Signature) VerifySignatureDetails(message io.Reader, namespace string, p *policy.Policy) (*sshkey.SignatureResult, error) {
 	return s.check(message, namespace, p, time.Now())
 }
 
-func (s *Signature) check(message io.Reader, namespace string, p *policy.Policy, at time.Time) error {
+// algorithms are those an SSH signature may use: PROTOCOL.sshsig 3 rules out
+// "ssh-rsa", and DSA keys are not read here.
+var algorithms = sshkey.SignatureAlgorithms()
+
+func (s *Signature) check(message io.Reader, namespace string, p *policy.Policy, at time.Time) (*sshkey.SignatureResult, error) {
 	if s.PublicKey == nil {
-		return errSignature
+		return nil, errSignature
 	}
 	if namespace == "" || s.Namespace != namespace {
-		return errNamespace
+		return nil, errNamespace
 	}
 	if p == nil {
 		p = stdpolicy.Get()
 	}
-	key := s.PublicKey.Key()
-	if err := p.CheckKey(key, policy.UseVerify, at).Err(); err != nil {
-		return err
+	if err := p.CheckKey(s.PublicKey.Key(), policy.UseVerify, at).Err(); err != nil {
+		return nil, err
+	}
+	if s.Algorithm == sshkey.KeyTypeRSA {
+		return nil, unsupported("RSA signature with SHA-1")
 	}
 	data, err := signedData(message, s.Namespace, s.Reserved, s.HashAlgorithm)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	switch k := key.(type) {
-	case ed25519.PublicKey:
-		if s.Algorithm == sshkey.KeyTypeED25519 && s.PublicKey.Type == sshkey.KeyTypeED25519 && ed25519.Verify(k, data, s.value) {
-			return nil
-		}
-	case *rsa.PublicKey:
-		var h crypto.Hash
-		switch s.Algorithm {
-		case rsaSHA256:
-			h = crypto.SHA256
-		case rsaSHA512:
-			h = crypto.SHA512
-		case sshkey.KeyTypeRSA:
-			return unsupported("RSA signature with SHA-1")
-		default:
-			return errSignature
-		}
-		if s.PublicKey.Type == sshkey.KeyTypeRSA && rsa.VerifyPKCS1v15(k, h, digest(h, data), s.value) == nil {
-			return nil
-		}
-	case *ecdsa.PublicKey:
-		if s.Algorithm != s.PublicKey.Type {
-			return errSignature
-		}
-		r := sshkey.NewReader(s.value)
-		rb, err1 := r.Mpint()
-		sb, err2 := r.Mpint()
-		if err1 != nil || err2 != nil || r.Len() != 0 || len(rb) > 66 || len(sb) > 66 {
-			return errSignature
-		}
-		der, err := asn1.Marshal(ecdsaSignature{new(big.Int).SetBytes(rb), new(big.Int).SetBytes(sb)})
-		if err != nil {
-			return errSignature
-		}
-		if ecdsa.VerifyASN1(k, digest(curveHash(k.Curve.Params().BitSize), data), der) {
-			return nil
-		}
-	default:
-		return unsupported("key type")
+	result, err := s.PublicKey.VerifySignature(data, s.Blob, algorithms, p, at)
+	if errors.Is(err, errs.ErrFormat) || errors.Is(err, errs.ErrTampered) || errors.Is(err, errs.ErrUnsupported) {
+		return nil, errSignature
 	}
-	return errSignature
+	return result, err
 }
 
 type ecdsaSignature struct{ R, S *big.Int }
@@ -411,11 +388,15 @@ func Sign(message io.Reader, signer crypto.Signer, namespace string, opts *SignO
 
 // VerifyOptions controls Verify. A nil *VerifyOptions is the zero value.
 type VerifyOptions struct {
-	// Time is when the signer must have been allowed, and any certificate
-	// valid. Zero means now. A signature carries no time of its own.
+	// Time is when the signer must have been allowed, any certificate valid and
+	// the algorithms acceptable to the policy. Zero means now. A signature
+	// carries no time of its own.
 	Time time.Time
 	// Policy judges the keys. Nil means policy.Standard.
 	Policy *policy.Policy
+	// Revoked, when set, refuses a key or certificate that the list revokes,
+	// with an error matching [sshkey.ErrRevoked].
+	Revoked *sshkey.RevocationList
 }
 
 // Result describes a signature that verified.
@@ -423,6 +404,8 @@ type Result struct {
 	Signature *Signature
 	// Signer is the line of the allowed signers that accepted it.
 	Signer *AllowedSigner
+	// Details says what verified: for a security key, whether it was touched.
+	Details *sshkey.SignatureResult
 }
 
 // Verify checks that signature is over message, for namespace, and that signers
@@ -444,7 +427,8 @@ func Verify(signature []byte, message io.Reader, namespace, identity string, sig
 	if err != nil {
 		return nil, err
 	}
-	if err := s.check(message, namespace, opts.Policy, at); err != nil {
+	details, err := s.check(message, namespace, opts.Policy, at)
+	if err != nil {
 		return nil, err
 	}
 	if signers == nil {
@@ -454,5 +438,15 @@ func Verify(signature []byte, message io.Reader, namespace, identity string, sig
 	if err != nil {
 		return nil, err
 	}
-	return &Result{Signature: s, Signer: signer}, nil
+	if opts.Revoked != nil {
+		if s.Certificate != nil {
+			err = opts.Revoked.CheckCertificate(s.Certificate)
+		} else {
+			err = opts.Revoked.Check(s.PublicKey)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &Result{Signature: s, Signer: signer, Details: details}, nil
 }

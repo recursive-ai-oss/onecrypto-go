@@ -3,17 +3,12 @@ package sshkey
 import (
 	"bytes"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/sha512"
-	"math/big"
+	"errors"
 	"strings"
 	"time"
 
-	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 const (
@@ -47,8 +42,15 @@ type Certificate struct {
 
 	Serial uint64
 	// CertType is UserCertificate or HostCertificate.
-	CertType   uint32
-	KeyID      string
+	CertType uint32
+	// KeyID is free text, not necessarily UTF-8.
+	KeyID string
+	// Principals are the user or host names the certificate is for.
+	//
+	// WARNING: an empty list does not mean nobody. It means the certificate is
+	// valid for EVERY name (PROTOCOL.certkeys). A check that only looks for
+	// unwanted entries passes such a certificate: require that the name you
+	// expect is in the list, or decide explicitly what an empty list means.
 	Principals []string
 	// ValidAfter and ValidBefore are Unix seconds. The greatest uint64 as
 	// ValidBefore means no end.
@@ -65,6 +67,9 @@ type Certificate struct {
 	Comment string
 
 	signed []byte
+	// signature is the whole signature field, which for a security key holds
+	// more than Signature.
+	signature []byte
 }
 
 // ValidAt reports whether t lies in the validity period. It says nothing about
@@ -77,8 +82,18 @@ func (c *Certificate) ValidAt(t time.Time) bool {
 	return uint64(u) >= c.ValidAfter && uint64(u) < c.ValidBefore
 }
 
-// ParseCertificate reads the wire encoding of an OpenSSH certificate.
+// ParseCertificate reads the wire encoding of an OpenSSH certificate. See
+// [ParseStrictCertificate] for one that is about to be relied on, whose rules
+// also apply here to a certificate signed through WebAuthn. An empty list of
+// principals means every name: see [Certificate.Principals].
 func ParseCertificate(blob []byte) (*Certificate, error) {
+	return parseCertificate(blob, parseOptions{})
+}
+
+// parseOptions says what a parse reads beyond ParseCertificate.
+type parseOptions struct{ dsa bool }
+
+func parseCertificate(blob []byte, o parseOptions) (*Certificate, error) {
 	bad := malformed("certificate")
 	if len(blob) > maxCertSize {
 		return nil, errs.New(errs.ErrLimit, "sshkey: certificate too large")
@@ -102,7 +117,13 @@ func ParseCertificate(blob []byte) (*Certificate, error) {
 		return nil, bad
 	}
 	start := len(blob) - r.Len()
-	key, app, err := publicFields(r, plain)
+	var key crypto.PublicKey
+	var app string
+	if plain == KeyTypeDSA && o.dsa {
+		key, err = dsaPublic(r)
+	} else {
+		key, app, err = publicFields(r, plain)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -154,9 +175,10 @@ func ParseCertificate(blob []byte) (*Certificate, error) {
 	if c.Extensions, err = options(extensions); err != nil {
 		return nil, err
 	}
-	if c.SignatureKey, err = ParsePublicKey(signer); err != nil {
+	if c.SignatureKey, err = parseSigner(signer, o); err != nil {
 		return nil, err
 	}
+	c.signature = signature
 	s := NewReader(signature)
 	if c.SignatureAlgorithm, err = s.text(); err != nil {
 		return nil, bad
@@ -165,8 +187,16 @@ func ParseCertificate(blob []byte) (*Certificate, error) {
 		return nil, bad
 	}
 	// A security key signature has its flags and counter after the value.
-	if s.Len() != 0 && !strings.HasPrefix(c.SignatureAlgorithm, "sk-") {
+	if s.Len() != 0 && !strings.HasPrefix(c.SignatureAlgorithm, "sk-") &&
+		c.SignatureAlgorithm != SignatureWebAuthn {
 		return nil, bad
+	}
+	// A WebAuthn signature is read only on a certificate that passes the strict
+	// rules.
+	if c.SignatureAlgorithm == SignatureWebAuthn {
+		if err := c.checkStrict(); err != nil {
+			return nil, err
+		}
 	}
 	return c, nil
 }
@@ -209,83 +239,44 @@ var errSignature = errs.New(errs.ErrTampered, "sshkey: certificate signature doe
 // VerifySignature checks the signature of the certificate with the key it
 // names. A nil result does not mean the certificate is to be trusted: the
 // caller decides whether SignatureKey is an authority it trusts, and checks
-// the validity period, the type, the principals and the critical options.
+// the validity period, the type, the principals (an empty list means every
+// name), the critical options and whether it is revoked ([RevocationList]).
 //
-// Ed25519, ECDSA and RSA with SHA-256 or SHA-512 signatures are verified. SHA-1
-// ("ssh-rsa") and security key signatures give an error matching
-// onecrypto.ErrUnsupported.
+// The algorithms of [SignatureAlgorithms] are verified, those of security keys
+// included, without requiring that a security key was touched;
+// [Certificate.VerifySignatureUnder] tells. policy.Standard judges the key of
+// the authority at the present time.
+//
+// The certificate is also held to the rules of [ParseStrictCertificate]: at
+// most 256 principals, no NUL in the key id, and principals, option names,
+// force-command and source-address that are UTF-8 without a NUL.
+//
+// Damaged encoding gives an error matching onecrypto.ErrFormat, and a
+// signature that does not verify onecrypto.ErrTampered. SHA-1 ("ssh-rsa") and
+// unknown algorithms give onecrypto.ErrUnsupported, too many principals
+// onecrypto.ErrLimit, and a key the policy rejects onecrypto.ErrPolicy.
 func (c *Certificate) VerifySignature() error {
-	ca := c.SignatureKey
-	if ca == nil || c.signed == nil {
-		return errSignature
-	}
-	switch ca.Type {
-	case KeyTypeSKED25519, KeyTypeSKECDSA:
-		return unsupported("certificate signature by a security key")
-	}
-	var hash crypto.Hash
-	switch a := c.SignatureAlgorithm; {
-	case a == "rsa-sha2-256" && ca.Type == KeyTypeRSA:
-		hash = crypto.SHA256
-	case a == "rsa-sha2-512" && ca.Type == KeyTypeRSA:
-		hash = crypto.SHA512
-	case a == KeyTypeRSA && ca.Type == KeyTypeRSA:
+	if c.SignatureKey != nil && c.SignatureAlgorithm == KeyTypeRSA && c.SignatureKey.Type == KeyTypeRSA {
 		return unsupported("certificate signature with SHA-1")
-	case a == ca.Type && ca.Type != KeyTypeRSA:
-	default:
+	}
+	_, err := c.VerifySignatureUnder(SignatureAlgorithms(), nil, time.Time{})
+	if errors.Is(err, errs.ErrTampered) {
 		return errSignature
 	}
-	switch k := ca.key.(type) {
-	case *rsa.PublicKey:
-		var digest []byte
-		if hash == crypto.SHA256 {
-			d := sha256.Sum256(c.signed)
-			digest = d[:]
-		} else {
-			d := sha512.Sum512(c.signed)
-			digest = d[:]
-		}
-		if rsa.VerifyPKCS1v15(k, hash, digest, c.Signature) != nil {
-			return errSignature
-		}
-	case ed25519.PublicKey:
-		if !ed25519.Verify(k, c.signed, c.Signature) {
-			return errSignature
-		}
-	case *ecdsa.PublicKey:
-		r := NewReader(c.Signature)
-		rb, err1 := r.Mpint()
-		sb, err2 := r.Mpint()
-		if err1 != nil || err2 != nil || r.Len() != 0 || len(rb) > 66 || len(sb) > 66 {
-			return errSignature
-		}
-		var sig der.Builder
-		sig.Sequence(func(b *der.Builder) {
-			b.BigInt(new(big.Int).SetBytes(rb))
-			b.BigInt(new(big.Int).SetBytes(sb))
-		})
-		encoded, err := sig.Bytes()
-		if err != nil {
-			return errSignature
-		}
-		// RFC 5656 6.2.1: the hash is chosen by the size of the curve.
-		var digest []byte
-		switch bits := k.Curve.Params().BitSize; {
-		case bits <= 256:
-			d := sha256.Sum256(c.signed)
-			digest = d[:]
-		case bits <= 384:
-			d := sha512.Sum384(c.signed)
-			digest = d[:]
-		default:
-			d := sha512.Sum512(c.signed)
-			digest = d[:]
-		}
-		if !ecdsa.VerifyASN1(k, digest, encoded) {
-			return errSignature
-		}
-	default:
-		return errSignature
+	return err
+}
+
+// VerifySignatureUnder is [Certificate.VerifySignature] with the algorithms,
+// the policy and the reference time of the caller, as in
+// [PublicKey.VerifySignature], and it says what a security key reported. The
+// certificate must have been parsed or issued here: changes to its exported
+// fields are not what was signed.
+func (c *Certificate) VerifySignatureUnder(algorithms []string, p *policy.Policy, at time.Time) (*SignatureResult, error) {
+	if c.SignatureKey == nil || c.signed == nil {
+		return nil, errSignature
 	}
-	return nil
+	if err := c.checkStrict(); err != nil {
+		return nil, err
+	}
+	return c.SignatureKey.VerifySignature(c.signed, c.signature, algorithms, p, at)
 }

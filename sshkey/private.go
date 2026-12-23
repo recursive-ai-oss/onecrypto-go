@@ -5,6 +5,8 @@ import (
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
+	//lint:ignore SA1019 legacy DSA keys are read, never made
+	"crypto/dsa"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -98,7 +100,7 @@ type envelope struct {
 	kdfOptions, private, tag []byte
 }
 
-func readEnvelope(data []byte) (envelope, error) {
+func readEnvelope(data []byte, parsePublic func([]byte) (*PublicKey, error)) (envelope, error) {
 	var v envelope
 	if len(data) > maxPrivateSize {
 		return v, errs.New(errs.ErrLimit, "sshkey: private key file too large")
@@ -140,7 +142,7 @@ func readEnvelope(data []byte) (envelope, error) {
 	if err != nil {
 		return v, err
 	}
-	if v.PublicKey, err = ParsePublicKey(public); err != nil {
+	if v.PublicKey, err = parsePublic(public); err != nil {
 		return v, err
 	}
 	c, ok := cipherByName(v.Cipher)
@@ -172,7 +174,7 @@ func readEnvelope(data []byte) (envelope, error) {
 // Inspect reads the cipher and the public key of a private key file without
 // its passphrase.
 func Inspect(data []byte) (*Header, error) {
-	v, err := readEnvelope(data)
+	v, err := readEnvelope(data, ParsePublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +192,7 @@ func Inspect(data []byte) (*Header, error) {
 // The limits bound the work of the key derivation; the zero value means the
 // defaults.
 func ParsePrivateKey(data, passphrase []byte, limits policy.Limits) (*PrivateKey, error) {
-	v, err := readEnvelope(data)
+	v, err := readEnvelope(data, ParsePublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -207,14 +209,24 @@ func ParsePrivateKey(data, passphrase []byte, limits policy.Limits) (*PrivateKey
 	if err != nil && encrypted {
 		return nil, pbe.ErrDecrypt
 	}
-	if c, _ := cipherByName(v.Cipher); err == nil && c.cbc {
-		algorithm := map[int]policy.Algorithm{16: policy.AES128CBC, 24: policy.AES192CBC, 32: policy.AES256CBC}[c.key]
-		var p *policy.Policy
-		if d := p.Check(algorithm, policy.UseDecrypt, time.Time{}); d.Verdict != policy.Accepted {
-			k.Warnings = append(k.Warnings, d)
-		}
+	if err == nil {
+		k.Warnings = protectionWarnings(v.Cipher)
 	}
 	return k, err
+}
+
+// protectionWarnings says what is legacy in the cipher of a private key file.
+func protectionWarnings(name string) []policy.Decision {
+	c, _ := cipherByName(name)
+	if !c.cbc {
+		return nil
+	}
+	algorithm := map[int]policy.Algorithm{16: policy.AES128CBC, 24: policy.AES192CBC, 32: policy.AES256CBC}[c.key]
+	var p *policy.Policy
+	if d := p.Check(algorithm, policy.UseDecrypt, time.Time{}); d.Verdict != policy.Accepted {
+		return []policy.Decision{d}
+	}
+	return nil
 }
 
 func decryptSection(limits policy.Limits, v envelope, passphrase []byte) ([]byte, error) {
@@ -369,6 +381,22 @@ func readPrivate(plain []byte, h Header) (*PrivateKey, error) {
 		curve, point := field(), field()
 		public = AppendString(AppendString(public, curve), point)
 		securityKey()
+	case KeyTypeDSA:
+		// Only ParseDSAPrivateKey reads an envelope with a public key of this
+		// type.
+		p, q, g, y, x := mp(), mp(), mp(), mp(), mp()
+		if err != nil || len(x) == 0 || len(x) > 20 {
+			return nil, bad
+		}
+		for _, v := range [][]byte{p, q, g, y} {
+			public = AppendMpint(public, v)
+		}
+		// The public numbers must be those outside, which are checked.
+		pub, ok := h.PublicKey.key.(*dsa.PublicKey)
+		if !ok {
+			return nil, bad
+		}
+		k.Key = &dsa.PrivateKey{PublicKey: *pub, X: new(big.Int).SetBytes(x)}
 	default:
 		return nil, bad
 	}
