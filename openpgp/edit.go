@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -24,7 +25,7 @@ func editDefaults(opts *EditOptions) EditOptions {
 		o = *opts
 	}
 	if o.Policy == nil {
-		o.Policy = policy.Standard()
+		o.Policy = stdpolicy.Get()
 	}
 	if o.Time.IsZero() {
 		o.Time = time.Now()

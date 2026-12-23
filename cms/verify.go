@@ -16,6 +16,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
@@ -309,7 +310,7 @@ func newVerifier(opts *VerifyOptions) *verifier {
 	}
 	v.policy = v.opts.Policy
 	if v.policy == nil {
-		v.policy = policy.Standard()
+		v.policy = stdpolicy.Get()
 	}
 	v.limits = v.policy.Limits.WithDefaults()
 	v.direct = v.limits.MaxContentSize

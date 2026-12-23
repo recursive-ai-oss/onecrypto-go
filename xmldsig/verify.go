@@ -17,6 +17,7 @@ import (
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/internal/trust"
 	"recursiveai.org/go/onecrypto/internal/xmltree"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -409,7 +410,7 @@ func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, 
 	}
 	v.policy = v.opts.Policy
 	if v.policy == nil {
-		v.policy = policy.Standard()
+		v.policy = stdpolicy.Get()
 	}
 	v.at = v.opts.Time
 	if v.at.IsZero() {

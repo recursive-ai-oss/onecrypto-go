@@ -37,6 +37,7 @@ import (
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/msgsign"
 	"recursiveai.org/go/onecrypto/internal/sigcheck"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/sshkey"
 )
@@ -251,7 +252,7 @@ func (s *Signature) check(message io.Reader, namespace string, p *policy.Policy,
 		return errNamespace
 	}
 	if p == nil {
-		p = policy.Standard()
+		p = stdpolicy.Get()
 	}
 	key := s.PublicKey.Key()
 	if err := p.CheckKey(key, policy.UseVerify, at).Err(); err != nil {
@@ -347,7 +348,7 @@ func Sign(message io.Reader, signer crypto.Signer, namespace string, opts *SignO
 	}
 	p := opts.Policy
 	if p == nil {
-		p = policy.Standard()
+		p = stdpolicy.Get()
 	}
 	if err := p.CheckKey(public, policy.UseSign, time.Now()).Err(); err != nil {
 		return nil, err

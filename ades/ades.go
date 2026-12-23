@@ -85,6 +85,7 @@ import (
 	"recursiveai.org/go/onecrypto/ades/trustlist"
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
@@ -408,7 +409,7 @@ func (o *VerifyOptions) clone() VerifyOptions {
 		c = *o
 	}
 	if c.Policy == nil {
-		c.Policy = policy.Standard()
+		c.Policy = stdpolicy.Get()
 	}
 	if c.Time.IsZero() {
 		c.Time = time.Now()

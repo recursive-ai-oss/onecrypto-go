@@ -73,13 +73,26 @@ func tooMany(what string) error { return errs.New(errs.ErrLimit, "pkix: too many
 // them. Unlike der.Element.Children it stops at the bound before it has built
 // the whole list.
 func fields(e der.Element, max int, what string) ([]der.Element, error) {
+	// Gather them on the stack and allocate the result once, at its size.
+	var room [12]der.Element
+	f, err := appendFields(room[:0], e, max, what)
+	if err != nil || len(f) == 0 {
+		return nil, err
+	}
+	out := make([]der.Element, len(f))
+	copy(out, f)
+	return out, nil
+}
+
+// appendFields is fields into out, which is empty. A caller that keeps none of
+// the result gives it an array of its own and allocates nothing.
+func appendFields(out []der.Element, e der.Element, max int, what string) ([]der.Element, error) {
 	if !e.Constructed {
 		return nil, malformed(what)
 	}
 	// The header walk of an indefinite length is bounded by the octets there
 	// are, so that a long list in BER can be read.
 	options := der.Options{MaxDepth: parseOptions.MaxDepth, MaxElements: len(e.Content) + 1}
-	var out []der.Element
 	for b := e.Content; len(b) > 0; {
 		c, rest, err := options.Parse(b)
 		if err != nil {
@@ -104,10 +117,22 @@ func items(e der.Element, max int, what string) ([]der.Element, error) {
 // sequence is fields of an element that must be a SEQUENCE of min to max
 // elements, a fixed structure.
 func sequence(e der.Element, min, max int, what string) ([]der.Element, error) {
+	var room [12]der.Element
+	f, err := sequenceIn(room[:0], e, min, max, what)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]der.Element, len(f))
+	copy(out, f)
+	return out, nil
+}
+
+// sequenceIn is sequence into out, as appendFields is fields.
+func sequenceIn(out []der.Element, e der.Element, min, max int, what string) ([]der.Element, error) {
 	if !e.IsUniversal(der.TagSequence) {
 		return nil, malformed(what)
 	}
-	f, err := fields(e, max, what)
+	f, err := appendFields(out, e, max, what)
 	if errors.Is(err, errs.ErrLimit) && max < 16 {
 		// A fixed structure with extra fields is malformed, not large.
 		return nil, malformed(what)
@@ -148,7 +173,8 @@ func decodeCopy(data []byte, max int, what string) (der.Element, error) {
 
 // signed splits the outer SEQUENCE of a signed structure.
 func signed(e der.Element, what string) (tbs der.Element, alg AlgorithmIdentifier, sig []byte, err error) {
-	f, err := sequence(e, 3, 3, what)
+	var room [3]der.Element
+	f, err := sequenceIn(room[:0], e, 3, 3, what)
 	if err != nil {
 		return
 	}

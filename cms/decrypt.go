@@ -29,6 +29,7 @@ import (
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/gcm"
 	"recursiveai.org/go/onecrypto/internal/keyapi"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -222,7 +223,7 @@ func newDecryption(opts *DecryptOptions) *decryption {
 	}
 	d.policy = d.opts.Policy
 	if d.policy == nil {
-		d.policy = policy.Standard()
+		d.policy = stdpolicy.Get()
 	}
 	d.limits = d.policy.Limits.WithDefaults()
 	return d

@@ -20,6 +20,7 @@ import (
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/msgsign"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/internal/xmltree"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
@@ -384,7 +385,7 @@ func Prepare(d *Document, signer Signer, opts *SignOptions) (*Prepared, error) {
 		o = *opts
 	}
 	if o.Policy == nil {
-		o.Policy = policy.Standard()
+		o.Policy = stdpolicy.Get()
 	}
 	if o.CanonicalizationMethod == "" {
 		o.CanonicalizationMethod = ExclusiveC14N
@@ -778,7 +779,7 @@ func ParsePrepared(data []byte, limits Limits) (*Prepared, error) {
 	if !isDS(n, "Signature") {
 		return nil, bad
 	}
-	v := &verifier{limits: d.limits, policy: policy.Standard()}
+	v := &verifier{limits: d.limits, policy: stdpolicy.Get()}
 	sig, e := v.parseSignature(n)
 	if e != nil {
 		return nil, e.err

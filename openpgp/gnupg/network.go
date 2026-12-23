@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/openpgp"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
@@ -129,7 +130,7 @@ func NewNetwork(certs openpgp.Keyring, opts *NetworkOptions) (*Network, error) {
 		o = *opts
 	}
 	if o.Policy == nil {
-		o.Policy = policy.Standard()
+		o.Policy = stdpolicy.Get()
 	}
 	if o.Time.IsZero() {
 		o.Time = time.Now()

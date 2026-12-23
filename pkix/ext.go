@@ -35,6 +35,22 @@ func (x Extensions) Find(id asn1.ObjectIdentifier) (Extension, bool) {
 
 // Duplicates returns the identifiers that occur more than once.
 func (x Extensions) Duplicates() []asn1.ObjectIdentifier {
+	// A certificate has few extensions: comparing them allocates nothing.
+	if len(x) <= 32 {
+		var out []asn1.ObjectIdentifier
+		for i, e := range x {
+			before := 0
+			for _, p := range x[:i] {
+				if p.ID.Equal(e.ID) {
+					before++
+				}
+			}
+			if before == 1 {
+				out = append(out, e.ID)
+			}
+		}
+		return out
+	}
 	count := make(map[string]int, len(x))
 	var out []asn1.ObjectIdentifier
 	for _, e := range x {

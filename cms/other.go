@@ -14,6 +14,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -222,7 +223,7 @@ func Decompress(w io.Writer, msg io.Reader, opts *DecompressOptions) (asn1.Objec
 		p = opts.Policy
 	}
 	if p == nil {
-		p = policy.Standard()
+		p = stdpolicy.Get()
 	}
 	l := p.Limits.WithDefaults()
 	r, err := openClear(msg, l, OIDCompressedData, false)
@@ -383,7 +384,7 @@ func VerifyDigestDetached(msg, content io.Reader, opts *VerifyDigestOptions) (*D
 
 func verifyDigest(w io.Writer, msg, detached io.Reader, p *policy.Policy) (*DigestResult, error) {
 	if p == nil {
-		p = policy.Standard()
+		p = stdpolicy.Get()
 	}
 	r, err := openClear(msg, p.Limits.WithDefaults(), OIDDigestedData, detached != nil)
 	if err != nil {

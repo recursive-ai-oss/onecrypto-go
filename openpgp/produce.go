@@ -20,6 +20,7 @@ import (
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/msgsign"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/slhdsa"
@@ -306,7 +307,7 @@ func signOptions(opts *SignOptions) SignOptions {
 		o = *opts
 	}
 	if o.Policy == nil {
-		o.Policy = policy.Standard()
+		o.Policy = stdpolicy.Get()
 	}
 	if o.Time.IsZero() {
 		o.Time = time.Now()

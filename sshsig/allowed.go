@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/sshkey"
 )
@@ -244,7 +245,7 @@ func (e *AllowedSigner) names(s *Signature) bool {
 // signatures, so any one refuses it.
 func certificateValid(c *sshkey.Certificate, at time.Time, p *policy.Policy) error {
 	if p == nil {
-		p = policy.Standard()
+		p = stdpolicy.Get()
 	}
 	if err := p.CheckKey(c.SignatureKey.Key(), policy.UseVerify, at).Err(); err != nil {
 		return err

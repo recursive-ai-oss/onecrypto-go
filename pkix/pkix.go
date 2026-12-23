@@ -27,6 +27,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -152,7 +153,8 @@ func (o ParseOptions) name(e der.Element) (Name, error) {
 // rdnOf reads the content of a relative distinguished name of at most max
 // attributes, under whatever tag it carries.
 func rdnOf(e der.Element, max int) (RDN, error) {
-	atvs, err := fields(e, max, "name")
+	var room [2]der.Element
+	atvs, err := appendFields(room[:0], e, max, "name")
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +163,8 @@ func rdnOf(e der.Element, max int) (RDN, error) {
 	}
 	rdn := make(RDN, 0, len(atvs))
 	for _, a := range atvs {
-		f, err := sequence(a, 2, 2, "name")
+		var room [2]der.Element
+		f, err := sequenceIn(room[:0], a, 2, 2, "name")
 		if err != nil {
 			return nil, err
 		}
@@ -273,17 +276,17 @@ func ParsePublicKeyInfo(data []byte) (PublicKeyInfo, error) {
 
 func publicKeyOf(e der.Element) (PublicKeyInfo, error) {
 	p := PublicKeyInfo{Raw: e.Raw}
-	bad := malformed("public key")
+	bad := func() error { return malformed("public key") }
 	f, err := e.ChildrenMax(2)
 	if !e.IsUniversal(der.TagSequence) || err != nil || len(f) != 2 || !f[1].IsUniversal(der.TagBitString) {
-		return PublicKeyInfo{}, bad
+		return PublicKeyInfo{}, bad()
 	}
 	if p.Algorithm, err = ParseAlgorithmIdentifier(f[0]); err != nil {
 		return PublicKeyInfo{}, err
 	}
 	bits, unused, err := f[1].BitString()
 	if err != nil || unused != 0 {
-		return PublicKeyInfo{}, bad
+		return PublicKeyInfo{}, bad()
 	}
 	p.PublicKey = bits
 	return p, nil
@@ -517,24 +520,25 @@ func (o ParseOptions) parseCertificate(data []byte) (*Certificate, error) {
 		return nil, err
 	}
 	c := &Certificate{Raw: e.Raw, RawTBS: tbs.Raw, Version: 1, SignatureAlgorithm: alg, Signature: sig}
-	f, err := sequence(tbs, 6, 10, what)
+	var room [10]der.Element
+	f, err := sequenceIn(room[:0], tbs, 6, 10, what)
 	if err != nil {
 		return nil, err
 	}
-	bad := malformed(what)
+	bad := func() error { return malformed(what) }
 	if f[0].IsContext(0) {
 		v, err := f[0].Explicit()
 		if err != nil || !v.IsUniversal(der.TagInteger) {
-			return nil, bad
+			return nil, bad()
 		}
 		n, err := v.Int64()
 		if err != nil || n < 0 || n > 2 {
-			return nil, bad
+			return nil, bad()
 		}
 		c.Version, f = int(n)+1, f[1:]
 	}
 	if len(f) < 6 || !f[0].IsUniversal(der.TagInteger) {
-		return nil, bad
+		return nil, bad()
 	}
 	if c.SerialNumber, err = f[0].BigInt(); err != nil {
 		return nil, derError(what, err)
@@ -543,7 +547,7 @@ func (o ParseOptions) parseCertificate(data []byte) (*Certificate, error) {
 	// one, or the outer one is not covered by the signature.
 	inner, err := ParseAlgorithmIdentifier(f[1])
 	if err != nil || !inner.Equal(c.SignatureAlgorithm) {
-		return nil, bad
+		return nil, bad()
 	}
 	if c.Issuer, err = o.name(f[2]); err != nil {
 		return nil, err
@@ -553,10 +557,10 @@ func (o ParseOptions) parseCertificate(data []byte) (*Certificate, error) {
 		return nil, err
 	}
 	if c.NotBefore, err = validity[0].Time(); err != nil {
-		return nil, bad
+		return nil, bad()
 	}
 	if c.NotAfter, err = validity[1].Time(); err != nil {
-		return nil, bad
+		return nil, bad()
 	}
 	if c.Subject, err = o.name(f[4]); err != nil {
 		return nil, err
@@ -568,7 +572,7 @@ func (o ParseOptions) parseCertificate(data []byte) (*Certificate, error) {
 	last := uint32(0)
 	for _, x := range f[6:] {
 		if x.Class != der.ClassContext || x.Tag <= last || x.Tag > 3 {
-			return nil, bad
+			return nil, bad()
 		}
 		last = x.Tag
 		if x.Tag == 3 {
@@ -579,7 +583,7 @@ func (o ParseOptions) parseCertificate(data []byte) (*Certificate, error) {
 		}
 		bits, unused, err := x.BitString()
 		if err != nil {
-			return nil, bad
+			return nil, bad()
 		}
 		id := &asn1.BitString{Bytes: bits, BitLength: 8*len(bits) - unused}
 		if x.Tag == 1 {
@@ -607,29 +611,40 @@ func (o ParseOptions) extensions(seq der.Element) (Extensions, error) {
 		return nil, err
 	}
 	out := make(Extensions, 0, len(list))
-	seen := make(map[string]bool, len(list))
+	var seen map[string]bool
+	if len(list) > 32 {
+		seen = make(map[string]bool, len(list))
+	}
 	for _, item := range list {
-		f, err := sequence(item, 2, 3, what)
+		var room [3]der.Element
+		f, err := sequenceIn(room[:0], item, 2, 3, what)
 		if err != nil {
 			return nil, err
 		}
-		bad := malformed(what)
+		bad := func() error { return malformed(what) }
 		var x Extension
 		if x.ID, err = oidOf(f[0]); err != nil {
-			return nil, bad
+			return nil, bad()
 		}
 		// RFC 5280 4.2: at most one instance of an extension.
-		key := x.ID.String()
-		if seen[key] && !o.KeepDuplicateExtensions {
-			return nil, malformed("extensions: " + key + " occurs twice")
+		if !o.KeepDuplicateExtensions {
+			var again bool
+			if seen == nil {
+				again = slices.ContainsFunc(out, func(y Extension) bool { return y.ID.Equal(x.ID) })
+			} else {
+				key := x.ID.String()
+				again, seen[key] = seen[key], true
+			}
+			if again {
+				return nil, malformed("extensions: " + x.ID.String() + " occurs twice")
+			}
 		}
-		seen[key] = true
 		if len(f) == 3 {
 			if !f[1].IsUniversal(der.TagBoolean) {
-				return nil, bad
+				return nil, bad()
 			}
 			if x.Critical, err = f[1].Bool(); err != nil {
-				return nil, bad
+				return nil, bad()
 			}
 		}
 		if x.Value, err = octetsOf(f[len(f)-1], what); err != nil {
