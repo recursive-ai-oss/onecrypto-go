@@ -80,7 +80,9 @@ type RecipientKey struct {
 	// can have one CBC message decrypted by two processes, or before and after
 	// a restart, and learns whether each attempt failed, then learns whether
 	// its padding was right, which is Bleichenbacher's padding oracle. It is
-	// ignored for an *rsa.PrivateKey, which has a secret of its own.
+	// ignored for an *rsa.PrivateKey, which has a secret of its own. A key that
+	// makes its own stand-in and returns no error, as those of package hwkeys do,
+	// takes the secret in its own options and not from here.
 	StandInSecret []byte `json:"-"`
 	// KEK is a key-encryption key, named by KeyID. Without KeyID it is tried
 	// on every KEK recipient.
