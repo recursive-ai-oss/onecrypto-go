@@ -43,14 +43,14 @@ func TestCCM(t *testing.T) {
 			bad := bytes.Clone(msg)
 			bad[at] ^= 1
 			var out bytes.Buffer
-			_, err := cms.Decrypt(&out, bytes.NewReader(bad), []cms.RecipientKey{key}, &cms.DecryptOptions{ReleaseUnverified: true})
+			_, err := cms.Decrypt(&out, bytes.NewReader(bad), []cms.RecipientKey{key}, &cms.DecryptOptions{AllowUnauthenticated: true, ReleaseUnverified: true})
 			if !errors.Is(err, onecrypto.ErrDecryption) || out.Len() != 0 {
 				t.Error(cipher, at, err, out.Len())
 			}
 		}
 		small := policy.Standard()
 		small.Limits.MaxContentSize = 100
-		if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{key}, &cms.DecryptOptions{Policy: small}); !errors.Is(err, onecrypto.ErrLimit) {
+		if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{key}, &cms.DecryptOptions{AllowUnauthenticated: true, Policy: small}); !errors.Is(err, onecrypto.ErrLimit) {
 			t.Error("decrypt limit:", err)
 		}
 		if _, err := cms.EncryptBytes(content, []cms.Recipient{kek}, &cms.EncryptOptions{Cipher: cipher, Policy: small}); !errors.Is(err, onecrypto.ErrLimit) {

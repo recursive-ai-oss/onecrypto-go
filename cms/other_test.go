@@ -269,7 +269,7 @@ func TestEncryptedData(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, msg := range [][]byte{streamed.Bytes(), whole} {
-			got, res, err := cms.DecryptDataBytes(msg, key, nil)
+			got, res, err := cms.DecryptDataBytes(msg, key, cbc)
 			if err != nil || !bytes.Equal(got, content) || res.Authenticated {
 				t.Fatal(n, err)
 			}
@@ -278,11 +278,11 @@ func TestEncryptedData(t *testing.T) {
 			}
 		}
 		if theirs := opensslCMS(t, content, "-EncryptedData_encrypt", "-outform", "DER", fmt.Sprintf("-aes-%d-cbc", n*8), "-secretkey", hex.EncodeToString(key)); theirs != nil {
-			if got, _, err := cms.DecryptDataBytes(theirs, key, nil); err != nil || !bytes.Equal(got, content) {
+			if got, _, err := cms.DecryptDataBytes(theirs, key, cbc); err != nil || !bytes.Equal(got, content) {
 				t.Error("from openssl:", err)
 			}
 		}
-		if _, _, err := cms.DecryptDataBytes(whole, key[:n-1], nil); err != onecrypto.ErrDecryption {
+		if _, _, err := cms.DecryptDataBytes(whole, key[:n-1], cbc); err != onecrypto.ErrDecryption {
 			t.Error("key length:", err)
 		}
 	}
@@ -305,7 +305,7 @@ func FuzzClearContent(f *testing.F) {
 	}
 	p := policy.Standard()
 	p.Limits = policy.Limits{MaxContentSize: 1 << 20, MaxMessageOverhead: 1 << 20, MaxElements: 4096, MaxDecompressedSize: 1 << 20, MaxPBKDF2Iterations: 4096}
-	o := &cms.DecryptOptions{Policy: p}
+	o := &cms.DecryptOptions{AllowUnauthenticated: true, Policy: p}
 	keys := []cms.RecipientKey{{KEK: testKEK}}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		cms.Decompress(io.Discard, bytes.NewReader(data), p)
@@ -353,7 +353,8 @@ func ExampleEncryptData() {
 	if err := cms.EncryptData(&msg, bytes.NewReader([]byte("Hello")), key, nil); err != nil {
 		panic(err)
 	}
-	_, err := cms.DecryptData(&content, &msg, key, nil)
+	// EncryptedData is CBC, which carries no authentication tag.
+	_, err := cms.DecryptData(&content, &msg, key, &cms.DecryptOptions{AllowUnauthenticated: true})
 	fmt.Println(content.String(), err)
 	// Output: Hello <nil>
 }

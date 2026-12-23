@@ -152,12 +152,12 @@ func TestCMSWithVaultKey(t *testing.T) {
 		}
 		recipient := []cms.RecipientKey{{Certificate: certificate, Key: key}}
 		refuse = false
-		got, _, err := cms.DecryptBytes(message, recipient, nil)
+		got, _, err := cms.DecryptBytes(message, recipient, &cms.DecryptOptions{AllowUnauthenticated: true})
 		if err != nil || string(got) != "content" {
 			t.Fatal(secret != nil, err)
 		}
 		refuse = true
-		got, _, err = cms.DecryptBytes(message, recipient, nil)
+		got, _, err = cms.DecryptBytes(message, recipient, &cms.DecryptOptions{AllowUnauthenticated: true})
 		if !errors.Is(err, onecrypto.ErrWrongKey) || got != nil {
 			t.Fatal(secret != nil, err)
 		}

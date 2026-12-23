@@ -39,7 +39,7 @@ func TestBothCertificateForms(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := []cms.RecipientKey{{Certificate: id.cert, PKIXCertificate: p, KEK: kek}}
-	if _, _, err := cms.DecryptBytes(msg, keys, nil); !errors.Is(err, onecrypto.ErrFormat) {
+	if _, _, err := cms.DecryptBytes(msg, keys, cbc); !errors.Is(err, onecrypto.ErrFormat) {
 		t.Error("recipient key:", err)
 	}
 	// A certificate given in the second form signs and verifies.
@@ -70,7 +70,7 @@ func TestBrainpoolPKIXCertificate(t *testing.T) {
 		if err != nil {
 			t.Fatal(name, err)
 		}
-		got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: c, Key: key}}, nil)
+		got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: c, Key: key}}, cbc)
 		if err != nil || string(got) != name {
 			t.Error(name, "decrypt:", err)
 		}

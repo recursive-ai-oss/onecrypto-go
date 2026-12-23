@@ -66,12 +66,12 @@ func TestBrainpoolOpenSSL(t *testing.T) {
 			t.Error(name, "verify:", err)
 		}
 		msg := read(t, "curves/"+name+"-enveloped.der")
-		got, _, err = cms.DecryptBytes(msg, []cms.RecipientKey{{Key: curveKey(t, name)}}, nil)
+		got, _, err = cms.DecryptBytes(msg, []cms.RecipientKey{{Key: curveKey(t, name)}}, cbc)
 		if err != nil || !bytes.Equal(got, content) {
 			t.Error(name, "decrypt:", err)
 		}
 		other := map[string]string{"bp256": "bp384", "bp384": "bp512", "bp512": "bp256"}[name]
-		if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{Key: curveKey(t, other)}}, nil); !errors.Is(err, onecrypto.ErrDecryption) {
+		if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{Key: curveKey(t, other)}}, cbc); !errors.Is(err, onecrypto.ErrDecryption) {
 			t.Error(name, "wrong curve:", err)
 		}
 	}

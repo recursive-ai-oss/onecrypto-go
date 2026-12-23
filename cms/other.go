@@ -757,9 +757,8 @@ func EncryptDataBytes(content, key []byte, opts *EncryptOptions) ([]byte, error)
 // With CBC content, letting whoever sent a message learn whether this call
 // failed, or see what it returned, lets them decrypt other CBC data under the
 // same content key byte by byte (the padding oracle of Vaudenay, and EFAIL).
-// Set DecryptOptions.RequireAuthentication where that cannot be ruled out.
-// EncryptedData cannot be authenticated: DecryptOptions.RequireAuthentication
-// refuses it altogether.
+// EncryptedData cannot be authenticated, so it is read only with
+// DecryptOptions.AllowUnauthenticated.
 func DecryptData(w io.Writer, msg io.Reader, key []byte, opts *DecryptOptions) (*DecryptResult, error) {
 	if w == nil {
 		w = io.Discard

@@ -539,7 +539,7 @@ func parseKeyReply(contentType string, body []byte) (*keyReply, error) {
 // openKey opens the envelope of a generated key, which holds the
 // PrivateKeyInfo itself or a SignedData around it (RFC 7030 4.4.2).
 func openKey(envelope []byte, with cms.RecipientKey) ([]byte, error) {
-	plain, _, err := cms.DecryptBytes(envelope, []cms.RecipientKey{with}, nil)
+	plain, _, err := cms.DecryptBytes(envelope, []cms.RecipientKey{with}, &cms.DecryptOptions{AllowUnauthenticated: true})
 	if err != nil {
 		return nil, err
 	}

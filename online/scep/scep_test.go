@@ -125,9 +125,9 @@ func (a *authority) reply(message []byte) []byte {
 	nonce, _ := single(s, oidSenderNonce, der.TagOctetString)
 	messageType, _ := single(s, oidMessageType, der.TagPrintableString)
 	a.types = append(a.types, messageType)
-	csrDER, _, err := cms.DecryptBytes(sd.Content, []cms.RecipientKey{{PKIXCertificate: a.ca, Key: keys()[0]}}, nil)
+	csrDER, _, err := cms.DecryptBytes(sd.Content, []cms.RecipientKey{{PKIXCertificate: a.ca, Key: keys()[0]}}, &cms.DecryptOptions{AllowUnauthenticated: true})
 	if err != nil && a.second != nil {
-		csrDER, _, err = cms.DecryptBytes(sd.Content, []cms.RecipientKey{{PKIXCertificate: a.second, Key: a.secondKey}}, nil)
+		csrDER, _, err = cms.DecryptBytes(sd.Content, []cms.RecipientKey{{PKIXCertificate: a.second, Key: a.secondKey}}, &cms.DecryptOptions{AllowUnauthenticated: true})
 		a.readBySecond = a.readBySecond || err == nil
 	}
 	if err != nil {

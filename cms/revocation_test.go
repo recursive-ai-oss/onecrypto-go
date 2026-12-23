@@ -20,7 +20,7 @@ import (
 
 // issuedMessage is a message of a signer under a new CA, with a revocation
 // list of that CA which names the signer's certificate when revoked is true.
-func issuedMessage(revoked bool) (msg []byte, root *pkix.Certificate, list *pkix.CRL, err error) {
+func issuedMessage(revoked bool, listExtensions ...pkix.Extension) (msg []byte, root *pkix.Certificate, list *pkix.CRL, err error) {
 	var keys [2]crypto.Signer
 	for i := range keys {
 		if keys[i], err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
@@ -56,7 +56,7 @@ func issuedMessage(revoked bool) (msg []byte, root *pkix.Certificate, list *pkix
 	if err != nil {
 		return
 	}
-	template := &pkix.CRLTemplate{ThisUpdate: time.Now().Add(-time.Minute), NextUpdate: time.Now().Add(time.Hour), Number: big.NewInt(1)}
+	template := &pkix.CRLTemplate{ThisUpdate: time.Now().Add(-time.Minute), NextUpdate: time.Now().Add(time.Hour), Number: big.NewInt(1), Extensions: listExtensions}
 	if revoked {
 		template.Entries = []pkix.RevocationEntry{{SerialNumber: signer.SerialNumber, RevocationDate: time.Now().Add(-time.Minute)}}
 	}

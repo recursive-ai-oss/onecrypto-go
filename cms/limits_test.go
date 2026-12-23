@@ -184,7 +184,7 @@ func TestCNSA2MLKEM1024(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: leaf, Key: key}}, &cms.DecryptOptions{Policy: policy.CNSA2()})
+	plain, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: leaf, Key: key}}, &cms.DecryptOptions{AllowUnauthenticated: true, Policy: policy.CNSA2()})
 	if err != nil || string(plain) != "a letter" {
 		t.Error(err)
 	}
@@ -236,7 +236,7 @@ func TestLargestLimits(t *testing.T) {
 		if err != nil {
 			t.Fatal(cipher, err)
 		}
-		plain, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: recipient, Key: mlk}}, &cms.DecryptOptions{Policy: p})
+		plain, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: recipient, Key: mlk}}, &cms.DecryptOptions{AllowUnauthenticated: true, Policy: p})
 		if err != nil || !bytes.Equal(plain, content) {
 			t.Errorf("%v: %d octets, %v", cipher, len(plain), err)
 		}

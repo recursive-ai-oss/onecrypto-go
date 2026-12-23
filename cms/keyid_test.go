@@ -66,7 +66,7 @@ func TestComputedKeyIdentifiers(t *testing.T) {
 			t.Fatal(c.name, err)
 		}
 		mine := own
-		_, _, err = cms.DecryptBytes(msg, []cms.RecipientKey{{Certificate: mine, Key: key}}, nil)
+		_, _, err = cms.DecryptBytes(msg, []cms.RecipientKey{{Certificate: mine, Key: key}}, cbc)
 		if c.ours && err != nil || !c.ours && !errors.Is(err, onecrypto.ErrWrongKey) {
 			t.Error(c.name, err)
 		}

@@ -162,7 +162,7 @@ func TestCertificatesAndCMS(t *testing.T) {
 				t.Fatal(err)
 			}
 			var plain bytes.Buffer
-			if _, err := cms.Decrypt(&plain, &sealed, []cms.RecipientKey{{Certificate: cert, Key: key}}, nil); err != nil {
+			if _, err := cms.Decrypt(&plain, &sealed, []cms.RecipientKey{{Certificate: cert, Key: key}}, &cms.DecryptOptions{AllowUnauthenticated: true}); err != nil {
 				t.Fatal(err)
 			}
 			if !bytes.Equal(plain.Bytes(), content) {
