@@ -43,11 +43,11 @@ func (k *RSAKey) SupportsDecryption(opts crypto.DecrypterOpts) bool {
 // sent always yields that many octets and no error: the message if the padding
 // and length are right, and otherwise a stand-in that depends only on a secret,
 // the public key and the ciphertext. The secret is
-// [SessionOptions.StandInSecret] or, without one, comes from the private key:
-// the token has to offer raw RSA or let the key sign. A key that allows
-// neither, as the decryption key of a smartcard often does, is not asked to
-// decrypt: the error matches onecrypto.ErrPolicy, and setting StandInSecret
-// is the remedy.
+// [SessionOptions.StandInSecret] or, without one, comes from a raw RSA
+// decryption with the private key. A signature is never used for it, as others
+// may be able to ask the key for one. A key the token offers no raw RSA for, as
+// with many smartcards, is not asked to decrypt: the error matches
+// onecrypto.ErrPolicy, and setting StandInSecret is the remedy.
 //
 // Without SessionKeyLen the error tells whether the padding was right, as that
 // of crypto/rsa does. A program that lets the sender of a ciphertext learn
@@ -205,35 +205,28 @@ func (k *RSAKey) standInSecret(l *pkcs11.Lib) ([]byte, error) {
 	if k.standIn != nil {
 		return k.standIn, nil
 	}
-	// A private operation on a fixed value gives the same secret every time,
-	// which only the holder of the key can compute.
+	// The raw private operation on a fixed value gives the same secret every
+	// time, which only someone who can already decrypt with the key can
+	// compute. A signature would not do, even of a fixed value: others may be
+	// able to ask the key for it, and with it compute the stand-ins, which
+	// tells them whether a padding was right. Nothing random would do either:
+	// it would differ between two openings of the key, which shows the same to
+	// whoever sends a ciphertext twice.
+	if !k.session.offers(pkcs11.CKMRSAX509) {
+		return nil, errNoStandIn
+	}
 	fixed := sha256.Sum256([]byte("onecrypto stand-in secret for keys in a token"))
-	// The next way is tried only when the token refuses the one before: after
-	// any other failure it would give another secret than it did last time.
+	block := make([]byte, k.size())
+	copy(block[len(block)-len(fixed):], fixed[:])
 	var value []byte
-	var err error
-	if k.session.offers(pkcs11.CKMRSAX509) {
-		block := make([]byte, k.size())
-		copy(block[len(block)-len(fixed):], fixed[:])
-		if err = l.DecryptInit(k.session.handle, pkcs11.Mechanism{Type: pkcs11.CKMRSAX509}, k.object); err == nil {
-			value, err = l.Decrypt(k.session.handle, block, k.size())
-		}
-		if err != nil && !refused(err) {
-			return nil, err
-		}
+	err := l.DecryptInit(k.session.handle, pkcs11.Mechanism{Type: pkcs11.CKMRSAX509}, k.object)
+	if err == nil {
+		value, err = l.Decrypt(k.session.handle, block, k.size())
 	}
-	if len(value) == 0 && k.info.Sign && k.session.offers(pkcs11.CKMRSAPKCS) {
-		if err = l.SignInit(k.session.handle, pkcs11.Mechanism{Type: pkcs11.CKMRSAPKCS}, k.object); err == nil {
-			value, err = l.Sign(k.session.handle, fixed[:])
-		}
-		if err != nil && !refused(err) {
-			return nil, err
-		}
-	}
-	// Nothing random may stand in: it would differ between two openings of the
-	// key, which shows whoever sends a ciphertext twice whether its padding is
-	// right.
-	if len(value) == 0 {
+	switch {
+	case err != nil && !refused(err):
+		return nil, err
+	case err != nil || len(value) == 0:
 		return nil, errNoStandIn
 	}
 	sum := sha256.Sum256(value)

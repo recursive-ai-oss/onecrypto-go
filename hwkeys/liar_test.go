@@ -3,6 +3,7 @@
 package hwkeys_test
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdh"
 	"crypto/rand"
@@ -59,6 +60,10 @@ func liar(t *testing.T, lie string) string {
 
 // talk uses everything of a module, and returns the first error.
 func talk(path string, use func(*hwkeys.Session) error) error {
+	return talkWith(path, nil, use)
+}
+
+func talkWith(path string, opts *hwkeys.SessionOptions, use func(*hwkeys.Session) error) error {
 	m, err := hwkeys.Load(path)
 	if err != nil {
 		return err
@@ -71,7 +76,7 @@ func talk(path string, use func(*hwkeys.Session) error) error {
 	if err != nil {
 		return err
 	}
-	s, err := slot.OpenSession(nil)
+	s, err := slot.OpenSession(opts)
 	if err != nil {
 		return err
 	}
@@ -164,7 +169,7 @@ func TestLyingModule(t *testing.T) {
 		t.Errorf("secret-short: %v", err)
 	}
 	// A stand-in that cannot be made fails before the ciphertext is sent.
-	err := talk(liar(t, "vendor-code"), func(s *hwkeys.Session) error {
+	err := talk(liar(t, "raw-vendor-code"), func(s *hwkeys.Session) error {
 		key, err := s.Key(hwkeys.Query{Label: "rsa"})
 		if err != nil {
 			return err
@@ -172,7 +177,7 @@ func TestLyingModule(t *testing.T) {
 		_, err = key.(*hwkeys.RSAKey).Decrypt(nil, make([]byte, 256), &rsa.PKCS1v15DecryptOptions{SessionKeyLen: 32})
 		return err
 	})
-	if !errors.Is(err, onecrypto.ErrKeyUnavailable) {
+	if !errors.Is(err, onecrypto.ErrKeyUnavailable) || errors.Is(err, onecrypto.ErrPolicy) {
 		t.Errorf("a failing stand-in: %v", err)
 	}
 	var messages []string
@@ -181,7 +186,9 @@ func TestLyingModule(t *testing.T) {
 			if opts != nil && lie == "" {
 				continue // a module can return any plaintext
 			}
-			err := talk(liar(t, lie), func(s *hwkeys.Session) error {
+			// The module has no raw RSA, so the stand-in needs a secret.
+			secret := &hwkeys.SessionOptions{StandInSecret: bytes.Repeat([]byte{7}, 32)}
+			err := talkWith(liar(t, lie), secret, func(s *hwkeys.Session) error {
 				key, err := s.Key(hwkeys.Query{Label: "rsa"})
 				if err != nil {
 					return err

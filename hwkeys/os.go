@@ -61,9 +61,9 @@ type OSKeyOptions struct {
 	// StandInSecret is what the stand-in for a badly padded PKCS #1 v1.5
 	// session key is derived from: see [OSRSAKey.Decrypt]. It has at least 16
 	// random octets, kept secret and the same in every process that uses the
-	// key. When nil it comes from a private operation of the key; a key that
-	// allows none that is repeatable then does not decrypt a session key. It is
-	// the one to set for these keys: cms.RecipientKey.StandInSecret does not
+	// key. When nil it comes from a raw RSA decryption with the key; a key that
+	// does not decrypt without padding then does not decrypt a session key. It
+	// is the one to set for these keys: cms.RecipientKey.StandInSecret does not
 	// reach them.
 	StandInSecret []byte `json:"-"`
 }
@@ -384,45 +384,56 @@ func oaepScheme(o *rsa.OAEPOptions) (osScheme, bool) {
 var errNoOSStandIn = errs.New(errs.ErrPolicy,
 	"hwkeys: this key gives no repeatable secret for a PKCS #1 v1.5 stand-in: set OSKeyOptions.StandInSecret")
 
-// probe runs, once per key and before any ciphertext is sent, a private
-// operation on a fixed value. It tells whether the key decrypts without
-// padding, gives the secret for stand-ins, and brings out a key that needs a
-// window while that can still be reported. It is called with mu held.
+// probe runs, before the first ciphertext is sent, a private operation on a
+// fixed value. It tells whether the key decrypts without padding, and then
+// gives the secret for stand-ins unless one is configured. It also brings out a
+// key that needs a window while that can still be reported. It is called with
+// mu held.
 func (k *OSRSAKey) probe(b osBackend) error {
 	if k.probed {
 		return nil
 	}
 	fixed := sha256.Sum256([]byte("onecrypto stand-in secret for keys of an operating system"))
-	var value []byte
-	var err error
-	raw := false
+	var secret []byte
+	raw, done := false, true
 	if s := (osScheme{padding: osRaw}); b.supports(s) {
 		block := make([]byte, k.size())
 		copy(block[len(block)-len(fixed):], fixed[:])
-		value, err = b.decrypt(s, block)
+		value, err := b.decrypt(s, block)
 		raw = err == nil && len(value) > 0
+		if raw {
+			sum := sha256.Sum256(value)
+			secret = sum[:]
+		}
+		clear(value)
 		if err != nil && !osRefused(err) {
 			return err
 		}
 	}
 	if s := (osScheme{padding: osPKCS1v15, hash: crypto.SHA256}); !raw && b.supports(s) {
-		if value, err = b.sign(s, fixed[:]); err != nil {
-			if !osRefused(err) {
-				return err
-			}
-			value = nil
+		// Only for the window: others may be able to ask the key for this
+		// signature, so nothing is derived from it.
+		sig, err := b.sign(s, fixed[:])
+		clear(sig)
+		if needsUser(err) {
+			return err
 		}
+		// After another failure the next decryption tries again, since this
+		// one may not have got as far as the window.
+		done = err == nil || osRefused(err)
 	}
-	switch {
-	case len(k.opts.StandInSecret) != 0:
-		k.standIn = k.opts.StandInSecret
-	case len(value) != 0:
-		sum := sha256.Sum256(value)
-		k.standIn = sum[:]
+	if len(k.opts.StandInSecret) != 0 {
+		secret = k.opts.StandInSecret
 	}
-	clear(value)
-	k.probed, k.raw = true, raw
+	k.probed, k.raw, k.standIn = done, raw, secret
 	return nil
+}
+
+// needsUser reports whether the key asks for a PIN, a password or consent, or
+// has locked its PIN.
+func needsUser(err error) bool {
+	e, ok := err.(*Error)
+	return ok && (e.Reason == ReasonPIN || e.Reason == ReasonPINLocked)
 }
 
 // osRefused reports whether the key will never do what it was asked.
@@ -442,10 +453,11 @@ func osRefused(err error) bool {
 // given always yields that many octets and no error: the message if the padding
 // and length are right, and otherwise a stand-in that depends only on a secret,
 // the public key and the ciphertext. The secret is
-// [OSKeyOptions.StandInSecret] or, without one, comes from the private key,
-// which has to decrypt without padding or sign. A key that does neither is not
-// given the ciphertext: the error matches onecrypto.ErrPolicy, and setting
-// StandInSecret is the remedy.
+// [OSKeyOptions.StandInSecret] or, without one, comes from a raw RSA
+// decryption with the private key. A signature is never used for it, as others
+// may be able to ask the key for one. A key that does not decrypt without
+// padding is then not given the ciphertext: the error matches
+// onecrypto.ErrPolicy, and setting StandInSecret is the remedy.
 //
 // Without SessionKeyLen the error tells whether the padding was right, as that
 // of crypto/rsa does. A program that lets the sender of a ciphertext learn
@@ -457,7 +469,9 @@ func osRefused(err error) bool {
 // cannot be helped.
 //
 // The first decryption with a key is preceded by one private operation on a
-// fixed value.
+// fixed value: a raw decryption, or for a key that has none a signature, which
+// is thrown away. It lets a key that needs a window be reported as
+// [ErrPromptRequired] before the ciphertext is sent.
 func (k *OSRSAKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOpts) ([]byte, error) {
 	sessionKey := 0
 	var oaep *rsa.OAEPOptions

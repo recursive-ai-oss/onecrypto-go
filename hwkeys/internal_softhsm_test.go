@@ -129,8 +129,8 @@ func decryptOnlyKey(t *testing.T, s *Session, id string) {
 	}
 }
 
-// A smartcard's decryption key, reached as a mail program reaches it: it does
-// not sign, and the token has no raw RSA.
+// Keys of a token without raw RSA, reached as a mail program reaches them: a
+// decryption key that does not sign, as on a smartcard, and one that does.
 func TestDecryptOnlyKey(t *testing.T) {
 	const noRaw = "slots.mechanisms = CKM_RSA_PKCS,CKM_RSA_PKCS_KEY_PAIR_GEN\n"
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -148,10 +148,23 @@ func TestDecryptOnlyKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for what, secret := range map[string][]byte{"no secret": nil, "secret": bytes.Repeat([]byte{7}, 32)} {
+	for what, c := range map[string]struct {
+		signs  bool
+		secret []byte
+	}{
+		"no secret":          {false, nil},
+		"secret":             {false, bytes.Repeat([]byte{7}, 32)},
+		"signs, no secret":   {true, nil},
+		"signs, with secret": {true, bytes.Repeat([]byte{7}, 32)},
+	} {
 		t.Run(what, func(t *testing.T) {
+			secret := c.secret
 			s := softToken(t, noRaw, &SessionOptions{StandInSecret: secret})
-			decryptOnlyKey(t, s, "mail")
+			if !c.signs {
+				decryptOnlyKey(t, s, "mail")
+			} else if _, err := s.GenerateKey(KeySpec{RSABits: 2048, ID: []byte("mail"), Label: "mail"}); err != nil {
+				t.Fatal(err)
+			}
 			key := softKeyRSA(t, s, "mail")
 			info, err := pkix.NewPublicKeyInfo(key.Public())
 			if err != nil {
@@ -248,6 +261,89 @@ func TestPlantedPublicKey(t *testing.T) {
 	})
 	if _, err := s.Key(Query{ID: []byte("ec")}); !errors.Is(err, onecrypto.ErrWrongKey) {
 		t.Errorf("two public keys for one private key: %v", err)
+	}
+}
+
+// A public key object added under the ID of a private key does not win over
+// the certificate with that ID.
+func TestPlantedPublicKeyBesideCertificate(t *testing.T) {
+	s := softToken(t, "", nil)
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, err := pkix.ParseNameString("CN=card")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := pkix.CreateRoot(subject, caKey, time.Now().Add(-time.Hour), 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := []byte("ec")
+	made, err := s.GenerateKey(KeySpec{Curve: P256, ID: id, Label: "ec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := pkix.NewPublicKeyInfo(made.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := pkix.CreateCertificate(&pkix.CertificateTemplate{Subject: subject, PublicKey: info,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}, root, caKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ImportCertificate(c.Raw, "ec", id); err != nil {
+		t.Fatal(err)
+	}
+	same := made.Public().(*ecdsa.PublicKey)
+	expect := func(what string) {
+		t.Helper()
+		k, err := s.Key(Query{ID: id})
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if !same.Equal(k.Public()) {
+			t.Fatalf("%s: another public key", what)
+		}
+	}
+	expect("a public key object and a certificate that agree")
+
+	// A card often holds no public key object, only the certificate.
+	if err := s.use(func(l *pkcs11.Lib) error {
+		found, err := l.FindObjects(s.handle, Query{ID: id}.template(pkcs11.CKOPublicKey, l), 10)
+		for _, h := range found {
+			if err == nil {
+				err = l.DestroyObject(s.handle, h)
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expect("the certificate alone")
+
+	planted, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point, err := planted.PublicKey.ECDH()
+	if err != nil {
+		t.Fatal(err)
+	}
+	createObject(t, s, func(l *pkcs11.Lib) []pkcs11.Attribute {
+		return []pkcs11.Attribute{l.Ulong(pkcs11.CKAClass, pkcs11.CKOPublicKey),
+			l.Ulong(pkcs11.CKAKeyType, pkcs11.CKKEC), pkcs11.Bool(pkcs11.CKAToken, true),
+			pkcs11.Bool(pkcs11.CKAPrivate, false), {Type: pkcs11.CKAID, Value: id},
+			{Type: pkcs11.CKAECParams, Value: []byte{6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7}},
+			{Type: pkcs11.CKAECPoint, Value: append([]byte{4, 65}, point.Bytes()...)}}
+	})
+	if k, err := s.Key(Query{ID: id}); !errors.Is(err, onecrypto.ErrWrongKey) {
+		t.Fatalf("a planted public key beside the certificate: %v, key %v", err, k)
+	}
+	if k, err := s.Key(Query{ID: id, PublicKey: same}); err != nil || !same.Equal(k.Public()) {
+		t.Fatalf("with the public key in the query: %v", err)
 	}
 }
 

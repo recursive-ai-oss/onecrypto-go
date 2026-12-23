@@ -2,6 +2,7 @@ package hwkeys
 
 import (
 	"bytes"
+	"cmp"
 	"crypto"
 	"crypto/ecdh"
 	"crypto/ecdsa"
@@ -12,6 +13,7 @@ import (
 	"crypto/sha512"
 	"errors"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,6 +32,8 @@ type softKey struct {
 	agrees   bool
 	// fail, when set, answers every private operation.
 	fail error
+	// failSign, when set, answers every signature.
+	failSign error
 	// spoil alters every signature.
 	spoil       bool
 	calls       []osPadding
@@ -57,8 +61,8 @@ func (b *softKey) anySalt() bool { return !b.fixedPSS }
 
 func (b *softKey) sign(s osScheme, digest []byte) (sig []byte, err error) {
 	b.calls = append(b.calls, s.padding)
-	if b.fail != nil {
-		return nil, b.fail
+	if err := cmp.Or(b.fail, b.failSign); err != nil {
+		return nil, err
 	}
 	switch s.padding {
 	case osPKCS1v15:
@@ -200,8 +204,20 @@ func TestOSKeyDecrypt(t *testing.T) {
 	bad[len(bad)-1] ^= 1
 	session := &rsa.PKCS1v15DecryptOptions{SessionKeyLen: len(message)}
 	for _, noRaw := range []bool{false, true} {
+		// A key without raw RSA has no stand-in unless it is given the secret.
+		opts := &OSKeyOptions{}
+		if noRaw {
+			opts.StandInSecret = bytes.Repeat([]byte{7}, 32)
+		}
+		openKey := func(b *softKey) *OSRSAKey {
+			k, err := newOSKey(public, b, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return k.(*OSRSAKey)
+		}
 		soft := &softKey{rsa: softRSA, noRaw: noRaw}
-		k := open(t, public, soft).(*OSRSAKey)
+		k := openKey(soft)
 		for _, c := range []struct {
 			ciphertext []byte
 			opts       crypto.DecrypterOpts
@@ -216,7 +232,7 @@ func TestOSKeyDecrypt(t *testing.T) {
 		if err != nil || len(first) != len(message) || bytes.Equal(first, message) {
 			t.Fatalf("noRaw %v: %v", noRaw, err)
 		}
-		second, _ := open(t, public, &softKey{rsa: softRSA, noRaw: noRaw}).(*OSRSAKey).Decrypt(nil, bad, session)
+		second, _ := openKey(&softKey{rsa: softRSA, noRaw: noRaw}).Decrypt(nil, bad, session)
 		if !bytes.Equal(first, second) {
 			t.Errorf("noRaw %v: the stand-in changed", noRaw)
 		}
@@ -238,8 +254,8 @@ func TestOSKeyDecrypt(t *testing.T) {
 	}
 }
 
-// A key that neither signs nor decrypts without padding has nothing to make a
-// stand-in from.
+// A key that neither signs nor decrypts without padding is given no ciphertext
+// for a session key, and is not used at all.
 func TestOSKeyWithoutRepeatableSecret(t *testing.T) {
 	public := &softRSA.PublicKey
 	message := []byte("0123456789abcdef")
@@ -270,6 +286,54 @@ func TestOSKeyWithoutRepeatableSecret(t *testing.T) {
 	}
 	if got, err := with.(*OSRSAKey).Decrypt(nil, ciphertext, session); err != nil || !bytes.Equal(got, message) {
 		t.Fatalf("with a secret: %v", err)
+	}
+}
+
+// A key that signs but has no raw RSA gets no secret from its signature, which
+// others may be able to ask it for. The signature is made only so that a window
+// shows before the ciphertext is sent.
+func TestOSKeySignatureIsNoSecret(t *testing.T) {
+	public := &softRSA.PublicKey
+	message := []byte("0123456789abcdef")
+	ciphertext, err := rsa.EncryptPKCS1v15(rand.Reader, public, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := &rsa.PKCS1v15DecryptOptions{SessionKeyLen: len(message)}
+	soft := &softKey{rsa: softRSA, noRaw: true}
+	_, err = open(t, public, soft).(*OSRSAKey).Decrypt(nil, ciphertext, session)
+	if !errors.Is(err, onecrypto.ErrPolicy) || !errors.Is(err, onecrypto.ErrKeyUnavailable) {
+		t.Errorf("without a secret: %v", err)
+	}
+	if !slices.Equal(soft.calls, []osPadding{osPKCS1v15}) {
+		t.Errorf("calls %v", soft.calls)
+	}
+
+	opts := &OSKeyOptions{StandInSecret: bytes.Repeat([]byte{7}, 32)}
+	for what, c := range map[string]struct {
+		fail  error
+		stops error
+	}{
+		"signs":   {nil, nil},
+		"device":  {&Error{Reason: ReasonDevice}, nil},
+		"refused": {&Error{Reason: ReasonMechanism}, nil},
+		"window":  {&Error{Reason: ReasonPIN, cause: ErrPromptRequired}, ErrPromptRequired},
+		"locked":  {&Error{Reason: ReasonPINLocked}, onecrypto.ErrPassphrase},
+	} {
+		soft := &softKey{rsa: softRSA, noRaw: true, failSign: c.fail}
+		k, err := newOSKey(public, soft, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := k.(*OSRSAKey).Decrypt(nil, ciphertext, session)
+		if c.stops != nil {
+			if !errors.Is(err, c.stops) || !errors.Is(err, onecrypto.ErrKeyUnavailable) ||
+				!slices.Equal(soft.calls, []osPadding{osPKCS1v15}) {
+				t.Errorf("%s: %v, calls %v", what, err, soft.calls)
+			}
+		} else if err != nil || !bytes.Equal(got, message) {
+			t.Errorf("%s: %v", what, err)
+		}
 	}
 }
 

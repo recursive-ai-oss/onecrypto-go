@@ -162,9 +162,9 @@ func (s *Session) Keys(q Query) ([]KeyInfo, error) {
 // (CKA_ALWAYS_AUTHENTICATE) is refused.
 //
 // The public key is q.PublicKey. Without that, an RSA key's is read from the
-// private key object itself. Otherwise it comes from the public key objects
-// with the same CKA_ID, or where there are none from the certificates with it.
-// Those that hold different keys are an error, never a choice.
+// private key object itself. Otherwise it comes from the public key objects and
+// the certificates with the same CKA_ID. Any two of those that hold different
+// keys are an error, since there is no telling which belongs to the private key.
 //
 // An RSA modulus of fewer than 64 octets is refused.
 func (s *Session) Key(q Query) (Key, error) {
@@ -286,9 +286,8 @@ func (s *Session) publicKey(l *pkcs11.Lib, a *attributes, info KeyInfo) (crypto.
 			return nil, errPublicKeys
 		}
 	}
-	if found != nil {
-		return found, nil
-	}
+	// The certificates are read even when there is a public key object: either
+	// can have been added by someone else.
 	certs, err := s.certificates(l, Query{ID: info.ID})
 	if err != nil {
 		return nil, err
@@ -312,7 +311,7 @@ var (
 	errNoPublicKey = &Error{Reason: ReasonKey,
 		detail: "the token holds no public key for the private key; give it in the query"}
 	errPublicKeys = &Error{Reason: ReasonKey,
-		detail: "the token holds different public keys with the ID of the private key; give the right one in the query"}
+		detail: "the public key objects and certificates with the ID of the private key hold different keys; give the right one in the query"}
 	errSmallModulus = &Error{Reason: ReasonMechanism, detail: "an RSA modulus of fewer than 64 octets is not used"}
 )
 

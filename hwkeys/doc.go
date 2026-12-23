@@ -37,9 +37,10 @@
 //
 // Reading PKCS #1 v1.5, as S/MIME mail uses it, needs a secret to make a
 // stand-in for what cannot be decrypted. It is taken from the key where the key
-// signs or decrypts without padding. The decryption key of a smartcard often
-// does neither: then give the secret in [SessionOptions.StandInSecret] or, for
-// a key of the operating system, [OSKeyOptions.StandInSecret].
+// decrypts without padding, and never from a signature. The decryption key of a
+// smartcard often does not: then give the secret in
+// [SessionOptions.StandInSecret] or, for a key of the operating system,
+// [OSKeyOptions.StandInSecret].
 // cms.RecipientKey.StandInSecret is for other keys and does not reach these.
 //
 // # The module is trusted code
