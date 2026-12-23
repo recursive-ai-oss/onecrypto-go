@@ -15,6 +15,24 @@ import (
 // defaultMaxSteps is the budget when the caller names none.
 const defaultMaxSteps = 1 << 26
 
+// What parsing costs, in steps. A file is parsed again for each signed
+// revision, so this is what bounds many signatures over a large file.
+const (
+	// entryCost is for each object a revision lists, when it is opened.
+	entryCost = 4
+	// parseCost is for each object parsed to be compared.
+	parseCost = 16
+	// elementCost is for each element of an array in them.
+	elementCost = 4
+	// readBytes is how many bytes of a revision, when it is opened, and
+	// parseBytes how many of a string or name in it, cost one step.
+	readBytes  = 64
+	parseBytes = 8
+	// contentsBytes is the same for the Contents string of a signature, which
+	// is decoded and kept.
+	contentsBytes = 4
+)
+
 type budget struct {
 	ctx  context.Context
 	left int

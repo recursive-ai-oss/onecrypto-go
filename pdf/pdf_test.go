@@ -344,7 +344,7 @@ func TestSuppliedReference(t *testing.T) {
 func TestByteRange(t *testing.T) {
 	p := newParty(t)
 	signed := p.sign(t, plain(), ades.LevelB, nil)
-	fields, err := pdf.Signatures(signed, nil)
+	fields, err := pdf.Signatures(context.Background(), signed, nil)
 	if err != nil || len(fields) != 1 || fields[0].Err != nil {
 		t.Fatal(fields, err)
 	}

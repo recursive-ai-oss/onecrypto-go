@@ -26,8 +26,20 @@
 //     extensions;
 //   - invisible document time-stamps;
 //   - unless the document is certified with level 1: invisible signature
-//     fields and signatures, and signatures that show something, anywhere on
-//     a page, if they verify and their signer is trusted.
+//     fields and signatures, signatures that show something, anywhere on a
+//     page, if they verify and their signer is trusted, and new default
+//     resources of the form.
+//
+// Whoever the caller trusts can therefore cover a page with a later signature,
+// and the earlier ones stay valid; [Signature.Changes] lists it.
+//
+// The form's default resources (/DR) are what a viewer draws with where a
+// field or appearance does not say. Every entry the signed revision has must
+// stay as it was, through references too, and a reference in place of a direct
+// value, or the reverse, is a change. New ones are refused under a name
+// that a signed default appearance or appearance stream uses without defining
+// it; the one exception is a name that only default appearances use in a
+// document with no fields but signature fields.
 //
 // [ChangeOptions.AllowFormFilling] adds values for form fields that were empty,
 // and [ChangeOptions.AllowAnnotations] annotations that show nothing on a

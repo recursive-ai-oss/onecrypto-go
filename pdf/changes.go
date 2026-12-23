@@ -65,7 +65,11 @@ type Change struct {
 // ChangeOptions says which changes made after signing are accepted beyond the
 // ones that cannot alter what a page shows and the signatures of signers the
 // caller trusts. The zero value accepts none. Whatever it accepts is still
-// listed in [Signature.Changes]. A change must also pass the comparison of
+// listed in [Signature.Changes].
+//
+// A visible signature of a trusted signer is accepted wherever on a page it
+// is, and no option restricts that: whoever the caller trusts can cover the
+// page, and the earlier signatures stay valid. A change must also pass the comparison of
 // onepdf, which refuses some that ISO 32000-2 permits; the options say which.
 type ChangeOptions struct {
 	// AllowFormFilling accepts one thing today: a value, with its appearance,
@@ -88,9 +92,12 @@ type ChangeOptions struct {
 	// Still refused, although level 3 permits them: every annotation that
 	// shows something, such as a note, highlight or stamp.
 	AllowAnnotations bool
-	// MaxSteps bounds the work of one call, counted in elements visited: array
-	// and dictionary entries, as often as they are read. Zero means 1<<26. A
-	// file over it is an error matching onecrypto.ErrLimit.
+	// MaxSteps bounds the work of one call, counted in steps: one for each
+	// array or dictionary entry as often as it is read, and more for the
+	// objects and bytes parsed each time a signed revision is read. Zero means
+	// 1<<26, which lets a file of 100,000 small objects have twenty signatures and
+	// stops a file of 400,000 objects after a few. A file over it is an error
+	// matching onecrypto.ErrLimit.
 	MaxSteps int
 }
 
@@ -140,6 +147,8 @@ type fieldState struct {
 	signature, signed bool
 	// filled reports that the value, here or in a parent, has changed.
 	filled bool
+	// font is set when the default appearance, here or above, names a font.
+	font bool
 }
 
 // fieldLock is a field lock or FieldMDP transform (ISO 32000-2 12.7.5.5).
@@ -170,6 +179,18 @@ type analysis struct {
 	added   map[int]bool // fields and widgets already judged
 	changes []Change
 	refused *Change // the first change not allowed, kept past maxChanges
+
+	// before holds the object numbers of s.
+	before []int
+	// typed is set when s has a field other than a signature field, and
+	// signedNames holds the names of its signed signature fields.
+	typed       bool
+	signedNames map[string]bool
+	// fallback holds the fonts a viewer takes for a field of s that has no
+	// appearance and names none.
+	fallback map[onepdf.Name]bool
+	// left is what s leaves to the default resources, read when first asked.
+	left *leftNames
 }
 
 func (a *analysis) add(object int, kind ChangeKind, allowed bool, description string) {
@@ -467,9 +488,16 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
 		o     onepdf.Object
 		state fieldState
 	}
+	// A viewer that is asked to draw the fields anew does not use what they hold.
+	need, _ := resolve(a.s, raw(form, "NeedAppearances")).(onepdf.Bool)
+	namesFont := func(o onepdf.Object) bool {
+		da, ok := resolve(a.s, o).(onepdf.String)
+		return ok && a.charge(len(da)/64) && bytes.Contains([]byte(da), []byte("/"))
+	}
 	var stack []node
+	formFont := namesFont(raw(form, "DA"))
 	for _, o := range a.list(a.s, raw(form, "Fields")) {
-		stack = append(stack, node{o: o})
+		stack = append(stack, node{o: o, state: fieldState{font: formFont}})
 	}
 	seen := map[onepdf.Ref]bool{}
 	for len(stack) > 0 && a.step() {
@@ -508,6 +536,22 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
 		if d.Has("V") {
 			state.signed = true
 		}
+		if d.Has("DA") {
+			state.font = namesFont(d.Raw("DA"))
+		}
+		kids := a.list(a.s, d.Raw("Kids"))
+		if len(kids) == 0 && !state.signature {
+			a.typed = true
+			switch bare := bool(need) || !d.Has("AP"); {
+			case bare && state.kind == "Btn":
+				a.fallback["ZaDb"] = true
+			case bare && !state.font:
+				a.fallback["Helv"] = true
+			}
+		}
+		if state.signature && state.signed && state.name != "" {
+			a.signedNames[state.name] = true
+		}
 		if indirect {
 			a.assign(ref.Number, roleField)
 			if now := dictOf(object(a.n, ref.Number)); now != nil && !a.equal(d.Raw("V"), now.Raw("V")) {
@@ -519,7 +563,7 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
 		if !(state.signature && state.signed) {
 			x.appearance(d.Raw("AP"), a.mayFill(state) && state.filled)
 		}
-		for _, k := range a.list(a.s, d.Raw("Kids")) {
+		for _, k := range kids {
 			stack = append(stack, node{k, state})
 		}
 	}
@@ -822,6 +866,7 @@ func analyse(b *budget, opts ChangeOptions, file []byte, s, n *onepdf.Document, 
 		budget: b, opts: opts, s: s, n: n,
 		roles: map[int]role{}, fields: map[int]fieldState{}, fillable: map[int]bool{},
 		inS: map[int]bool{}, referenced: map[int]bool{}, reached: map[int]bool{}, added: map[int]bool{},
+		signedNames: map[string]bool{}, fallback: map[onepdf.Name]bool{},
 	}
 	// What a reader could take differently from the parser used here is not
 	// compared, but refused.
@@ -870,6 +915,7 @@ func (a *analysis) run(form *onepdf.AcroForm) {
 	if !a.equal(raw(sTrailer, "Encrypt"), raw(nTrailer, "Encrypt")) {
 		a.refuse(0, ChangeOther, "the encryption of the file changed")
 	}
+	a.before = before
 	for _, n := range before {
 		a.inS[n] = true
 	}
@@ -883,11 +929,16 @@ func (a *analysis) run(form *onepdf.AcroForm) {
 				a.referenced[ref.Number] = true
 				continue
 			}
+			a.charge(length(o) / parseBytes)
+			if v, ok := o.(*onepdf.Array); ok && !a.charge(elementCost*v.Len()) {
+				return
+			}
 			a.children(o, func(x onepdf.Object) { stack = append(stack, x) })
 		}
 	}
 	for _, n := range before {
-		if !a.step() {
+		// Every object of the signed revision is parsed here.
+		if !a.charge(parseCost) {
 			return
 		}
 		note(object(a.s, n))
@@ -1164,7 +1215,7 @@ func (a *analysis) formRule(n int, before, after *onepdf.Dict) {
 			x, y := before.IntOr(k, 0), after.IntOr(k, 0)
 			a.add(n, ChangeSignature, x&y == x, "the form's signature flags changed")
 		case "DR":
-			ok := a.gains(resolve(a.s, before.Raw(k)), resolve(a.n, after.Raw(k)), 3)
+			ok := a.defaultResources(before.Raw(k), after.Raw(k))
 			// Where appearances are made by the viewer (NeedAppearances), a
 			// new resource can change what a field looks like.
 			if need, _ := before.Get("NeedAppearances").(onepdf.Bool); bool(need) && !a.opts.AllowFormFilling {
@@ -1175,29 +1226,6 @@ func (a *analysis) formRule(n int, before, after *onepdf.Dict) {
 			a.show(n, ChangeForm, false, "the form entry /"+k+" changed")
 		}
 	}
-}
-
-// gains reports whether after holds everything before does, unchanged, and
-// perhaps more, looking no deeper than depth dictionaries.
-func (a *analysis) gains(before, after onepdf.Object, depth int) bool {
-	y, ok := after.(*onepdf.Dict)
-	if before == nil {
-		return ok
-	}
-	x, ok2 := before.(*onepdf.Dict)
-	if !ok || !ok2 || !a.charge(x.Len()) {
-		return false
-	}
-	for k, v := range x.All() {
-		w := y.Raw(k)
-		if a.equal(v, w) {
-			continue
-		}
-		if depth == 0 || !a.gains(resolve(a.s, v), resolve(a.n, w), depth-1) {
-			return false
-		}
-	}
-	return true
 }
 
 // appended returns what after holds beyond before, and whether before is its
@@ -1333,6 +1361,11 @@ func (a *analysis) newWidget(parent int, x onepdf.Object, field bool) {
 	}
 	widget := nameOf(d, "Subtype") == "Widget"
 	signature := nameOf(d, "FT") == "Sig"
+	// Fields of one full name are one field to a viewer (ISO 32000-2 12.7.4.2).
+	if t, ok := d.Text("T"); ok && widget && !d.Has("Parent") && a.charge(len(t)/64) && a.signedNames[t.Text()] {
+		a.show(ref.Number, ChangeForm, false, "a field with the name of a signed one was added")
+		return
+	}
 	if !signature || !widget {
 		if field || widget || signature {
 			a.show(ref.Number, ChangeForm, false, "a form field other than a signature widget was added")
