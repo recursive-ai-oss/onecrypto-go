@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"math/big"
-	"net"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -209,7 +208,9 @@ func clip(s string) string { return s[:min(len(s), 80)] }
 
 func shownName(n GeneralName) string {
 	if n.Kind == IPAddress {
-		return net.IP(n.IP).String()
+		if ip, ok := netip.AddrFromSlice(n.IP); ok {
+			return ip.String()
+		}
 	}
 	if n.Text == "" {
 		return "a name of another form"
