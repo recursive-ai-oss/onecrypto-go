@@ -380,16 +380,16 @@ type VerifyOptions struct {
 	// Container bounds what is read of an ASiC container.
 	Container ASiCLimits
 	// AllowUncoveredFiles accepts a container that holds data files no
-	// signature or time-stamp covers; they are still listed. Beside signatures
-	// it also accepts what AllowTimestampOnlyFiles does; a container without a
-	// signature it does not.
+	// signature covers; they are still listed in ASiCResult.Uncovered. Beside
+	// signatures that includes files under a time-stamp alone. A container
+	// without a signature it does not accept.
 	AllowUncoveredFiles bool
 	// AllowTimestampOnlyFiles accepts data files that are under a time-stamp
 	// alone, which anyone can make: beside signatures, and in a container that
 	// has no signature at all. Such a container is what is left when the
 	// signatures are stripped from a signed and time-stamped one, so set this
 	// only where nobody having signed is acceptable. The files are still listed
-	// in ASiCResult.TimestampOnly.
+	// in ASiCResult.TimestampOnly, and beside signatures in Uncovered too.
 	AllowTimestampOnlyFiles bool
 
 	// budget bounds the path validations of one document together. It is made

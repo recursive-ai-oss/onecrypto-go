@@ -157,9 +157,10 @@ const (
 	FindingUncovered          ASiCFinding = "uncovered"
 	FindingUnsupported        ASiCFinding = "unsupported-evidence"
 	FindingArchiveChain       ASiCFinding = "broken-archive-chain"
-	// FindingNoDataObject: a XAdES signature signs none of the data files.
+	// FindingNoDataObject: a signature signs none of the data files.
 	FindingNoDataObject ASiCFinding = "signs-no-data-file"
-	// FindingTimestampOnly: a data file is under a time-stamp alone.
+	// FindingTimestampOnly: a data file is under a time-stamp and no passed
+	// signature.
 	FindingTimestampOnly ASiCFinding = "time-stamp-only"
 )
 

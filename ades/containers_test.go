@@ -103,8 +103,8 @@ func TestASiCFileOnlyTimestamped(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := verifyContainer(t, a, p.trust())
-	if !errors.Is(err, onecrypto.ErrPolicy) || res.Indication != ades.Indeterminate || len(res.Uncovered) != 0 ||
-		!slices.Equal(res.TimestampOnly, []string{"docs/b.txt"}) || !slices.Contains(res.Findings, ades.FindingTimestampOnly) {
+	if !errors.Is(err, onecrypto.ErrPolicy) || res.Indication != ades.Indeterminate || !slices.Equal(res.Uncovered, []string{"docs/b.txt"}) ||
+		!slices.Contains(res.Findings, ades.FindingUncovered) || !slices.Equal(res.TimestampOnly, []string{"docs/b.txt"}) || !slices.Contains(res.Findings, ades.FindingTimestampOnly) {
 		t.Fatal(err, res.Indication, res.Uncovered, res.TimestampOnly)
 	}
 	for name, allow := range map[string]func(*ades.VerifyOptions){
@@ -135,13 +135,14 @@ func TestASiCOnlyTimestamps(t *testing.T) {
 		allow(o)
 		res, err := verifyContainer(t, a, o)
 		if !errors.Is(err, ades.ErrNoSignatures) || res.Indication != ades.Indeterminate || len(res.TimestampOnly) != 2 ||
-			res.Signatures[0].Indication != ades.TotalPassed {
+			res.Signatures[0].Indication != ades.TotalPassed || !slices.Contains(res.Findings, ades.FindingNoSignature) {
 			t.Error(name, err, res.Indication, res.TimestampOnly)
 		}
 	}
 	o := p.trust()
 	o.AllowTimestampOnlyFiles = true
-	if res, err := verifyContainer(t, a, o); err != nil || len(res.TimestampOnly) != 2 {
+	// Accepted on purpose, the result still says that nobody signed.
+	if res, err := verifyContainer(t, a, o); err != nil || len(res.TimestampOnly) != 2 || !slices.Contains(res.Findings, ades.FindingNoSignature) {
 		t.Error("allowed:", err, res.TimestampOnly)
 	}
 
@@ -232,6 +233,106 @@ func TestPAdESRevocationArchivalNotRead(t *testing.T) {
 		res, err := ades.VerifyPAdES([]ades.PDFSignature{pdfSignature(contents, []byte(pdfRevision))}, ades.PDFStore{}, p.trust())
 		if err != nil || slices.Contains(res.Signatures[0].Findings, ades.FindingRevocationArchivalNotRead) != with {
 			t.Error(with, err, res.Signatures[0].Findings)
+		}
+	}
+}
+
+// signOver adds a CAdES signature over a manifest that lists the given entries.
+func (p *pki) signOver(t *testing.T, a *ades.ASiC, listed ...ades.ASiCFile) {
+	const name = "META-INF/signature900.p7s"
+	manifest, err := ades.NewASiCManifest(name, "application/pkcs7-signature", listed, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setFile(a, "META-INF/ASiCManifest900.xml", manifest)
+	setFile(a, name, p.cadesSign(t, string(manifest), &ades.CAdESOptions{Detached: true}))
+}
+
+// A CAdES signature over a manifest that names no data file is no signature of
+// the container, alone or beside one that is, and whatever is allowed.
+func TestASiCCAdESSigningNoDataFile(t *testing.T) {
+	p := newPKI(t)
+	mimetype := ades.ASiCFile{Name: "mimetype", Data: []byte("application/vnd.etsi.asic-e+zip")}
+	for _, signedBeside := range []bool{false, true} {
+		for _, allow := range []bool{false, true} {
+			a := newContainer(t, twoFiles)
+			if signedBeside {
+				if err := a.SignCAdES(context.Background(), nil, p.cms(), nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.signOver(t, a, mimetype)
+			o := p.trust()
+			o.AllowUncoveredFiles = allow
+			res, err := verifyContainer(t, a, o)
+			if !errors.Is(err, onecrypto.ErrFormat) || res.Indication != ades.TotalFailed || !slices.Contains(res.Findings, ades.FindingNoDataObject) {
+				t.Fatal(signedBeside, allow, err, res.Indication, res.Findings)
+			}
+			for _, s := range res.Signatures {
+				if s.File == "META-INF/signature900.p7s" && (s.Indication != ades.TotalFailed || s.CAdES[0].Indication != ades.TotalFailed || s.CAdES[0].Err == nil || len(s.Covered) != 0) {
+					t.Error(signedBeside, allow, s.Indication, s.CAdES[0].Indication, s.Covered)
+				}
+			}
+		}
+	}
+}
+
+// Signatures that sign only themselves, beside a time-stamp over the data file
+// or with no data file at all, do not make a container valid.
+func TestASiCSignatureSigningOnlyItself(t *testing.T) {
+	p := newPKI(t)
+	own := p.sign(t, `<asic:XAdESSignatures xmlns:asic="http://uri.etsi.org/02918/v1.2.1#"></asic:XAdESSignatures>`, nil)
+	stamped := newContainer(t, twoFiles[:1])
+	stamped.Type = ades.ASiCExtended
+	setFile(stamped, "META-INF/signatures.xml", own)
+	if err := stamped.Timestamp(context.Background(), nil, &ades.AugmentOptions{Timestamper: p.tsa}); err != nil {
+		t.Fatal(err)
+	}
+	bare := &ades.ASiC{Type: ades.ASiCExtended, Files: []ades.ASiCFile{{Name: "META-INF/signatures.xml", Data: own}}}
+	for _, a := range []*ades.ASiC{stamped, bare} {
+		o := p.trust()
+		o.AllowUncoveredFiles, o.AllowTimestampOnlyFiles = true, true
+		res, err := verifyContainer(t, a, o)
+		if err == nil || res.Indication != ades.TotalFailed || !slices.Contains(res.Findings, ades.FindingNoDataObject) {
+			t.Error(err, res.Indication, res.Findings)
+		}
+	}
+}
+
+// A signature that did not pass covers nothing: the file under it alone is
+// listed, and the error still says first what is wrong with the signature.
+func TestASiCRefusedSignatureCoversNothing(t *testing.T) {
+	p, other := newPKI(t), newPKI(t)
+	ctx := context.Background()
+	for kind, sign := range map[string]func(*ades.ASiC, *pki, []string) error{
+		"CAdES": func(a *ades.ASiC, by *pki, names []string) error {
+			return a.SignCAdES(ctx, names, by.cms(), by.cadesOptions(ades.LevelB))
+		},
+		"XAdES": func(a *ades.ASiC, by *pki, names []string) error {
+			return a.SignXAdES(ctx, names, by.signer, nil)
+		},
+	} {
+		a := newContainer(t, twoFiles)
+		if err := sign(a, p, []string{"a.txt"}); err != nil {
+			t.Fatal(kind, err)
+		}
+		if err := sign(a, other, []string{"docs/b.txt"}); err != nil {
+			t.Fatal(kind, err)
+		}
+		for _, allow := range []bool{false, true} {
+			o := p.trust()
+			o.AllowUncoveredFiles = allow
+			res, err := verifyContainer(t, a, o)
+			if err == nil || !strings.Contains(err.Error(), string(ades.NoCertificateChainFound)) || res.Indication != ades.Indeterminate ||
+				!slices.Equal(res.Uncovered, []string{"docs/b.txt"}) || !slices.Contains(res.Findings, ades.FindingUncovered) {
+				t.Error(kind, allow, err, res.Indication, res.Uncovered)
+			}
+		}
+		// Nothing is covered by the only signature of a container that cannot
+		// be judged.
+		res, err := verifyContainer(t, a, &ades.VerifyOptions{})
+		if err == nil || !strings.Contains(err.Error(), "no trust anchors") || len(res.Uncovered) != 2 {
+			t.Error(kind, "no roots:", err, res.Uncovered)
 		}
 	}
 }
