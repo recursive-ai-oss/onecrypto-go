@@ -27,9 +27,9 @@ func TestDatedSHA1(t *testing.T) {
 		year int
 		want policy.Verdict
 	}{
-		{policy.Verify, 2005, policy.Accepted}, {policy.Verify, 2015, policy.Flagged}, {policy.Verify, 2032, policy.Rejected},
-		{policy.VerifyPKI, 2005, policy.Accepted}, {policy.VerifyPKI, 2012, policy.Flagged}, {policy.VerifyPKI, 2018, policy.Rejected},
-		{policy.Sign, 2005, policy.Rejected},
+		{policy.UseVerify, 2005, policy.Accepted}, {policy.UseVerify, 2015, policy.Flagged}, {policy.UseVerify, 2032, policy.Rejected},
+		{policy.UseVerifyPKI, 2005, policy.Accepted}, {policy.UseVerifyPKI, 2012, policy.Flagged}, {policy.UseVerifyPKI, 2018, policy.Rejected},
+		{policy.UseSign, 2005, policy.Rejected},
 	} {
 		if got := p.Check(policy.SHA1, c.use, year(c.year)).Verdict; got != c.want {
 			t.Errorf("use %d in %d: %v, want %v", c.use, c.year, got, c.want)
@@ -52,13 +52,13 @@ func TestFirmwareSigning(t *testing.T) {
 	plain, firmware := policy.CNSA2(), policy.CNSA2()
 	firmware.AllowFirmwareSigning()
 	for _, k := range keys {
-		if got := plain.CheckKey(k.key, policy.Sign, time.Time{}).Verdict; got != policy.Rejected {
+		if got := plain.CheckKey(k.key, policy.UseSign, time.Time{}).Verdict; got != policy.Rejected {
 			t.Errorf("%T without the opt-in: %v", k.key, got)
 		}
-		if got := firmware.CheckKey(k.key, policy.Sign, time.Time{}).Verdict; got != k.firmware {
+		if got := firmware.CheckKey(k.key, policy.UseSign, time.Time{}).Verdict; got != k.firmware {
 			t.Errorf("%T with the opt-in: %v, want %v", k.key, got, k.firmware)
 		}
-		if got := plain.CheckKey(k.key, policy.Verify, time.Time{}).Verdict; got != policy.Flagged {
+		if got := plain.CheckKey(k.key, policy.UseVerify, time.Time{}).Verdict; got != policy.Flagged {
 			t.Errorf("%T verify: %v", k.key, got)
 		}
 	}
@@ -67,16 +67,16 @@ func TestFirmwareSigning(t *testing.T) {
 func TestSwitches(t *testing.T) {
 	var zero policy.Policy
 	for name, d := range map[string]policy.Decision{
-		"zero cipher": zero.CheckCipher(policy.AES, true, policy.Encrypt, time.Time{}),
-		"zero tag":    zero.CheckTag(policy.AES256GCM, 16, policy.Encrypt, time.Time{}),
-		"zero kdf":    zero.CheckKDF(policy.PBKDF2, 1<<20, policy.Encrypt, time.Time{}),
-		"short tag":   policy.Standard().CheckTag(policy.AES256GCM, 11, policy.Decrypt, time.Time{}),
-		"long tag":    policy.Permissive().CheckTag(policy.AES256GCM, 17, policy.Decrypt, time.Time{}),
-		"argon2":      policy.Standard().CheckKDF(policy.Argon2, 1<<30, policy.Decrypt, time.Time{}),
-		"negative":    policy.Standard().CheckKDF(policy.Scrypt, -1, policy.Decrypt, time.Time{}),
-		"bare":        policy.Standard().CheckCipher(policy.AES, false, policy.Decrypt, time.Time{}),
-		"sign md5":    policy.Permissive().Check(policy.MD5, policy.Sign, time.Time{}),
-		"sign cast5":  policy.Permissive().Check(policy.CAST5, policy.Encrypt, time.Time{}),
+		"zero cipher": zero.CheckCipher(policy.AES, true, policy.UseEncrypt, time.Time{}),
+		"zero tag":    zero.CheckTag(policy.AES256GCM, 16, policy.UseEncrypt, time.Time{}),
+		"zero kdf":    zero.CheckKDF(policy.PBKDF2, 1<<20, policy.UseEncrypt, time.Time{}),
+		"short tag":   policy.Standard().CheckTag(policy.AES256GCM, 11, policy.UseDecrypt, time.Time{}),
+		"long tag":    policy.Permissive().CheckTag(policy.AES256GCM, 17, policy.UseDecrypt, time.Time{}),
+		"argon2":      policy.Standard().CheckKDF(policy.Argon2, 1<<30, policy.UseDecrypt, time.Time{}),
+		"negative":    policy.Standard().CheckKDF(policy.Scrypt, -1, policy.UseDecrypt, time.Time{}),
+		"bare":        policy.Standard().CheckCipher(policy.AES, false, policy.UseDecrypt, time.Time{}),
+		"sign md5":    policy.Permissive().Check(policy.MD5, policy.UseSign, time.Time{}),
+		"sign cast5":  policy.Permissive().Check(policy.CAST5, policy.UseEncrypt, time.Time{}),
 		"unknown use": policy.Standard().Check(policy.SHA256, 99, time.Time{}),
 	} {
 		if d.Verdict != policy.Rejected || d.Reason == "" || d.Reference == "" {
@@ -85,7 +85,7 @@ func TestSwitches(t *testing.T) {
 	}
 	p := policy.Standard()
 	p.RefuseLegacyCiphers()
-	if err := p.Check(policy.TripleDESCBC, policy.Decrypt, time.Time{}).Err(); !errors.Is(err, onecrypto.ErrPolicy) {
+	if err := p.Check(policy.TripleDESCBC, policy.UseDecrypt, time.Time{}).Err(); !errors.Is(err, onecrypto.ErrPolicy) {
 		t.Error(err)
 	}
 }
@@ -126,7 +126,7 @@ func TestFIPS(t *testing.T) {
 	p := policy.Standard()
 	p.FIPS = true
 	if !fips140.Enabled() {
-		err := p.Check(policy.SHA256, policy.Sign, time.Time{}).Err()
+		err := p.Check(policy.SHA256, policy.UseSign, time.Time{}).Err()
 		var refused *policy.FIPSError
 		if !errors.As(err, &refused) || !refused.Inactive || !errors.Is(p.CheckFIPS(), onecrypto.ErrPolicy) {
 			t.Fatal("outside FIPS mode:", err)
@@ -144,11 +144,11 @@ func TestFIPS(t *testing.T) {
 	if err := p.CheckFIPS(); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Check(policy.SHA256, policy.Sign, time.Time{}).Err(); err != nil {
+	if err := p.Check(policy.SHA256, policy.UseSign, time.Time{}).Err(); err != nil {
 		t.Error(err)
 	}
 	for _, a := range []policy.Algorithm{policy.MD5, policy.ChaCha20Poly1305, policy.MLDSA65, policy.Argon2, policy.X25519, policy.AES128CCM} {
-		err := p.Check(a, policy.Verify, year(2020)).Err()
+		err := p.Check(a, policy.UseVerify, year(2020)).Err()
 		var refused *policy.FIPSError
 		var inner *policy.Error
 		if !errors.As(err, &refused) || refused.Algorithm != a || !errors.As(err, &inner) || !errors.Is(err, onecrypto.ErrPolicy) {
@@ -163,9 +163,9 @@ func TestFIPS(t *testing.T) {
 
 func ExamplePolicy_AllowFirmwareSigning() {
 	p := policy.CNSA2()
-	fmt.Println(p.Check(policy.LMS, policy.Sign, time.Time{}).Verdict)
+	fmt.Println(p.Check(policy.LMS, policy.UseSign, time.Time{}).Verdict)
 	p.AllowFirmwareSigning()
-	fmt.Println(p.Check(policy.LMS, policy.Sign, time.Time{}).Verdict)
+	fmt.Println(p.Check(policy.LMS, policy.UseSign, time.Time{}).Verdict)
 	// Output:
 	// rejected
 	// accepted
@@ -173,33 +173,33 @@ func ExamplePolicy_AllowFirmwareSigning() {
 
 func ExamplePolicy_RefuseLegacyCiphers() {
 	p := policy.Standard()
-	fmt.Println(p.Check(policy.TripleDES, policy.Decrypt, time.Time{}).Verdict)
+	fmt.Println(p.Check(policy.TripleDES, policy.UseDecrypt, time.Time{}).Verdict)
 	p.RefuseLegacyCiphers()
-	fmt.Println(p.Check(policy.TripleDES, policy.Decrypt, time.Time{}).Verdict)
+	fmt.Println(p.Check(policy.TripleDES, policy.UseDecrypt, time.Time{}).Verdict)
 	// Output:
 	// flagged
 	// rejected
 }
 
 func ExamplePermissive() {
-	d := policy.Permissive().Check(policy.SHA1, policy.Verify, time.Time{})
+	d := policy.Permissive().Check(policy.SHA1, policy.UseVerify, time.Time{})
 	fmt.Println(d.Verdict, "-", d.Reason)
 	// Output: flagged - SHA-1 collisions are practical
 }
 
 func ExamplePolicy_CheckCipher() {
 	p := policy.Standard()
-	fmt.Println(p.CheckCipher(policy.AES, false, policy.Decrypt, time.Time{}).Verdict)
+	fmt.Println(p.CheckCipher(policy.AES, false, policy.UseDecrypt, time.Time{}).Verdict)
 	// Output: rejected
 }
 
 func ExamplePolicy_CheckTag() {
-	fmt.Println(policy.Standard().CheckTag(policy.AES256GCM, 8, policy.Decrypt, time.Time{}).Verdict)
+	fmt.Println(policy.Standard().CheckTag(policy.AES256GCM, 8, policy.UseDecrypt, time.Time{}).Verdict)
 	// Output: rejected
 }
 
 func ExamplePolicy_CheckKDF() {
-	fmt.Println(policy.Standard().CheckKDF(policy.PBKDF2, 5000, policy.Encrypt, time.Time{}).Verdict)
+	fmt.Println(policy.Standard().CheckKDF(policy.PBKDF2, 5000, policy.UseEncrypt, time.Time{}).Verdict)
 	// Output: flagged
 }
 

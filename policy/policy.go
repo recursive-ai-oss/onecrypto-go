@@ -95,12 +95,11 @@ const (
 // [Strict] rejects it.
 const RSAOAEPSHA1 Algorithm = "RSAES-OAEP-SHA-1"
 
-// RSAPKCS1v15 is RSAES-PKCS1-v1_5 key transport, judged when it is written and
-// when CMS reads it.
-// Its padding is the one of Bleichenbacher's attack on the recipient:
-// [Standard] flags it and [Strict] rejects it. Other formats control reading it
-// by their decryption options.
-const RSAPKCS1v15 Algorithm = "RSAES-PKCS1-v1_5"
+// RSAPKCS1v15Encryption is RSAES-PKCS1-v1_5 key transport, judged when it is
+// written and when CMS reads it. Its padding is the one of Bleichenbacher's
+// attack on the recipient: [Standard] flags it and [Strict] rejects it. Other
+// formats control reading it by their decryption options.
+const RSAPKCS1v15Encryption Algorithm = "RSAES-PKCS1-v1_5"
 
 // Hash-based signature key types (FIPS 205, RFC 8554 and RFC 8391).
 const (
@@ -168,24 +167,24 @@ const (
 	BcryptPBKDF Algorithm = "bcrypt_pbkdf"
 )
 
-// Use says what an algorithm is about to be used for. New data (Sign,
-// Encrypt) is held to stricter rules than data that already exists (Verify,
-// Decrypt).
+// Use says what an algorithm is about to be used for. New data
+// ([UseSign], [UseEncrypt]) is held to stricter rules than data that already
+// exists ([UseVerify], [UseDecrypt]).
 type Use uint8
 
 // The uses.
 const (
-	Sign Use = iota + 1
-	Verify
-	Encrypt
-	Decrypt
-	// VerifyPKI is verification of a signature made by a certificate
+	UseSign Use = iota + 1
+	UseVerify
+	UseEncrypt
+	UseDecrypt
+	// UseVerifyPKI is verification of a signature made by a certificate
 	// authority, on a certificate or revocation data. Public PKI retired SHA-1
 	// well before it ended elsewhere.
-	VerifyPKI
+	UseVerifyPKI
 )
 
-func (u Use) isNew() bool { return u == Sign || u == Encrypt }
+func (u Use) isNew() bool { return u == UseSign || u == UseEncrypt }
 
 // Verdict is the outcome of a check. The zero value is Rejected.
 type Verdict uint8
@@ -257,7 +256,8 @@ func (e *Error) Is(target error) bool { return target == errs.ErrPolicy }
 
 // Rule is what a policy says about one algorithm.
 type Rule struct {
-	// New applies to Sign and Encrypt, Existing to Verify and Decrypt.
+	// New applies to UseSign and UseEncrypt, Existing to UseVerify and
+	// UseDecrypt.
 	New, Existing Verdict
 	// ExistingRejectedFrom, when set, rejects existing data too from that
 	// instant on.
@@ -269,7 +269,7 @@ type Rule struct {
 	// that instant where Existing says Flagged.
 	ExistingFlaggedFrom time.Time
 	// PKIFlaggedFrom and PKIRejectedFrom, when set, take the place of
-	// ExistingFlaggedFrom and ExistingRejectedFrom for [VerifyPKI].
+	// ExistingFlaggedFrom and ExistingRejectedFrom for [UseVerifyPKI].
 	PKIFlaggedFrom, PKIRejectedFrom time.Time
 }
 
@@ -358,7 +358,7 @@ func (p *Policy) finish(d Decision) Decision {
 func (p *Policy) rule(alg Algorithm, use Use, at time.Time) Decision {
 	d := Decision{Use: use, Algorithm: alg}
 	r, ok := p.Rules[alg]
-	if !ok || use < Sign || use > VerifyPKI {
+	if !ok || use < UseSign || use > UseVerifyPKI {
 		d.Reason, d.Reference = "no rule allows this algorithm", "policy rules"
 		return d
 	}
@@ -370,7 +370,7 @@ func (p *Policy) rule(alg Algorithm, use Use, at time.Time) Decision {
 			at = time.Now()
 		}
 		flagged, rejected := r.ExistingFlaggedFrom, r.ExistingRejectedFrom
-		if use == VerifyPKI {
+		if use == UseVerifyPKI {
 			if !r.PKIFlaggedFrom.IsZero() {
 				flagged = r.PKIFlaggedFrom
 			}
@@ -767,7 +767,7 @@ func (p *Policy) AllowExistingMD5() {
 
 // Standard returns the default policy. SHA-1 and MD5 are never used for new
 // data. SHA-1 is flagged when read at an instant from 2014 on and rejected
-// from 2031; on certificates and revocation data ([VerifyPKI]) it is flagged
+// from 2031; on certificates and revocation data ([UseVerifyPKI]) it is flagged
 // from 2011 and rejected from 2017. MD5 is rejected unless
 // [Policy.AllowExistingMD5] is called. New RSA keys need 2048 bits and keys
 // under 1024 bits are not read; a shorter key than 2048 bits is flagged from
@@ -788,9 +788,9 @@ func Standard() *Policy {
 				Reason: "SHA-1 collisions are practical", Reference: refSHA1},
 			MD5:       {New: Rejected, Existing: Rejected, Reason: "MD5 collisions are practical", Reference: refMD5},
 			AES128CBC: cbc, AES192CBC: cbc, AES256CBC: cbc,
-			RSAOAEPSHA1:  {New: Flagged, Existing: Flagged, Reason: "SHA-1 is legacy, kept for readers that know no other RSAES-OAEP", Reference: refSHA1},
-			RSAPKCS1v15:  {New: Flagged, Existing: Flagged, Reason: "the padding invites chosen-ciphertext attacks on the recipient", Reference: "RFC 8017 7.2"},
-			TripleDESCBC: legacy, RC2CBC: legacy, TripleDES: legacy, CAST5: legacy, IDEA: legacy,
+			RSAOAEPSHA1:           {New: Flagged, Existing: Flagged, Reason: "SHA-1 is legacy, kept for readers that know no other RSAES-OAEP", Reference: refSHA1},
+			RSAPKCS1v15Encryption: {New: Flagged, Existing: Flagged, Reason: "the padding invites chosen-ciphertext attacks on the recipient", Reference: "RFC 8017 7.2"},
+			TripleDESCBC:          legacy, RC2CBC: legacy, TripleDES: legacy, CAST5: legacy, IDEA: legacy,
 			Blowfish: legacy, Twofish: legacy, DES: broken, RC4: broken,
 			DSA:       {New: Rejected, Existing: Flagged, Reason: "DSA is withdrawn for new signatures", Reference: "FIPS 186-5"},
 			P192:      {Reason: "below 112-bit security and not implemented", Reference: "NIST SP 800-131A"},

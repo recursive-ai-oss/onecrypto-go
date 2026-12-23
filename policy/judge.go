@@ -58,8 +58,8 @@ func (p *Policy) CheckTag(alg Algorithm, octets int, use Use, at time.Time) Deci
 
 // CheckKDF judges a password-based key derivation and its cost: the iteration
 // count for PBKDF2 and iterated S2K, the memory in KiB for Argon2, N*r*p for
-// scrypt and the rounds for bcrypt_pbkdf. use is Encrypt for protecting new
-// data and Decrypt for reading existing data. A cost beyond the limits of the
+// scrypt and the rounds for bcrypt_pbkdf. use is UseEncrypt for protecting new
+// data and UseDecrypt for reading existing data. A cost beyond the limits of the
 // policy is rejected. Deriving keys does not call this: the packages that
 // read files bound the cost with the policy's Limits.
 func (p *Policy) CheckKDF(kdf Algorithm, cost int64, use Use, at time.Time) Decision {

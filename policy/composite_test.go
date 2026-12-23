@@ -21,15 +21,15 @@ func TestCompositeKeys(t *testing.T) {
 		use policy.Use
 		d   policy.Decision
 	}{
-		{policy.Sign, policy.Standard().CheckKey(sign.Public(), policy.Sign, time.Time{})},
-		{policy.Encrypt, policy.Standard().CheckKey(kem.Public(), policy.Encrypt, time.Time{})},
+		{policy.UseSign, policy.Standard().CheckKey(sign.Public(), policy.UseSign, time.Time{})},
+		{policy.UseEncrypt, policy.Standard().CheckKey(kem.Public(), policy.UseEncrypt, time.Time{})},
 	} {
 		if c.d.Verdict != policy.Accepted {
 			t.Error(c.d)
 		}
 	}
 	// CNSA 2.0 does not list composites for new data.
-	if d := policy.CNSA2().CheckKey(sign.Public(), policy.Sign, time.Time{}); d.Verdict != policy.Rejected {
+	if d := policy.CNSA2().CheckKey(sign.Public(), policy.UseSign, time.Time{}); d.Verdict != policy.Rejected {
 		t.Error(d)
 	}
 }

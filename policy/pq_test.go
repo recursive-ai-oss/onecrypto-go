@@ -18,7 +18,7 @@ func TestPostQuantumKeys(t *testing.T) {
 		if got := policy.KeyAlgorithm(sk.Public()); string(got) != p.String() {
 			t.Errorf("%s is named %q", p, got)
 		}
-		if v := policy.Standard().CheckKey(sk.Public(), policy.Sign, time.Time{}).Verdict; v != policy.Accepted {
+		if v := policy.Standard().CheckKey(sk.Public(), policy.UseSign, time.Time{}).Verdict; v != policy.Accepted {
 			t.Errorf("%s: %v", p, v)
 		}
 	}
@@ -35,7 +35,7 @@ func TestPostQuantumKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := policy.CNSA2().CheckKey(small.Public(), policy.Encrypt, time.Time{}).Verdict; v != policy.Rejected {
+	if v := policy.CNSA2().CheckKey(small.Public(), policy.UseEncrypt, time.Time{}).Verdict; v != policy.Rejected {
 		t.Errorf("CNSA 2.0 accepts ML-KEM-512: %v", v)
 	}
 }
