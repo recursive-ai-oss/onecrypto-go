@@ -90,10 +90,11 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 	if refusedQuantum != nil && rank(best.key) == 0 {
 		return nil, fmt.Errorf("openpgp: the post-quantum key of a recipient cannot be used, and ClassicalOnly does not name it: %w", refusedQuantum)
 	}
-	best.features = c.preference(o.Time, o.Policy, packet.SubFeatures)
-	best.ciphers = c.preference(o.Time, o.Policy, packet.SubPreferredSymmetric)
-	best.hashes = c.preference(o.Time, o.Policy, packet.SubPreferredHash)
-	best.suites = c.preference(o.Time, o.Policy, packet.SubPreferredAEADSuites)
+	preference := c.preferences(o.Time, o.Policy)
+	best.features = preference(packet.SubFeatures)
+	best.ciphers = preference(packet.SubPreferredSymmetric)
+	best.hashes = preference(packet.SubPreferredHash)
+	best.suites = preference(packet.SubPreferredAEADSuites)
 	if rank(best.key) != 0 || rank(c.Primary) != 0 {
 		best.impliesAES256()
 	}

@@ -182,7 +182,7 @@ func verifyKeySignature(signer, primary *Key, s *packet.Signature, sub *Key, use
 	if err := trailer(h, s, nil); err != nil {
 		return err
 	}
-	return checkPrefix(signer.Public, s, h.Sum(nil), p, now)
+	return checkPrefixOnce(signer.memo, signer.Public, s, h.Sum(nil), p, now)
 }
 
 // judge holds what one judgement of a certificate needs.

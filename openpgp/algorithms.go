@@ -221,8 +221,10 @@ func leftPad(b []byte, n int) []byte {
 	return append(make([]byte, n-len(b), n), b...)
 }
 
-// checkValue checks the signature value of s over digest under key.
-func checkValue(key *packet.PublicKey, s *packet.Signature, digest []byte, p *policy.Policy, now time.Time) error {
+// checkValueOnce checks the signature value of s over digest under key. The
+// arithmetic is not repeated for a signature m has seen verify; every other
+// check is made again. m may be nil.
+func checkValueOnce(m *keyMemo, key *packet.PublicKey, s *packet.Signature, digest []byte, p *policy.Policy, now time.Time) error {
 	fail := errs.New(errs.ErrTampered, "openpgp: the signature does not check")
 	if s.Algorithm != key.Algorithm {
 		return fail
@@ -246,7 +248,18 @@ func checkValue(key *packet.PublicKey, s *packet.Signature, digest []byte, p *po
 	if err != nil {
 		return err
 	}
-	return signatureHolds(pub, key, s, h, digest)
+	if m == nil {
+		return signatureHolds(pub, key, s, h, digest)
+	}
+	id := signatureID(key, s, digest)
+	if m.verified(id) {
+		return nil
+	}
+	if err := signatureHolds(pub, key, s, h, digest); err != nil {
+		return err
+	}
+	m.remember(id)
+	return nil
 }
 
 // signatureHolds checks the signature value alone, whatever any policy thinks
@@ -387,10 +400,15 @@ func newDigest(s *packet.Signature) (hash.Hash, error) {
 // checkPrefix compares the digest with the two octets the signature carries
 // and then checks the signature value.
 func checkPrefix(key *packet.PublicKey, s *packet.Signature, digest []byte, p *policy.Policy, now time.Time) error {
+	return checkPrefixOnce(nil, key, s, digest, p, now)
+}
+
+// checkPrefixOnce is checkPrefix with checkValueOnce.
+func checkPrefixOnce(m *keyMemo, key *packet.PublicKey, s *packet.Signature, digest []byte, p *policy.Policy, now time.Time) error {
 	if digest[0] != s.HashPrefix[0] || digest[1] != s.HashPrefix[1] {
 		return errs.New(errs.ErrTampered, "openpgp: the digest does not match the signature")
 	}
-	return checkValue(key, s, digest, p, now)
+	return checkValueOnce(m, key, s, digest, p, now)
 }
 
 // knownCritical reports whether every critical subpacket the signature covers

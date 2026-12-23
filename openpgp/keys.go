@@ -74,6 +74,7 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 		tag := f.Packet.Tag()
 		if key != nil {
 			key.fingerprint, key.keyID = key.Public.Fingerprint(), key.Public.KeyID()
+			key.memo = &keyMemo{}
 		}
 		switch {
 		case key != nil && !key.Public.Subkey:

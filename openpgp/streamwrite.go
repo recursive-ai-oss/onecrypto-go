@@ -80,7 +80,7 @@ func newMDCWriter(dst io.Writer, block cipher.Block, random io.Reader) (*mdcWrit
 	}
 	copy(prefix[n:], prefix[n-2:n])
 	//lint:ignore SA1019 OpenPGP defines its data in CFB mode
-	m := &mdcWriter{dst: dst, stream: cipher.NewCFBEncrypter(block, make([]byte, n)), hash: sha1.New(), buf: make([]byte, 32<<10)}
+	m := &mdcWriter{dst: dst, stream: cipher.NewCFBEncrypter(block, make([]byte, n)), hash: sha1.New()}
 	_, err := m.Write(prefix)
 	return m, err
 }
@@ -88,6 +88,9 @@ func newMDCWriter(dst io.Writer, block cipher.Block, random io.Reader) (*mdcWrit
 func (m *mdcWriter) Write(p []byte) (int, error) {
 	n := len(p)
 	for len(p) > 0 {
+		if len(m.buf) < min(len(p), mdcMaxBuffer) {
+			m.buf = make([]byte, min(max(len(p), mdcMinBuffer), mdcMaxBuffer))
+		}
 		k := min(len(p), len(m.buf))
 		m.hash.Write(p[:k])
 		m.stream.XORKeyStream(m.buf[:k], p[:k])
