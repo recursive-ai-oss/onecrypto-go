@@ -93,7 +93,11 @@ type engine struct {
 	// For revocation.
 	memo *memo
 	// cas are the authorities of the path whose revocation is being asked.
-	cas      []*node
+	cas []*node
+	// target is the pinned certificate being asked about, and read the data
+	// about it that was read.
+	target   *node
+	read     map[string]bool
 	nodes    map[*pkix.Certificate]*node
 	crls     map[*pkix.CRL]*crlIndex
 	wanted   map[string]bool // serial numbers lists are indexed by

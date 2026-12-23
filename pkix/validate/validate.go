@@ -45,8 +45,9 @@ import (
 type Anchor struct {
 	// Certificate is the trusted certificate. When nil, Name and PublicKey are
 	// the anchor. Where it is the certificate being validated, supply its
-	// issuer's certificate too, or unchecked revocation data that lists it
-	// leaves its status unknown.
+	// issuer's certificate too. Revocation data that says it is revoked and
+	// that no key at hand can read, whoever wrote it, leaves its status
+	// unknown and the certificate refused as undecided.
 	Certificate *pkix.Certificate
 	Name        pkix.Name
 	PublicKey   pkix.PublicKeyInfo

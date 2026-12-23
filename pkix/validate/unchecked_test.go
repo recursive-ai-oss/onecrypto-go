@@ -5,10 +5,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/asn1"
 	"math/big"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,10 +52,11 @@ func TestAnchorTargetWithoutIssuer(t *testing.T) {
 	expect(t, "a response", pinned.c, o, validate.Indeterminate, validate.Unknown)
 	o.OCSP = []*pkix.OCSPBasicResponse{answer(root, root, endEntity(root).c, pkix.OCSPRevoked, now, now, now.Add(day))}
 	expect(t, "a response about another", pinned.c, o, validate.Valid, validate.Unknown)
-	// With the issuer's key at hand, a list it did not sign says nothing.
+	// A revocation no key can read leaves the status open, whoever wrote
+	// it, even with the issuer's key at hand.
 	o.OCSP, o.CRLs = nil, []*pkix.CRL{revoking(stranger(x509.KeyUsageCRLSign), pinned.c)}
 	o.Intermediates = []*pkix.Certificate{root.c}
-	expect(t, "a stranger's list beside the issuer", pinned.c, o, validate.Valid, validate.Unknown)
+	expect(t, "a stranger's list beside the issuer", pinned.c, o, validate.Indeterminate, validate.Unknown)
 }
 
 // A list of an indirect issuer that revokes, signed with a refused algorithm,
@@ -208,5 +211,60 @@ func TestAnchorTargetBesideMadeUpIssuers(t *testing.T) {
 		expect(t, name+", sound", pinned.c, o, validate.Valid, validate.Good)
 		o.Anchors, o.Intermediates = base.Anchors, []*pkix.Certificate{junk, root.c}
 		expect(t, name+", sound, issuer supplied", pinned.c, o, validate.Valid, validate.Unknown)
+	}
+}
+
+// What decides is whether the revocation was read, not which keys were tried:
+// a made up certificate that holds the authority's key in another form checks
+// the signature of the pinned certificate and reads nothing else.
+func TestAnchorTargetBesideRewrittenKeys(t *testing.T) {
+	key := must(rsa.GenerateKey(rand.Reader, 2048))
+	ca := issue("Root", nil, true, x509.KeyUsageCertSign|x509.KeyUsageCRLSign, now.Add(-day), now.Add(day))
+	ca.k = key
+	ca.c = must(pkix.CreateCertificate(&pkix.CertificateTemplate{Subject: ca.c.Subject, PublicKey: must(pkix.NewPublicKeyInfo(key.Public())),
+		SerialNumber: big.NewInt(1), NotBefore: now.Add(-day), NotAfter: now.Add(day), Extensions: ca.c.Extensions}, nil, key, nil))
+	bits := x509.MarshalPKCS1PublicKey(&key.PublicKey)
+	extra := must(asn1.Marshal(struct {
+		N    *big.Int
+		E, X int
+	}{key.N, key.E, 0}))
+	info := func(oid asn1.ObjectIdentifier, bits []byte) pkix.PublicKeyInfo {
+		type algorithm struct {
+			ID         asn1.ObjectIdentifier
+			Parameters asn1.RawValue `asn1:"optional"`
+		}
+		a := algorithm{ID: oid}
+		// RFC 3279 2.3.1: rsaEncryption has NULL parameters.
+		if oid[len(oid)-1] == 1 {
+			a.Parameters = asn1.NullRawValue
+		}
+		return must(pkix.ParsePublicKeyInfo(must(asn1.Marshal(struct {
+			Algorithm algorithm
+			Key       asn1.BitString
+		}{a, asn1.BitString{Bytes: bits, BitLength: 8 * len(bits)}}))))
+	}
+	rsaEncryption, pss := asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}, asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 10}
+	for name, c := range map[string]struct {
+		key  pkix.PublicKeyInfo
+		sign *pkix.SignatureOptions
+	}{
+		"an element more":   {info(rsaEncryption, extra), nil},
+		"an octet more":     {info(rsaEncryption, append(slices.Clip(bits), 0)), nil},
+		"restricted to PSS": {info(pss, bits), &pkix.SignatureOptions{PSS: true}},
+	} {
+		pinned := must(pkix.CreateCertificate(&pkix.CertificateTemplate{Subject: must(pkix.ParseNameString("CN=leaf")), PublicKey: ca.c.PublicKey,
+			SerialNumber: big.NewInt(2), NotBefore: now.Add(-day), NotAfter: now.Add(day)}, ca.c, key, c.sign))
+		o := validate.Options{Anchors: validate.Anchors(pinned), Time: now, Revocation: validate.RequireAll,
+			Intermediates: []*pkix.Certificate{madeUp(c.key, x509.KeyUsageCRLSign)}}
+		byList, byResponse := o, o
+		byList.CRLs = []*pkix.CRL{revoking(ca, pinned)}
+		byResponse.OCSP = []*pkix.OCSPBasicResponse{answer(ca, ca, pinned, pkix.OCSPRevoked, now, now, now.Add(day))}
+		expect(t, name+", a list", pinned, byList, validate.Indeterminate, validate.Unknown)
+		expect(t, name+", a response", pinned, byResponse, validate.Indeterminate, validate.Unknown)
+		// With the authority's certificate the revocation is read.
+		byResponse.Intermediates = append(byResponse.Intermediates, ca.c)
+		expect(t, name+", the issuer supplied", pinned, byResponse, validate.Invalid, validate.Revoked)
+		byResponse.OCSP = []*pkix.OCSPBasicResponse{answer(ca, ca, pinned, pkix.OCSPGood, now, now, now.Add(day))}
+		expect(t, name+", sound", pinned, byResponse, validate.Valid, validate.Unknown)
 	}
 }

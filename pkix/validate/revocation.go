@@ -233,61 +233,36 @@ func (e *engine) anchorTarget(a *attempt) {
 		}
 		return 0
 	}
-	// The keys that verified the certificate's signature are asked. Only when
-	// none did are those asked that this module cannot check it with, which
-	// anyone can make up.
-	type issuerKey struct {
-		by     *node
-		pooled bool
-	}
-	var verified, unsupported []issuerKey
-	// listsChecked means a verified key is one that CRLs can be checked with.
-	listsChecked, dropped, before := false, false, e.limitCount
+	// The keys that verified the certificate's signature are asked. What
+	// decides is then what became of the data that says it is revoked.
+	e.target, e.read = t, map[string]bool{}
+	tried, before := 0, e.limitCount
 	for i, list := range [2][]*node{e.anchorBy[name], e.byName[name]} {
 		for _, by := range list {
-			if len(verified) >= e.limits.MaxCandidates {
+			if tried >= e.limits.MaxCandidates {
 				e.limit()
 				break
 			}
-			switch sig := e.certSignature(t, by); {
-			case sig.ok:
-				verified = append(verified, issuerKey{by, i > 0})
-				// RFC 5280 6.3.3 (f): a certificate that signs lists allows it.
-				listsChecked = listsChecked || by.cert == nil || by.read().has(1<<6)
-			case !errors.Is(sig.err, errs.ErrUnsupported):
-			case len(unsupported) < e.limits.MaxCandidates:
-				unsupported = append(unsupported, issuerKey{by, i > 0})
-			default:
-				dropped = true
+			if !e.certSignature(t, by).ok {
+				continue
+			}
+			tried++
+			got := e.status(t, by, by, 0, false)
+			// Only an anchor's key can show it good.
+			if i > 0 && got.Status == Good {
+				got.Status = Unknown
+			}
+			if weight(got) >= weight(r) {
+				r = got
 			}
 		}
 	}
-	if len(verified) == 0 {
-		verified = unsupported
-		if dropped {
-			e.limit()
+	if r.Status != Revoked && e.unreadAgainst(t) {
+		r.Status, r.LimitReached = Unknown, r.LimitReached || e.limitCount != before
+		if r.LimitReached {
+			r.Unread = cmp.Or(r.Unread, "a work limit was reached")
 		}
-	}
-	for _, k := range verified {
-		got := e.status(t, k.by, k.by, 0, false)
-		// Only an anchor's key can show it good.
-		if k.pooled && got.Status == Good {
-			got.Status = Unknown
-		}
-		if weight(got) >= weight(r) {
-			r = got
-		}
-	}
-	// No key may have been at hand to check what was supplied, or a limit may
-	// have stopped the search for one. Where one was, what it does not verify
-	// could have been made by anyone.
-	stopped := e.limitCount != before
-	if r.Status != Revoked && r.Unread == "" && (!listsChecked || stopped) && e.speaksAgainst(t) {
-		r.Status, r.LimitReached = Unknown, stopped
-		r.Unread = "no key at hand could check it"
-		if stopped {
-			r.Unread = "a work limit was reached"
-		}
+		r.Unread = cmp.Or(r.Unread, "no key at hand could check it")
 	}
 	a.revocation[0] = r
 	switch {
@@ -300,15 +275,30 @@ func (e *engine) anchorTarget(a *attempt) {
 	}
 }
 
-// speaksAgainst reports whether supplied revocation data, checked or not, says
-// that the certificate is revoked: a list of its issuer that lists it, or a
-// response with that answer for it.
-func (e *engine) speaksAgainst(n *node) bool {
+// judged records that an item of revocation data was read to an answer about
+// the pinned certificate: its signature verified and what it says was weighed.
+func (e *engine) judged(n *node, item string) {
+	if n == e.target {
+		e.read[item] = true
+	}
+}
+
+// unreadAgainst reports whether supplied revocation data says that the pinned
+// certificate is revoked, a list of its issuer or a response about it, and was
+// not read, whoever may have written it.
+func (e *engine) unreadAgainst(n *node) bool {
 	cert := n.cert
 	for _, lists := range [2][]*pkix.CRL{e.o.CRLs, e.o.EmbeddedCRLs} {
 		for _, c := range lists {
-			if c != nil && (e.memo.sameName(c.Issuer, cert.Issuer) || e.delegatedTo(n, c.Issuer)) &&
-				e.index(c).find(c, cert.Issuer, cert.SerialNumber) != nil {
+			if c == nil || !e.memo.sameName(c.Issuer, cert.Issuer) && !e.delegatedTo(n, c.Issuer) {
+				continue
+			}
+			entry := e.index(c).find(c, cert.Issuer, cert.SerialNumber)
+			if entry == nil || e.read[e.memo.digest(crypto.SHA256, c.Raw)] {
+				continue
+			}
+			// RFC 5280 5.3.1: removeFromCRL lifts a hold.
+			if reason, has, err := entry.Reason(); err != nil || !has || reason.String() != "removeFromCRL" {
 				return true
 			}
 		}
@@ -320,7 +310,8 @@ func (e *engine) speaksAgainst(n *node) bool {
 					return false
 				}
 				h := s.CertID.Hash()
-				return h == 0 || string(s.CertID.IssuerNameHash) == e.memo.digest(h, cert.Issuer.Raw)
+				return (h == 0 || string(s.CertID.IssuerNameHash) == e.memo.digest(h, cert.Issuer.Raw)) &&
+					!e.read[e.memo.digest(crypto.SHA256, r.Raw)+string(s.CertID.Raw)]
 			}) {
 				return true
 			}
@@ -675,6 +666,7 @@ func (e *engine) fromCRLs(v *evidence, used *[2]int, n, issuer, anchor *node, de
 			if !v.more(&used[source]) {
 				break
 			}
+			e.judged(n, sum)
 			u := usableCRL{list: c, x: x, self: by.self, revokeOnly: by.revokeOnly, signer: by.signer, expired: e.expired(by.signer)}
 			if x.base == nil {
 				complete = append(complete, u)
@@ -1131,6 +1123,7 @@ func (e *engine) fromOCSP(v *evidence, used *[2]int, n, issuer, anchor *node, de
 				}
 				switch s.Status {
 				case pkix.OCSPRevoked:
+					e.judged(n, sum+string(s.CertID.Raw))
 					if fresh || permanent(s.Reason, s.HasReason) {
 						if v.revoke(s.RevokedAt, s.Reason, s.HasReason) {
 							v.usedResponse(r, responder)

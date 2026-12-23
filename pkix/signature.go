@@ -1,6 +1,7 @@
 package pkix
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -295,6 +296,20 @@ func (p PublicKeyInfo) Verify(alg AlgorithmIdentifier, signed, signature []byte,
 	return info, nil
 }
 
+// rsaPublicKey reads an RSAPublicKey (RFC 8017 A.1.1), which has one encoding:
+// the DER of the modulus and exponent and nothing else. Another would give one
+// key two hashes, by which OCSP and key identifiers name it.
+func rsaPublicKey(data []byte) (*rsa.PublicKey, error) {
+	k, err := x509.ParsePKCS1PublicKey(data)
+	if err != nil {
+		return nil, errs.Wrap(errs.ErrFormat, "pkix: malformed RSA public key", err)
+	}
+	if !bytes.Equal(x509.MarshalPKCS1PublicKey(k), data) {
+		return nil, errs.New(errs.ErrFormat, "pkix: RSA public key not in DER")
+	}
+	return k, nil
+}
+
 // signingKey returns the key, if it may make signatures of the scheme.
 func (p PublicKeyInfo) signingKey(s scheme) (crypto.PublicKey, error) {
 	mismatch := errs.New(errs.ErrWrongKey, "pkix: the key does not fit the signature algorithm")
@@ -304,9 +319,9 @@ func (p PublicKeyInfo) signingKey(s scheme) (crypto.PublicKey, error) {
 		}
 		// RFC 4055 1.2: the key is an RSAPublicKey under its own identifier,
 		// and its parameters restrict the signatures (3.3).
-		key, err := x509.ParsePKCS1PublicKey(p.PublicKey)
+		key, err := rsaPublicKey(p.PublicKey)
 		if err != nil {
-			return nil, errs.Wrap(errs.ErrFormat, "pkix: malformed RSA public key", err)
+			return nil, err
 		}
 		if p.Algorithm.Parameters != nil {
 			r, err := pssParameters(p.Algorithm.Parameters)
