@@ -18,7 +18,9 @@ func AnyOverlap(x, y []byte) bool {
 	if len(x) == 0 || len(y) == 0 {
 		return false
 	}
-	a, b := reflect.ValueOf(x).Pointer(), reflect.ValueOf(y).Pointer()
+	// The address of the first element, not the slice: a slice put into
+	// reflect.ValueOf is allocated on the heap, a pointer is not.
+	a, b := reflect.ValueOf(&x[0]).Pointer(), reflect.ValueOf(&y[0]).Pointer()
 	return a < b+uintptr(len(y)) && b < a+uintptr(len(x))
 }
 
