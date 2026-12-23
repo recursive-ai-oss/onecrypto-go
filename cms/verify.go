@@ -1082,6 +1082,9 @@ func (sd *SignedData) VerifyDetached(content io.Reader, opts *VerifyOptions) (*R
 
 // VerifyDetached reads the detached signature msg and checks it over content,
 // which must be the exact signed octets (for S/MIME, the canonical MIME part).
+// A message that carries content of its own is refused with an error matching
+// onecrypto.ErrFormat, even when that content is the same: use [Verify], which
+// returns it, and compare.
 // See [Verify] for the meaning of the result and the error, and
 // [SignedData.VerifyDetached] for memory use.
 func VerifyDetached(msg, content io.Reader, opts *VerifyOptions) (*Result, error) {

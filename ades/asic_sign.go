@@ -203,6 +203,10 @@ func (a *ASiC) writeODFManifest() {
 	a.add(odfManifestName, w.b)
 }
 
+// A container signs its own files: content from the caller would be passed
+// over.
+var errASiCContent = formatError("content was supplied for a container, which holds what it signs")
+
 // requestToken obtains a time-stamp over data and checks it, and its authority
 // too when the options have trust anchors.
 func requestToken(ctx context.Context, opts *AugmentOptions, data []byte) ([]byte, error) {
@@ -245,6 +249,9 @@ func (a *ASiC) Timestamp(ctx context.Context, names []string, opts *AugmentOptio
 	if opts != nil {
 		o = *opts
 	}
+	if o.Content != nil {
+		return errASiCContent
+	}
 	name, err := a.evidenceName("timestamp", "", ".tst")
 	if err != nil {
 		return err
@@ -272,6 +279,9 @@ func (a *ASiC) Augment(ctx context.Context, level Level, opts *AugmentOptions) e
 	var o AugmentOptions
 	if opts != nil {
 		o = *opts
+	}
+	if o.Content != nil {
+		return errASiCContent
 	}
 	if _, ok := a.File(latestArchive); ok {
 		return unsupported("the signatures of an archived container are not changed")
@@ -352,6 +362,9 @@ func (a *ASiC) Archive(ctx context.Context, opts *AugmentOptions) error {
 	var o AugmentOptions
 	if opts != nil {
 		o = *opts
+	}
+	if o.Content != nil {
+		return errASiCContent
 	}
 	if o.Timestamper == nil {
 		return ErrValidationData

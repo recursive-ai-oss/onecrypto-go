@@ -479,6 +479,14 @@ func (v *verifier) message(dst io.Writer, r packetSource, requireSigned, digest 
 
 // VerifyDetached verifies the signatures, binary or armored, over content.
 // The error is as for Verify. Nothing of the content is kept in memory.
+//
+// Only content is verified, whatever else the signature file holds. An armored
+// file is read to the end of its first block, so a signed message in a block
+// after the signatures is not read. A cleartext signed message given as the
+// signature is judged by its signature block over content; its own text is not
+// used. Both pass when that signature fits content, for instance because the
+// message holds the same octets. Binary signatures with anything but signature
+// packets beside them are refused.
 func VerifyDetached(signature, content io.Reader, opts *VerifyOptions) (*Result, error) {
 	v := newVerifier(opts)
 	in, err := binaryInput(signature)

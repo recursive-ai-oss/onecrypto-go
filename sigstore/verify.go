@@ -76,6 +76,10 @@ func Verify(bundle, artifact []byte, root *TrustedRoot, id Identity) (*Report, e
 // A bundle of version 0.1 needs a signed entry timestamp from the log and a
 // later one an inclusion proof; whatever an entry carries of either must hold.
 // Every log entry and time-stamp present must verify.
+//
+// A DSSE envelope carries the payload it signs. The artifact is still required
+// and must be that payload, or be named by the statement in it, so a caller's
+// file that is identical to an embedded payload passes.
 func (b *Bundle) Verify(artifact Artifact, o *VerifyOptions) (*Report, error) {
 	if b == nil || (b.Message == nil) == (b.Envelope == nil) {
 		return nil, malformed("bundle")
