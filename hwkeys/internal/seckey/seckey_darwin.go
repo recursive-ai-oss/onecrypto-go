@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"recursiveai.org/go/onecrypto/hwkeys/internal/ffi"
+	"recursiveai.org/go/onecrypto/hwkeys/internal/mem"
 )
 
 // Ref is a CoreFoundation object, or 0.
@@ -90,7 +91,7 @@ func constant(name string) (Ref, error) {
 	if err != nil {
 		return 0, err
 	}
-	return Ref(binary.LittleEndian.Uint64(ffi.Read(at, 8))), nil
+	return Ref(binary.LittleEndian.Uint64(mem.Read(at, 8))), nil
 }
 
 // Release releases r, unless it is 0.
@@ -114,7 +115,7 @@ func Run(allow bool, f func() error) error {
 	if allow {
 		return f()
 	}
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	before, at := pins.Alloc(1)
 	if s := int32(ffi.Call(api.getInteraction, at)); s != 0 {
@@ -128,7 +129,7 @@ func Run(allow bool, f func() error) error {
 }
 
 func data(b []byte) (Ref, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	in, at := pins.Alloc(len(b))
 	copy(in, b)
@@ -149,12 +150,12 @@ func bytesOf(r Ref) ([]byte, error) {
 	if n == 0 {
 		return []byte{}, nil
 	}
-	return ffi.Read(ffi.Call(api.dataBytes, uintptr(r)), n), nil
+	return mem.Read(ffi.Call(api.dataBytes, uintptr(r)), n), nil
 }
 
 // dictionary builds a CFDictionary of pairs of constants or objects.
 func dictionary(pairs ...Ref) (Ref, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	n := len(pairs) / 2
 	keys, keysAt := pins.Alloc(8 * n)
@@ -211,7 +212,7 @@ func NewKey(external []byte, rsa, private bool) (Ref, error) {
 		return 0, err
 	}
 	defer Release(d)
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	cfError, errorAt := pins.Alloc(8)
 	key := Ref(ffi.Call(api.keyCreate, uintptr(d), uintptr(attributes), errorAt))
@@ -227,7 +228,7 @@ func FindKey(der []byte, path string) (Ref, error) {
 	if err := load(); err != nil {
 		return 0, err
 	}
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 
 	var keychain Ref
@@ -294,7 +295,7 @@ func operate(function string, fn uintptr, key Ref, algorithm string, input []byt
 		return nil, err
 	}
 	defer Release(d)
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	cfError, errorAt := pins.Alloc(8)
 	out := Ref(ffi.Call(fn, uintptr(key), uintptr(a), uintptr(d), errorAt))
@@ -336,7 +337,7 @@ func Agree(key Ref, algorithm string, point []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer Release(parameters)
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	cfError, errorAt := pins.Alloc(8)
 	out := Ref(ffi.Call(api.exchange, uintptr(key), uintptr(a), uintptr(peer), uintptr(parameters), errorAt))

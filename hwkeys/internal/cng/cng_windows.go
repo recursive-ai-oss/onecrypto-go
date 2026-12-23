@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 
 	"recursiveai.org/go/onecrypto/hwkeys/internal/ffi"
+	"recursiveai.org/go/onecrypto/hwkeys/internal/mem"
 )
 
 // Error is a failed call. Status is its SECURITY_STATUS or GetLastError value.
@@ -62,7 +63,7 @@ func load() error {
 			api.err = err
 			return
 		}
-		var pins ffi.Pins
+		var pins mem.Pins
 		defer pins.Free()
 		buf, at := pins.Alloc(2 * 512)
 		n := uint32(ffi.Call(systemDirectory, at, 512))
@@ -124,7 +125,7 @@ func lastError(name string, fn uintptr, args ...uintptr) (uintptr, error) {
 }
 
 // wide returns s as a NUL-terminated UTF-16 string in pinned memory.
-func wide(pins *ffi.Pins, s string) (uintptr, error) {
+func wide(pins *mem.Pins, s string) (uintptr, error) {
 	u, err := syscall.UTF16FromString(s)
 	if err != nil {
 		return 0, errors.New("cng: a name holds a NUL")
@@ -136,7 +137,7 @@ func wide(pins *ffi.Pins, s string) (uintptr, error) {
 	return at, nil
 }
 
-func input(pins *ffi.Pins, data []byte) uintptr {
+func input(pins *mem.Pins, data []byte) uintptr {
 	b, at := pins.Alloc(len(data))
 	copy(b, data)
 	return at
@@ -173,7 +174,7 @@ func FindCertificateKey(store string, machine bool, der []byte, silent bool) (*K
 	if err := load(); err != nil {
 		return nil, err
 	}
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	name, err := wide(&pins, store)
 	if err != nil {
@@ -226,15 +227,15 @@ func FindCertificateKey(store string, machine bool, der []byte, silent bool) (*K
 // encoded returns the certificate of a CERT_CONTEXT: pbCertEncoded at offset 8
 // and cbCertEncoded at offset 16.
 func encoded(cert uintptr) []byte {
-	c := ffi.Read(cert, 24)
+	c := mem.Read(cert, 24)
 	n := binary.LittleEndian.Uint32(c[16:])
 	if n > 1<<24 {
 		return nil
 	}
-	return ffi.Read(uintptr(binary.LittleEndian.Uint64(c[8:])), int(n))
+	return mem.Read(uintptr(binary.LittleEndian.Uint64(c[8:])), int(n))
 }
 
-func acquire(pins *ffi.Pins, cert uintptr, silent bool) (*Key, error) {
+func acquire(pins *mem.Pins, cert uintptr, silent bool) (*Key, error) {
 	// CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG, and CRYPT_ACQUIRE_SILENT_FLAG.
 	flags := uintptr(0x40000)
 	if silent {
@@ -255,7 +256,7 @@ func OpenKey(provider, name string, machine, silent bool) (*Key, error) {
 	if err := load(); err != nil {
 		return nil, err
 	}
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	providerAt, err := wide(&pins, provider)
 	if err != nil {
@@ -287,7 +288,7 @@ func OpenKey(provider, name string, machine, silent bool) (*Key, error) {
 
 // output runs a function that writes at most size octets and their number.
 func output(name string, size int, call func(at, size, lengthAt uintptr) uint32) ([]byte, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	buf, at := pins.Alloc(size)
 	length, lengthAt := pins.Alloc(4)
@@ -302,7 +303,7 @@ func output(name string, size int, call func(at, size, lengthAt uintptr) uint32)
 }
 
 func (k *Key) property(object uintptr, name string) ([]byte, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	at, err := wide(&pins, name)
 	if err != nil {
@@ -333,7 +334,7 @@ func (k *Key) AlgorithmGroup() string {
 // PublicBlob exports the public key as a BCRYPT_RSAPUBLIC_BLOB or
 // BCRYPT_ECCPUBLIC_BLOB ("RSAPUBLICBLOB", "ECCPUBLICBLOB").
 func (k *Key) PublicBlob(kind string) ([]byte, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	at, err := wide(&pins, kind)
 	if err != nil {
@@ -346,7 +347,7 @@ func (k *Key) PublicBlob(kind string) ([]byte, error) {
 
 // padding builds the BCRYPT_PKCS1_PADDING_INFO, BCRYPT_PSS_PADDING_INFO or
 // BCRYPT_OAEP_PADDING_INFO of flags. hash is a CNG algorithm name, "" for none.
-func padding(pins *ffi.Pins, flags uint32, hash string, salt int) (uintptr, error) {
+func padding(pins *mem.Pins, flags uint32, hash string, salt int) (uintptr, error) {
 	if hash == "" {
 		return 0, nil
 	}
@@ -366,7 +367,7 @@ func padding(pins *ffi.Pins, flags uint32, hash string, salt int) (uintptr, erro
 // Sign signs a digest. flags and hash select the RSA padding and are zero for
 // ECDSA, whose result is r and s of one length each.
 func (k *Key) Sign(digest []byte, flags uint32, hash string, salt int) ([]byte, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	info, err := padding(&pins, flags, hash, salt)
 	if err != nil {
@@ -381,7 +382,7 @@ func (k *Key) Sign(digest []byte, flags uint32, hash string, salt int) ([]byte, 
 // Decrypt decrypts with the padding flags name; hash is that of OAEP. size is
 // the length of the modulus.
 func (k *Key) Decrypt(ciphertext []byte, flags uint32, hash string, size int) ([]byte, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	info, err := padding(&pins, flags, hash, 0)
 	if err != nil {
@@ -396,7 +397,7 @@ func (k *Key) Decrypt(ciphertext []byte, flags uint32, hash string, size int) ([
 // Agree returns the raw ECDH secret with the peer's BCRYPT_ECCPUBLIC_BLOB,
 // little-endian as CNG gives it.
 func (k *Key) Agree(peer []byte, silent bool) ([]byte, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	kind, err := wide(&pins, "ECCPUBLICBLOB")
 	if err != nil {
