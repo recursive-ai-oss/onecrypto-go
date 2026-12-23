@@ -82,7 +82,7 @@ func judgeDigest(s *packet.Signature, p *policy.Policy, now time.Time) (policy.D
 	if s.Hash == packet.RIPEMD160 {
 		name = policy.SHA1
 	}
-	d := p.Check(name, policy.Verify, now)
+	d := p.Check(name, policy.UseVerify, now)
 	return d, d.Err()
 }
 
@@ -239,9 +239,9 @@ func checkValue(key *packet.PublicKey, s *packet.Signature, digest []byte, p *po
 		return unsupported("this digest algorithm")
 	}
 	if _, isDSA := pub.(*dsa.PublicKey); isDSA {
-		err = p.Check(policy.DSA, policy.Verify, now).Err()
+		err = p.Check(policy.DSA, policy.UseVerify, now).Err()
 	} else {
-		err = checkKey(p, pub, policy.Verify, now).Err()
+		err = checkKey(p, pub, policy.UseVerify, now).Err()
 	}
 	if err != nil {
 		return err

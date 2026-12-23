@@ -43,7 +43,7 @@ func (k LogKey) verify(signed, signature []byte, p *policy.Policy, at time.Time)
 	if !keyFits(key, k.KeyDetails) {
 		return unsupported("log key algorithm " + strconv.Quote(clip(k.KeyDetails)))
 	}
-	if err := p.CheckKey(key, policy.Verify, at).Err(); err != nil {
+	if err := p.CheckKey(key, policy.UseVerify, at).Err(); err != nil {
 		return err
 	}
 	bad := errs.New(errs.ErrTampered, "sigstore: the log's signature does not verify")

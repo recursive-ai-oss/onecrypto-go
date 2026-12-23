@@ -210,7 +210,7 @@ func ParsePrivateKey(data, passphrase []byte, limits policy.Limits) (*PrivateKey
 	if c, _ := cipherByName(v.Cipher); err == nil && c.cbc {
 		algorithm := map[int]policy.Algorithm{16: policy.AES128CBC, 24: policy.AES192CBC, 32: policy.AES256CBC}[c.key]
 		var p *policy.Policy
-		if d := p.Check(algorithm, policy.Decrypt, time.Time{}); d.Verdict != policy.Accepted {
+		if d := p.Check(algorithm, policy.UseDecrypt, time.Time{}); d.Verdict != policy.Accepted {
 			k.Warnings = append(k.Warnings, d)
 		}
 	}

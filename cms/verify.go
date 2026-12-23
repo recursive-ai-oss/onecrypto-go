@@ -510,7 +510,7 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 		hashes = append(hashes, s.mgf)
 	}
 	for _, h := range hashes {
-		decision := v.policy.Check(hashAlgorithm(h), policy.Verify, v.at)
+		decision := v.policy.Check(hashAlgorithm(h), policy.UseVerify, v.at)
 		if err := decision.Err(); err != nil {
 			judge("policy", "policy", &ruleError{"policy", "policy", err})
 			return reject()
@@ -862,7 +862,7 @@ func (v *verifier) checkSigningCertificate(si *SignerInfo, c *pkix.Certificate) 
 			if hash, known = digestHash(a); !known {
 				return fail(rule, ref, errs.ErrUnsupported, "certificate hash algorithm not supported")
 			}
-			if err := v.policy.Check(policy.HashAlgorithm(hash), policy.Verify, v.at).Err(); err != nil {
+			if err := v.policy.Check(policy.HashAlgorithm(hash), policy.UseVerify, v.at).Err(); err != nil {
 				return &ruleError{"policy", "policy", err}
 			}
 			id = id[1:]
@@ -886,7 +886,7 @@ func (v *verifier) checkSignature(si *SignerInfo, c *pkix.Certificate, s scheme,
 	if err != nil {
 		return none, &ruleError{rule, ref, err}
 	}
-	decision := v.policy.CheckKey(key.pub, policy.Verify, v.at)
+	decision := v.policy.CheckKey(key.pub, policy.UseVerify, v.at)
 	if err := decision.Err(); err != nil {
 		return none, &ruleError{"policy", "policy", err}
 	}

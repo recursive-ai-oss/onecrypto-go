@@ -252,7 +252,7 @@ func (c *examination) constraints() {
 // SHA-1 is, cannot be relied on (ETSI TS 119 312).
 func (c *examination) reliable() {
 	for _, a := range c.weak {
-		if d := c.opts.Policy.Check(a, policy.Verify, c.out.BestSignatureTime); d.Verdict != policy.Accepted {
+		if d := c.opts.Policy.Check(a, policy.UseVerify, c.out.BestSignatureTime); d.Verdict != policy.Accepted {
 			c.fail(Indeterminate, CryptoConstraintsFailure, refused(string(a)+" is not relied on at the time the signature is proven at"))
 		}
 	}

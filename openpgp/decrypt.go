@@ -235,7 +235,7 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 				return nil
 			}
 			if pub, err := publicEncryptionKey(k.Public); err == nil {
-				if err := checkKey(d.policy, pub, policy.Decrypt, d.v.now).Err(); err != nil {
+				if err := checkKey(d.policy, pub, policy.UseDecrypt, d.v.now).Err(); err != nil {
 					note(err)
 					return nil
 				}

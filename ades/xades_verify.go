@@ -185,7 +185,7 @@ func (c *xadesExam) run() {
 	}
 	// The signer is the certificate the first reference names.
 	if len(refs) > 0 && refs[0].hash != 0 && refs[0].hash.Available() {
-		if err := c.opts.Policy.Check(policy.HashAlgorithm(refs[0].hash), policy.Verify, c.opts.Time).Err(); err != nil {
+		if err := c.opts.Policy.Check(policy.HashAlgorithm(refs[0].hash), policy.UseVerify, c.opts.Time).Err(); err != nil {
 			c.fail(Indeterminate, CryptoConstraintsFailure, err)
 		}
 		for _, x := range c.ev.certs {

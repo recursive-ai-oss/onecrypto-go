@@ -268,7 +268,7 @@ func (f *fixer) rotate(data []byte) error {
 	if err != nil {
 		return &FixError{UnsupportedTarget, err}
 	}
-	if err := f.policy.Check(policy.Ed25519, policy.Sign, f.q.Time).Err(); err != nil {
+	if err := f.policy.Check(policy.Ed25519, policy.UseSign, f.q.Time).Err(); err != nil {
 		return &FixError{UnsupportedTarget, err}
 	}
 	passphrase, err := f.passphrase(protected)

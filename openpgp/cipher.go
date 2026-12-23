@@ -116,7 +116,7 @@ func newAEAD(mode packet.AEADAlgorithm, c packet.CipherAlgorithm, key []byte) (c
 func cipherAllowed(c packet.CipherAlgorithm, p *policy.Policy, now time.Time) error {
 	if c.BlockSize() == 8 {
 		// The 64-bit block ciphers are judged as Triple DES is.
-		return p.Check(policy.TripleDESCBC, policy.Decrypt, now).Err()
+		return p.Check(policy.TripleDESCBC, policy.UseDecrypt, now).Err()
 	}
 	return nil
 }

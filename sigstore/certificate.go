@@ -308,7 +308,7 @@ func verifyTLSSignature(k LogKey, s certificateTimestamp, data []byte, p *policy
 	if err != nil || !keyFits(key, k.KeyDetails) {
 		return unsupported("certificate transparency log key")
 	}
-	if err := p.CheckKey(key, policy.Verify, at).Err(); err != nil {
+	if err := p.CheckKey(key, policy.UseVerify, at).Err(); err != nil {
 		return err
 	}
 	hash := map[byte]crypto.Hash{4: crypto.SHA256, 5: crypto.SHA384, 6: crypto.SHA512}[s.hash]

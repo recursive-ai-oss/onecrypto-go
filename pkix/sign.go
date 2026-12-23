@@ -282,11 +282,11 @@ func chooseScheme(key PublicKeyInfo, pub crypto.PublicKey, o SignatureOptions) (
 	if readOnly(h) {
 		return s, none, errs.New(errs.ErrPolicy, "pkix: the hash is not used for new signatures")
 	}
-	if err := o.Policy.CheckKey(pub, policy.Sign, timeZero).Err(); err != nil {
+	if err := o.Policy.CheckKey(pub, policy.UseSign, timeZero).Err(); err != nil {
 		return s, none, err
 	}
 	if h != 0 {
-		if err := o.Policy.Check(policy.HashAlgorithm(h), policy.Sign, timeZero).Err(); err != nil {
+		if err := o.Policy.Check(policy.HashAlgorithm(h), policy.UseSign, timeZero).Err(); err != nil {
 			return s, none, err
 		}
 	}

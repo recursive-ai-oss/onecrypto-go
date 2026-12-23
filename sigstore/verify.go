@@ -192,7 +192,7 @@ func (b *Bundle) Verify(artifact Artifact, o *VerifyOptions) (*Report, error) {
 	case key == nil:
 		r.skip(CheckSignature, "no key to verify with")
 	default:
-		err := p.CheckKey(key, policy.Verify, at).Err()
+		err := p.CheckKey(key, policy.UseVerify, at).Err()
 		// The key comes from a certificate not yet validated, and the cost of
 		// an RSA verification grows with the size of its modulus.
 		if k, ok := key.(*rsa.PublicKey); ok && k.N.BitLen() > p.Limits.WithDefaults().MaxRSABits {

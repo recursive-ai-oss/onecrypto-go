@@ -255,7 +255,7 @@ func verify(parsed *Response, request *Request, over func(*Info) bool, o *Verify
 		if len(info.Digest) != h.Size() {
 			r.add(RuleImprint, errs.ErrFormat, "RFC 3161 2.4.1", "the imprint has the wrong length")
 		}
-		switch d := opts.Validate.Policy.Check(policy.HashAlgorithm(h), policy.Verify, at); d.Verdict {
+		switch d := opts.Validate.Policy.Check(policy.HashAlgorithm(h), policy.UseVerify, at); d.Verdict {
 		case policy.Rejected:
 			r.add(RuleAlgorithm, errs.ErrPolicy, d.Reference, d.Reason)
 		case policy.Flagged:

@@ -173,7 +173,7 @@ func (e *editor) chooseHash() error {
 		return err
 	}
 	e.key.hash, e.key.id = h, id
-	return e.o.Policy.Check(name, policy.Sign, e.o.Time).Err()
+	return e.o.Policy.Check(name, policy.UseSign, e.o.Time).Err()
 }
 
 // edit prepares a change that the primary key has to sign.

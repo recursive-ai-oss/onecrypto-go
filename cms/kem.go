@@ -148,7 +148,7 @@ func (d *decryption) encapsulated(m matched, ri *RecipientInfo, keyLen int) ([]b
 	if w.keyLen != ri.kem.kekLength {
 		return nil, false, malformed("KEM recipient: kekLength does not fit the key wrap")
 	}
-	if err := d.judge(d.policy.CheckKey(m.agreer.Public(), policy.Decrypt, d.opts.Time)); err != nil {
+	if err := d.judge(d.policy.CheckKey(m.agreer.Public(), policy.UseDecrypt, d.opts.Time)); err != nil {
 		return nil, false, err
 	}
 	a := kemAlgorithm(m.agreer.Public())

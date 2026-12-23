@@ -62,10 +62,10 @@ func planSigner(s Signer, pol *policy.Policy, needKey bool) (*signerPlan, error)
 		return nil, err
 	}
 	now := time.Now()
-	if err := pol.Check(hashAlgorithm(scheme.hash), policy.Sign, now).Err(); err != nil {
+	if err := pol.Check(hashAlgorithm(scheme.hash), policy.UseSign, now).Err(); err != nil {
 		return nil, err
 	}
-	if err := pol.CheckKey(key.pub, policy.Sign, now).Err(); err != nil {
+	if err := pol.CheckKey(key.pub, policy.UseSign, now).Err(); err != nil {
 		return nil, err
 	}
 	c, err := s.certificate()

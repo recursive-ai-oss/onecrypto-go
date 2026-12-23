@@ -53,7 +53,7 @@ func (m *Meter) Iterations(n int64) error {
 	// refuse a count that the caller's limits allow.
 	if n < 10_000 {
 		var p *policy.Policy
-		m.warn(p.CheckKDF(policy.PBKDF2, n, policy.Decrypt, time.Time{}))
+		m.warn(p.CheckKDF(policy.PBKDF2, n, policy.UseDecrypt, time.Time{}))
 	}
 	return nil
 }
@@ -62,7 +62,7 @@ func (m *Meter) Iterations(n int64) error {
 // being read, unless it accepts it.
 func (m *Meter) Flag(alg policy.Algorithm) {
 	var p *policy.Policy
-	m.warn(p.Check(alg, policy.Decrypt, time.Time{}))
+	m.warn(p.Check(alg, policy.UseDecrypt, time.Time{}))
 }
 
 func (m *Meter) warn(d policy.Decision) {

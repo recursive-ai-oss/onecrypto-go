@@ -124,7 +124,7 @@ type DecryptOptions struct {
 	// Policy judges algorithms and keys and sets the limits. Nil means
 	// policy.Standard, which reads RSA PKCS #1 v1.5 key transport and reports
 	// it in the result's Warnings. policy.Strict, policy.CNSA2 and a FIPS
-	// policy refuse it (policy.RSAPKCS1v15).
+	// policy refuse it (policy.RSAPKCS1v15Encryption).
 	Policy *policy.Policy
 }
 
@@ -234,7 +234,7 @@ func (d *decryption) judge(decision policy.Decision) error {
 }
 
 func (d *decryption) allow(a policy.Algorithm) error {
-	return d.judge(d.policy.Check(a, policy.Decrypt, d.opts.Time))
+	return d.judge(d.policy.Check(a, policy.UseDecrypt, d.opts.Time))
 }
 
 func (d *decryption) allowLegacy(a policy.Algorithm) error {
@@ -514,7 +514,7 @@ func (d *decryption) wrapAlgorithm(a pkix.AlgorithmIdentifier) (keyWrap, error) 
 }
 
 func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]byte, bool, error) {
-	if err := d.judge(d.policy.CheckKey(m.decrypter.Public(), policy.Decrypt, d.opts.Time)); err != nil {
+	if err := d.judge(d.policy.CheckKey(m.decrypter.Public(), policy.UseDecrypt, d.opts.Time)); err != nil {
 		return nil, false, err
 	}
 	alg, encrypted := ri.KeyEncryptionAlgorithm, ri.EncryptedKeys[0]
@@ -526,7 +526,7 @@ func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]by
 		// The policy decides on the message's algorithm identifier alone,
 		// before the private key is used, so a refusal tells nothing about
 		// the padding.
-		if err := d.allow(policy.RSAPKCS1v15); err != nil {
+		if err := d.allow(policy.RSAPKCS1v15Encryption); err != nil {
 			return nil, false, err
 		}
 		pub, ok := m.decrypter.Public().(*rsa.PublicKey)
@@ -743,7 +743,7 @@ func (d *decryption) agreed(m matched, ri *RecipientInfo, keyLen int) ([]byte, b
 		if err != nil {
 			return nil, false, err
 		}
-		if err := d.judge(d.policy.CheckKey(m.agreer.Public(), policy.Decrypt, d.opts.Time)); err != nil {
+		if err := d.judge(d.policy.CheckKey(m.agreer.Public(), policy.UseDecrypt, d.opts.Time)); err != nil {
 			return nil, false, err
 		}
 		// A point that does not fit the key, is off the curve or gives an

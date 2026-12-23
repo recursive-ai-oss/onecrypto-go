@@ -246,7 +246,7 @@ func certificateValid(c *sshkey.Certificate, at time.Time, p *policy.Policy) err
 	if p == nil {
 		p = policy.Standard()
 	}
-	if err := p.CheckKey(c.SignatureKey.Key(), policy.Verify, at).Err(); err != nil {
+	if err := p.CheckKey(c.SignatureKey.Key(), policy.UseVerify, at).Err(); err != nil {
 		return err
 	}
 	if err := c.VerifySignature(); err != nil {

@@ -245,7 +245,7 @@ func (f *fixer) reissueACME(data []byte) error {
 		if generateErr != nil {
 			return generateErr
 		}
-		if f.policy.CheckKey(&fallback.PublicKey, policy.Sign, f.q.Time).Err() == nil {
+		if f.policy.CheckKey(&fallback.PublicKey, policy.UseSign, f.q.Time).Err() == nil {
 			f.report = f.report[:reported]
 			f.say("the authority does not certify the post-quantum key: the new key is ECDSA P-256, which is not post-quantum")
 			// It may have refused the request for another reason: show which.

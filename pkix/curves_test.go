@@ -68,11 +68,11 @@ func TestCurveKeys(t *testing.T) {
 			t.Fatal("got", got, "want", want)
 		}
 		for _, p := range []*policy.Policy{policy.Standard(), policy.Strict()} {
-			if p.CheckKey(k, policy.Sign, time.Time{}).Verdict != policy.Accepted {
+			if p.CheckKey(k, policy.UseSign, time.Time{}).Verdict != policy.Accepted {
 				t.Fatal(want, "not accepted")
 			}
 		}
-		if policy.CNSA2().CheckKey(k, policy.Sign, time.Time{}).Verdict != policy.Rejected {
+		if policy.CNSA2().CheckKey(k, policy.UseSign, time.Time{}).Verdict != policy.Rejected {
 			t.Fatal(want, "accepted by CNSA 2.0")
 		}
 	}
