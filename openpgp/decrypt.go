@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/legacy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
@@ -37,7 +38,7 @@ func newDecryption(keys Keyring, opts *DecryptOptions) *decryption {
 		d.opts = *opts
 	}
 	if d.policy = d.opts.Policy; d.policy == nil {
-		d.policy = policy.Standard()
+		d.policy = stdpolicy.Get()
 	}
 	var verify VerifyOptions
 	if d.opts.Verify != nil {

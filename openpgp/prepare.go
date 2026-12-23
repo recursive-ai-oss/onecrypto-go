@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -93,7 +94,7 @@ func (p *Prepared) Complete(dst io.Writer, signatures [][]byte) error {
 	}
 	var out []byte
 	legacy := slices.ContainsFunc(p.list, func(s prepared) bool { return s.key.Version < 6 })
-	standard := policy.Standard()
+	standard := stdpolicy.Get()
 	for i, s := range p.list {
 		sig := *s.sig
 		if err := setSignatureValue(s.key, &sig, signatures[i]); err != nil {

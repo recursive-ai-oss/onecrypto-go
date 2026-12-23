@@ -263,6 +263,7 @@ func Fix(ctx context.Context, q Request) (*Result, error) {
 	q.Time = q.Time.UTC().Truncate(time.Second)
 	f := &fixer{ctx: ctx, q: q, policy: q.Policy}
 	if f.policy == nil {
+		// A copy of its own: the caller's PDF functions are handed it.
 		f.policy = policy.Standard()
 	}
 	if q.ACME != nil && (q.Verb != Reissue || q.CACertificate != "" || q.CAKey != "") {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -221,7 +222,7 @@ func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIde
 	}
 	p := e.o.Policy
 	if p == nil {
-		p = policy.Standard()
+		p = stdpolicy.Get()
 	}
 	info, err := key.Verify(alg, signed, signature, &pkix.VerifyOptions{Policy: p, Time: at})
 	r := sigResult{ok: err == nil, err: err, flagged: info.Flagged}

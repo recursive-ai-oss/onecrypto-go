@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -688,7 +689,7 @@ func (j *judge) subkey(k *Key, primary KeyState) KeyState {
 
 func (c *Certificate) judge(at, now time.Time, p *policy.Policy) *judge {
 	if p == nil {
-		p = policy.Standard()
+		p = stdpolicy.Get()
 	}
 	if now.IsZero() {
 		now = time.Now()

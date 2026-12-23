@@ -14,6 +14,7 @@ import (
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/internal/xmltree"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/xmldsig"
@@ -285,7 +286,7 @@ func prepare(data []byte, plan signingPlan) (*xmldsig.Prepared, error) {
 		return nil, formatError("SignaturePolicy and SignaturePolicyImplied are both set: a signature has one or the other")
 	}
 	if o.Policy == nil {
-		o.Policy = policy.Standard()
+		o.Policy = stdpolicy.Get()
 	}
 	if o.CanonicalizationMethod == "" {
 		o.CanonicalizationMethod = xmldsig.ExclusiveC14N

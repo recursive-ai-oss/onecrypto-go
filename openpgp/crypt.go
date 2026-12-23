@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/msgsign"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
-	"recursiveai.org/go/onecrypto/policy"
 )
 
 // Encrypt writes src to dst, encrypted to the recipients in to and in
@@ -150,7 +150,7 @@ func encryptOptions(opts *EncryptOptions) EncryptOptions {
 		o = *opts
 	}
 	if o.Policy == nil {
-		o.Policy = policy.Standard()
+		o.Policy = stdpolicy.Get()
 	}
 	if o.Time.IsZero() {
 		o.Time = time.Now()

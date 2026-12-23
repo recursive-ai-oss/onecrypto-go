@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -194,7 +195,7 @@ func newVerifier(opts *VerifyOptions) *verifier {
 		v.opts = *opts
 	}
 	if v.opts.Policy == nil {
-		v.opts.Policy = policy.Standard()
+		v.opts.Policy = stdpolicy.Get()
 	}
 	v.limits = v.opts.Policy.Limits.WithDefaults()
 	if len(v.opts.EncryptedTo) > 0 {

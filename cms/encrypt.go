@@ -20,6 +20,7 @@ import (
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/gcm"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/mlkem"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
@@ -133,7 +134,7 @@ func optionsOf(opts *EncryptOptions) (EncryptOptions, *encryption) {
 	}
 	e := &encryption{policy: o.Policy, random: o.Rand, contentType: o.ContentType, other: o.UnprotectedAttributes}
 	if e.policy == nil {
-		e.policy = policy.Standard()
+		e.policy = stdpolicy.Get()
 	}
 	e.limits = e.policy.Limits.WithDefaults()
 	if e.random == nil {

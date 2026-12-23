@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
@@ -96,7 +97,7 @@ func (b *Bundle) Verify(artifact Artifact, o *VerifyOptions) (*Report, error) {
 	}
 	p := o.Policy
 	if p == nil {
-		p = policy.Standard()
+		p = stdpolicy.Get()
 	}
 	r := newReport()
 	s := &signed{}

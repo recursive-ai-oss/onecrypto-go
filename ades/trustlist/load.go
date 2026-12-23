@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
@@ -111,7 +112,7 @@ func Load(ctx context.Context, listOfLists []byte, fetch Fetch, o *Options) (*Se
 		opts.Time = time.Now()
 	}
 	if opts.Policy == nil {
-		opts.Policy = policy.Standard()
+		opts.Policy = stdpolicy.Get()
 	}
 	if opts.MaxLists <= 0 {
 		opts.MaxLists = 64

@@ -11,6 +11,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
@@ -451,7 +452,7 @@ func (r *Report) trust(c *pkix.Certificate, sd *cms.SignedData, opts *VerifyOpti
 // was accepted at the token's own time. It returns "" when it refuses none.
 func refusedAt(chain []validate.Certificate, anchors []validate.Anchor, p *policy.Policy, at time.Time) string {
 	if p == nil {
-		p = policy.Standard()
+		p = stdpolicy.Get()
 	}
 	for i := 0; i+1 < len(chain); i++ {
 		c := chain[i].Certificate

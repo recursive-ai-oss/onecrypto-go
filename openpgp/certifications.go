@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -52,7 +53,7 @@ func (c *Certificate) VerifyCertification(u *UserID, s *packet.Signature, issuer
 		return malformed("certification")
 	}
 	if p == nil {
-		p = policy.Standard()
+		p = stdpolicy.Get()
 	}
 	return verifyKeySignature(issuer.Primary, c.Primary, s, nil, u, p, time.Now())
 }
