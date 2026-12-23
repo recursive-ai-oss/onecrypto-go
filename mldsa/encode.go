@@ -2,11 +2,41 @@ package mldsa
 
 // The byte encodings of FIPS 204 section 7.1 and 7.2 and the samplers of 7.3.
 
-import "crypto/sha3"
+import (
+	"crypto/sha3"
+	"encoding/binary"
+	"slices"
+)
 
 // pack appends the width-bit encodings of the coefficients of p
 // (SimpleBitPack).
 func pack(out []byte, p *poly, width uint) []byte {
+	// The two widths of w1, which every signature attempt and verification
+	// packs.
+	switch width {
+	case 4:
+		out = slices.Grow(out, n/2)
+		b := (*[n / 2]byte)(out[len(out) : len(out)+n/2])
+		for i := range b {
+			b[i] = byte(p[2*i] | p[2*i+1]<<4)
+		}
+		return out[:len(out)+n/2]
+	case 6:
+		out = slices.Grow(out, 3*n/4)
+		b := (*[3 * n / 4]byte)(out[len(out) : len(out)+3*n/4])
+		for i := range n / 4 {
+			c := (*[4]uint32)(p[4*i:])
+			v := c[0] | c[1]<<6 | c[2]<<12 | c[3]<<18
+			d := (*[3]byte)(b[3*i:])
+			d[0], d[1], d[2] = byte(v), byte(v>>8), byte(v>>16)
+		}
+		return out[:len(out)+3*n/4]
+	}
+	return packBits(out, p, width)
+}
+
+// packBits is pack for any width.
+func packBits(out []byte, p *poly, width uint) []byte {
 	var acc uint64
 	var have uint
 	for _, v := range p {
@@ -22,6 +52,35 @@ func pack(out []byte, p *poly, width uint) []byte {
 // unpack reads 256 width-bit values from the 32*width bytes of b into p
 // (SimpleBitUnpack).
 func unpack(p *poly, b []byte, width uint) {
+	// The two widths of z and y.
+	switch width {
+	case 18: // four values in nine bytes
+		b = b[:n/4*9]
+		for i := range n / 4 {
+			s := (*[9]byte)(b[9*i:])
+			v := binary.LittleEndian.Uint64(s[:8])
+			c := (*[4]uint32)(p[4*i:])
+			c[0] = uint32(v) & (1<<18 - 1)
+			c[1] = uint32(v>>18) & (1<<18 - 1)
+			c[2] = uint32(v>>36) & (1<<18 - 1)
+			c[3] = uint32(v>>54) | uint32(s[8])<<10
+		}
+		return
+	case 20: // two values in five bytes
+		b = b[:n/2*5]
+		for i := range n / 2 {
+			s := (*[5]byte)(b[5*i:])
+			v := uint64(binary.LittleEndian.Uint32(s[:4])) | uint64(s[4])<<32
+			c := (*[2]uint32)(p[2*i:])
+			c[0], c[1] = uint32(v)&(1<<20-1), uint32(v>>20)
+		}
+		return
+	}
+	unpackBits(p, b, width)
+}
+
+// unpackBits is unpack for any width.
+func unpackBits(p *poly, b []byte, width uint) {
 	var acc uint64
 	var have uint
 	for i := range p {
@@ -127,22 +186,28 @@ func expandMask(y []poly, rho []byte, kappa int, gamma1 uint32, width uint) {
 func sampleInBall(c *poly, seed []byte, tau int) {
 	x := sha3.NewSHAKE256()
 	x.Write(seed)
-	var signs [8]byte
-	x.Read(signs[:])
+	var block [136]byte // one block of the output
+	x.Read(block[:])
+	signs := binary.LittleEndian.Uint64(block[:8])
+	pos := 8
 	*c = poly{}
-	var j [1]byte
 	for i := n - tau; i < n; i++ {
+		var j int
 		for {
-			x.Read(j[:])
-			if int(j[0]) <= i {
+			if pos == len(block) {
+				x.Read(block[:])
+				pos = 0
+			}
+			j = int(block[pos])
+			pos++
+			if j <= i {
 				break
 			}
 		}
-		c[i] = c[j[0]]
-		bit := i + tau - n
-		c[j[0]] = 1
-		if signs[bit/8]>>(bit%8)&1 != 0 {
-			c[j[0]] = q - 1
+		c[i] = c[j]
+		c[j] = 1
+		if signs>>(i+tau-n)&1 != 0 {
+			c[j] = q - 1
 		}
 	}
 }

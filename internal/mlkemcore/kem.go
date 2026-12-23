@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"crypto/sha3"
 	"crypto/subtle"
+	"encoding/binary"
 )
 
 // Params are the parameters of one set (FIPS 203 table 2).
@@ -102,10 +103,12 @@ func NewPrivateKey(p Params, seed []byte) *PrivateKey {
 		samplePoly(&e, sigma, count, p.Eta1)
 		count++
 		e.ntt()
+		var sum wide
 		for j := range k {
-			e.mulAdd(&pk.a[i*k+j], &sk.s[j])
+			sum.mulAdd(&pk.a[i*k+j], &sk.s[j])
 		}
-		pk.t[i] = e
+		sum.reduce(&pk.t[i])
+		pk.t[i].add(&e)
 		enc = pack(enc, &pk.t[i], 12)
 	}
 	pk.enc = append(enc, rho...)
@@ -182,7 +185,8 @@ func (sk *PrivateKey) Decapsulate(c []byte) ([]byte, bool) {
 // encrypt is K-PKE.Encrypt (Algorithm 14).
 func (pk *PublicKey) encrypt(m, r []byte) []byte {
 	p, k := pk.p, pk.p.K
-	y := make([]poly, k)
+	var ys [4]poly
+	y := ys[:k]
 	var count byte
 	for i := range y {
 		samplePoly(&y[i], r, count, p.Eta1)
@@ -191,10 +195,12 @@ func (pk *PublicKey) encrypt(m, r []byte) []byte {
 	}
 	c := make([]byte, 0, p.CiphertextSize())
 	for i := range k {
-		var u poly
+		var sum wide
 		for j := range k {
-			u.mulAdd(&pk.a[j*k+i], &y[j]) // the transpose of A
+			sum.mulAdd(&pk.a[j*k+i], &y[j]) // the transpose of A
 		}
+		var u poly
+		sum.reduce(&u)
 		u.inverseNTT()
 		var e poly
 		samplePoly(&e, r, count, eta2)
@@ -205,10 +211,12 @@ func (pk *PublicKey) encrypt(m, r []byte) []byte {
 		}
 		c = pack(c, &u, uint(p.Du))
 	}
-	var v poly
+	var sum wide
 	for i := range k {
-		v.mulAdd(&pk.t[i], &y[i])
+		sum.mulAdd(&pk.t[i], &y[i])
 	}
+	var v poly
+	sum.reduce(&v)
 	v.inverseNTT()
 	var e poly
 	samplePoly(&e, r, count, eta2)
@@ -224,7 +232,8 @@ func (pk *PublicKey) encrypt(m, r []byte) []byte {
 // decrypt is K-PKE.Decrypt (Algorithm 15).
 func (sk *PrivateKey) decrypt(c []byte) []byte {
 	p := sk.pub.p
-	var w, sum poly
+	var w, v poly
+	var sum wide
 	for i := range p.K {
 		var u poly
 		unpack(&u, c[32*p.Du*i:], uint(p.Du))
@@ -234,10 +243,11 @@ func (sk *PrivateKey) decrypt(c []byte) []byte {
 		u.ntt()
 		sum.mulAdd(&sk.s[i], &u)
 	}
-	sum.inverseNTT()
+	sum.reduce(&v)
+	v.inverseNTT()
 	unpack(&w, c[32*p.Du*p.K:], uint(p.Dv))
 	for x := range w {
-		w[x] = compress(sub(decompress(w[x], uint(p.Dv)), sum[x]), 1)
+		w[x] = compress(sub(decompress(w[x], uint(p.Dv)), v[x]), 1)
 	}
 	// Capacity for the hash that Decapsulate appends.
 	return pack(make([]byte, 0, 64), &w, 1)
@@ -277,21 +287,37 @@ func sampleNTT(p *poly, rho []byte, j, i byte) {
 	}
 }
 
-// samplePoly is SamplePolyCBD_eta (Algorithm 8) on PRF_eta(s, b).
+// samplePoly is SamplePolyCBD_eta (Algorithm 8) on PRF_eta(s, b). It adds the
+// eta bits of each half of a coefficient's 2*eta bits side by side in one word.
 func samplePoly(p *poly, s []byte, b byte, eta int) {
 	x := sha3.NewSHAKE256()
 	x.Write(s)
 	x.Write([]byte{b})
 	var buf [64 * 3]byte
 	x.Read(buf[:64*eta])
-	// The bit string is 2*eta*n bits, read as consecutive pairs of eta bits.
-	at := func(i int) uint16 { return uint16(buf[i/8]>>(i%8)) & 1 }
-	for i := range p {
-		var v uint16
-		for j := range eta {
-			v = add(v, at(2*i*eta+j))
-			v = sub(v, at(2*i*eta+eta+j))
+	cbd(p, &buf, eta)
+}
+
+// cbd maps the first 64*eta bytes of buf to coefficients. eta is 2 or 3.
+func cbd(p *poly, buf *[64 * 3]byte, eta int) {
+	if eta == 2 {
+		for i := range n / 8 {
+			t := binary.LittleEndian.Uint32(buf[4*i:])
+			sums := t&0x55555555 + t>>1&0x55555555
+			c := (*[8]uint16)(p[8*i:])
+			for j := range c {
+				c[j] = sub(uint16(sums>>(4*j)&3), uint16(sums>>(4*j+2)&3))
+			}
 		}
-		p[i] = v
+		return
+	}
+	for i := range n / 4 {
+		b := (*[3]byte)(buf[3*i:])
+		t := uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16
+		sums := t&0x249249 + t>>1&0x249249 + t>>2&0x249249
+		c := (*[4]uint16)(p[4*i:])
+		for j := range c {
+			c[j] = sub(uint16(sums>>(6*j)&7), uint16(sums>>(6*j+3)&7))
+		}
 	}
 }

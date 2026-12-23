@@ -5,10 +5,18 @@ import (
 	"testing"
 )
 
-func TestMulAgainstDivision(t *testing.T) {
+// TestMontReduceAgainstDivision multiplies through montReduce, once to take
+// the product and once to remove the factor R^-1.
+func TestMontReduceAgainstDivision(t *testing.T) {
+	const r2 = (1 << 32) % q * ((1 << 32) % q) % q
+	if x, p := uint32(q), uint32(qNegInv); x*p != 1<<32-1 {
+		t.Fatalf("qNegInv: q*qNegInv = %d", x*p)
+	}
 	check := func(a, b uint32) {
-		if got, want := mul(a, b), uint32(uint64(a)*uint64(b)%q); got != want {
-			t.Fatalf("mul(%d, %d) = %d, want %d", a, b, got, want)
+		m := montReduce(uint64(a) * uint64(b))
+		got := reduceOnce(montReduce(uint64(m) * r2))
+		if want := uint32(uint64(a) * uint64(b) % q); m >= 2*q || got != want {
+			t.Fatalf("%d * %d = %d, want %d", a, b, got, want)
 		}
 	}
 	for a := uint32(q - 2000); a < q; a++ {
