@@ -46,6 +46,7 @@ const (
 const (
 	flagUserPresent  = 0x01
 	flagUserVerified = 0x04
+	flagAttestedData = 0x40
 	flagExtensions   = 0x80
 )
 
@@ -77,6 +78,10 @@ type SignatureResult struct {
 	// Origin is the web origin of a WebAuthn signature. It is not checked
 	// against anything: the caller decides which origins to accept.
 	Origin string
+	// CrossOrigin is the crossOrigin member of the WebAuthn client data: the
+	// signature was asked for in a frame of another origin than its ancestors.
+	// It is reported, not refused.
+	CrossOrigin bool
 	// Extensions is the extension data of a WebAuthn signature.
 	Extensions []byte
 	// Warnings lists the legacy algorithms used: the decisions of the policy
@@ -113,7 +118,8 @@ func keyTypeOf(algorithm string) string {
 // algorithms names the algorithms the caller accepts; an empty list accepts
 // none. [SignatureAlgorithms] is the usual choice. Certificate type names are
 // not signature algorithms. A nil policy means policy.Standard, which judges
-// the key; it may refuse a legacy algorithm even when it is named.
+// the key; it may refuse a legacy algorithm even when it is named. The policy,
+// and so the warnings, are judged at the time at; the zero time means now.
 //
 // An algorithm that is not named gives an error matching
 // onecrypto.ErrPolicy, one that is not known onecrypto.ErrUnsupported, a
@@ -122,7 +128,7 @@ func keyTypeOf(algorithm string) string {
 //
 // For a security key a nil error does not say that anybody touched it: see
 // [SignatureResult.UserPresent].
-func (k *PublicKey) VerifySignature(data, signature []byte, algorithms []string, p *policy.Policy) (*SignatureResult, error) {
+func (k *PublicKey) VerifySignature(data, signature []byte, algorithms []string, p *policy.Policy, at time.Time) (*SignatureResult, error) {
 	if k == nil || k.key == nil {
 		return nil, errNoSuchKey
 	}
@@ -154,9 +160,11 @@ func (k *PublicKey) VerifySignature(data, signature []byte, algorithms []string,
 		}
 		return d.Err()
 	}
-	now := time.Now()
+	if at.IsZero() {
+		at = time.Now()
+	}
 	if pub, ok := k.key.(*dsa.PublicKey); ok {
-		if err := judge(p.Check(policy.DSA, policy.UseVerify, now)); err != nil {
+		if err := judge(p.Check(policy.DSA, policy.UseVerify, at)); err != nil {
 			return nil, err
 		}
 		value, err := r.Bytes()
@@ -175,7 +183,7 @@ func (k *PublicKey) VerifySignature(data, signature []byte, algorithms []string,
 			return nil, unsupported("RSA key size")
 		}
 	}
-	if err := judge(p.CheckKey(k.key, policy.UseVerify, now)); err != nil {
+	if err := judge(p.CheckKey(k.key, policy.UseVerify, at)); err != nil {
 		return nil, err
 	}
 	value, err := r.Bytes()
@@ -207,7 +215,7 @@ func (k *PublicKey) VerifySignature(data, signature []byte, algorithms []string,
 			d := sha512.Sum512(data)
 			h, digest = crypto.SHA512, d[:]
 		default:
-			if err := judge(p.Check(policy.SHA1, policy.UseVerify, now)); err != nil {
+			if err := judge(p.Check(policy.SHA1, policy.UseVerify, at)); err != nil {
 				return nil, err
 			}
 			d := sha1.Sum(data)
@@ -278,13 +286,15 @@ func (k *PublicKey) securityKeyData(res *SignatureResult, r *Reader, data []byte
 		if err1 != nil || err2 != nil || err3 != nil {
 			return nil, errSignatureForm
 		}
-		if (flags&flagExtensions != 0) != (len(ext) != 0) {
+		// An assertion carries no attested credential data (WebAuthn 6.1).
+		if flags&flagAttestedData != 0 || (flags&flagExtensions != 0) != (len(ext) != 0) {
 			return nil, errSignatureForm
 		}
-		if err := checkClientData(clientData, data, origin); err != nil {
+		crossOrigin, err := checkClientData(clientData, data, origin)
+		if err != nil {
 			return nil, err
 		}
-		res.Origin, res.Extensions = origin, bytes.Clone(ext)
+		res.Origin, res.CrossOrigin, res.Extensions = origin, crossOrigin, bytes.Clone(ext)
 		extensions = ext
 		message = sha256.Sum256(clientData)
 	}
@@ -312,35 +322,45 @@ func jsonString(s string) string {
 
 // checkClientData applies the limited verification of WebAuthn 5.8.1.2: the
 // client data starts with the type, the challenge and the origin, in that
-// order. It must also be one JSON object that names no member twice, so that no
-// later reader can see another type, challenge or origin in it.
-func checkClientData(clientData, data []byte, origin string) error {
+// order. It must also be one JSON object that names no member twice, names
+// compared exactly. It returns the crossOrigin member, false when absent.
+func checkClientData(clientData, data []byte, origin string) (crossOrigin bool, err error) {
 	bad := errs.New(errs.ErrTampered, "sshkey: the WebAuthn client data is not for this signature")
 	if !utf8.Valid(clientData) || !utf8.ValidString(origin) {
-		return bad
+		return false, bad
 	}
 	prefix := `{"type":"webauthn.get","challenge":"` + base64.RawURLEncoding.EncodeToString(data) +
 		`","origin":` + jsonString(origin)
 	rest, ok := strings.CutPrefix(string(clientData), prefix)
 	if !ok || rest == "" || rest[0] != ',' && rest[0] != '}' || !json.Valid(clientData) {
-		return bad
+		return false, bad
 	}
 	d := json.NewDecoder(bytes.NewReader(clientData))
 	if _, err := d.Token(); err != nil {
-		return bad
+		return false, bad
 	}
 	seen := map[string]bool{}
 	for d.More() {
 		name, err := d.Token()
 		s, isName := name.(string)
 		if err != nil || !isName || seen[s] {
-			return bad
+			return false, bad
 		}
 		seen[s] = true
 		var value json.RawMessage
 		if d.Decode(&value) != nil {
-			return bad
+			return false, bad
+		}
+		if s == "crossOrigin" {
+			// WebAuthn 5.8.1: a boolean.
+			switch string(value) {
+			case "true":
+				crossOrigin = true
+			case "false":
+			default:
+				return false, bad
+			}
 		}
 	}
-	return nil
+	return crossOrigin, nil
 }

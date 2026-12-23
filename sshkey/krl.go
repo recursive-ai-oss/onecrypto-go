@@ -124,6 +124,8 @@ type RevocationList struct {
 	certs      map[string]*revokedCerts
 	extensions []Extension
 	records    int
+	// limits are those a parsed list was read with.
+	limits RevocationLimits
 }
 
 func malformedList(what string) error { return malformed("revocation list: " + what) }
@@ -196,7 +198,8 @@ func listedKey(blob []byte) error {
 // ParseRevocationList reads a key revocation list. Unknown sections and
 // subsections, unknown critical extensions, serial number zero, reversed
 // ranges, fingerprints of the wrong length, keys of a known type that cannot be
-// read and key ids that are not UTF-8 or hold a NUL all fail the whole list.
+// read and key ids that hold a NUL all fail the whole list. Key ids are free
+// text in any encoding.
 func ParseRevocationList(data []byte, limits RevocationLimits) (*RevocationList, error) {
 	limits = limits.withDefaults()
 	if len(data) > limits.MaxSize {
@@ -214,7 +217,7 @@ func ParseRevocationList(data []byte, limits RevocationLimits) (*RevocationList,
 	if format != krlVersion {
 		return nil, unsupported("revocation list version")
 	}
-	l := &RevocationList{}
+	l := &RevocationList{limits: limits}
 	version, err1 := r.Uint64()
 	generated, err2 := r.Uint64()
 	_, err3 := r.Uint64() // flags: none are defined
@@ -385,7 +388,7 @@ func (l *RevocationList) readCertificates(s *Reader, limits RevocationLimits) er
 			}
 			for b.Len() > 0 {
 				id, err := b.text()
-				if err != nil || !validName(id) {
+				if err != nil || strings.IndexByte(id, 0) >= 0 {
 					return malformedList("key id")
 				}
 				l.add(&c.ids, id)
@@ -606,13 +609,13 @@ func (l *RevocationList) Contents() RevocationContents {
 	return out
 }
 
-// Hash says how [RevocationList.RevokeKey] records a key.
-type Hash int
+// RevocationForm says how [RevocationList.RevokeKey] records a key.
+type RevocationForm int
 
 // The ways to record a revoked key.
 const (
 	// WholeKey lists the key itself.
-	WholeKey Hash = iota
+	WholeKey RevocationForm = iota
 	// SHA256Fingerprint and SHA1Fingerprint list its hash, which is shorter for
 	// an RSA key.
 	SHA256Fingerprint
@@ -621,7 +624,7 @@ const (
 
 // RevokeKey revokes a plain key, and with it every certificate of the key and,
 // if it is an authority, every certificate it signed.
-func (l *RevocationList) RevokeKey(key *PublicKey, as Hash) error {
+func (l *RevocationList) RevokeKey(key *PublicKey, as RevocationForm) error {
 	if key == nil || listedKey(key.Blob) != nil {
 		return malformedList("key")
 	}
@@ -671,7 +674,7 @@ func (l *RevocationList) RevokeKeyID(ca *PublicKey, id string) error {
 	if err != nil {
 		return err
 	}
-	if !validName(id) {
+	if strings.IndexByte(id, 0) >= 0 {
 		return malformedList("key id")
 	}
 	l.add(&l.authority(blob).ids, id)
@@ -705,7 +708,9 @@ func appendSection(dst []byte, typ byte, body []byte) []byte {
 }
 
 // Marshal writes the list, with its extensions. The signature of a parsed list
-// is not written.
+// is not written. A list over the [RevocationLimits] it was parsed with, or
+// over the defaults if it was not parsed, is refused. Records are counted as
+// written, with serial numbers that touch joined into one range.
 func (l *RevocationList) Marshal() ([]byte, error) {
 	if !validName(l.Comment) {
 		return nil, malformedList("comment")
@@ -714,10 +719,8 @@ func (l *RevocationList) Marshal() ([]byte, error) {
 	if generated.IsZero() {
 		generated = time.Now()
 	}
-	limits := RevocationLimits{}.withDefaults()
-	if l.records > limits.MaxRecords || len(l.Comment) > limits.MaxSize {
-		return nil, errTooManyRecords
-	}
+	limits := l.limits.withDefaults()
+	records := l.records
 	out := []byte(krlMagic)
 	out = binary.BigEndian.AppendUint32(out, krlVersion)
 	out = binary.BigEndian.AppendUint64(out, l.Version)
@@ -728,7 +731,9 @@ func (l *RevocationList) Marshal() ([]byte, error) {
 		c := l.certs[ca]
 		var list []byte
 		body := AppendString(AppendString(nil, ca), "")
-		for _, r := range merged(c.ranges) {
+		ranges := merged(c.ranges)
+		records -= len(c.ranges) - len(ranges)
+		for _, r := range ranges {
 			if r.lo == r.hi {
 				list = binary.BigEndian.AppendUint64(list, r.lo)
 				continue
@@ -765,6 +770,9 @@ func (l *RevocationList) Marshal() ([]byte, error) {
 	}
 	for _, e := range l.extensions {
 		out = appendSection(out, sectionExtension, e.marshal())
+	}
+	if records > limits.MaxRecords {
+		return nil, errTooManyRecords
 	}
 	if len(out) > limits.MaxSize {
 		return nil, errs.New(errs.ErrLimit, "sshkey: revocation list too large")

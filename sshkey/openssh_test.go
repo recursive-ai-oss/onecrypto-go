@@ -82,7 +82,7 @@ func webAuthnCases(t testing.TB) map[string]webAuthnCase {
 
 func TestWebAuthnVectors(t *testing.T) {
 	for name, c := range webAuthnCases(t) {
-		res, err := c.key.VerifySignature(c.data, c.signature, []string{SignatureWebAuthn}, nil)
+		res, err := c.key.VerifySignature(c.data, c.signature, []string{SignatureWebAuthn}, nil, time.Time{})
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
@@ -94,22 +94,22 @@ func TestWebAuthnVectors(t *testing.T) {
 		for i := range c.signature {
 			bad := bytes.Clone(c.signature)
 			bad[i] ^= 1
-			if _, err := c.key.VerifySignature(c.data, bad, SignatureAlgorithms(), nil); err == nil {
+			if _, err := c.key.VerifySignature(c.data, bad, SignatureAlgorithms(), nil, time.Time{}); err == nil {
 				t.Fatalf("%s: accepted with byte %d altered", name, i)
 			}
 		}
 		for i := range c.signature {
-			if _, err := c.key.VerifySignature(c.data, c.signature[:i], SignatureAlgorithms(), nil); err == nil {
+			if _, err := c.key.VerifySignature(c.data, c.signature[:i], SignatureAlgorithms(), nil, time.Time{}); err == nil {
 				t.Fatalf("%s: accepted cut to %d", name, i)
 			}
 		}
-		if _, err := c.key.VerifySignature(append(c.data, 0), c.signature, SignatureAlgorithms(), nil); !errors.Is(err, errs.ErrTampered) {
+		if _, err := c.key.VerifySignature(append(c.data, 0), c.signature, SignatureAlgorithms(), nil, time.Time{}); !errors.Is(err, errs.ErrTampered) {
 			t.Errorf("%s: other data: %v", name, err)
 		}
-		if _, err := c.key.VerifySignature(c.data, c.signature, []string{KeyTypeSKECDSA}, nil); !errors.Is(err, errs.ErrPolicy) {
+		if _, err := c.key.VerifySignature(c.data, c.signature, []string{KeyTypeSKECDSA}, nil, time.Time{}); !errors.Is(err, errs.ErrPolicy) {
 			t.Errorf("%s: not named: %v", name, err)
 		}
-		if _, err := c.key.VerifySignature(c.data, c.signature, nil, nil); !errors.Is(err, errs.ErrPolicy) {
+		if _, err := c.key.VerifySignature(c.data, c.signature, nil, nil, time.Time{}); !errors.Is(err, errs.ErrPolicy) {
 			t.Errorf("%s: nothing named: %v", name, err)
 		}
 	}
@@ -129,7 +129,7 @@ func TestClientData(t *testing.T) {
 		start:                                        false,
 		`{"challenge":"YWJj","type":"webauthn.get"}`: false,
 	} {
-		if err := checkClientData([]byte(data), []byte("abc"), "https://a.example"); (err == nil) != ok {
+		if _, err := checkClientData([]byte(data), []byte("abc"), "https://a.example"); (err == nil) != ok {
 			t.Errorf("%s: %v", data, err)
 		}
 	}
@@ -192,7 +192,7 @@ func TestSecurityKeySignature(t *testing.T) {
 	for typ, k := range securityKeys(t) {
 		for _, flags := range []byte{0, 1, 4, 5} {
 			sig := securityKeySignature(t, k.priv, "ssh:", flags, 9, []byte("data"))
-			res, err := k.pub.VerifySignature([]byte("data"), sig, []string{typ}, nil)
+			res, err := k.pub.VerifySignature([]byte("data"), sig, []string{typ}, nil, time.Time{})
 			if err != nil || res.UserPresent != (flags&1 != 0) || res.UserVerified != (flags&4 != 0) || res.Counter != 9 {
 				t.Fatalf("%s flags %d: %+v, %v", typ, flags, res, err)
 			}
@@ -202,7 +202,7 @@ func TestSecurityKeySignature(t *testing.T) {
 				"trailing":    append(bytes.Clone(sig), 0),
 				"application": securityKeySignature(t, k.priv, "ssh:other", flags, 9, []byte("data")),
 			} {
-				if _, err := k.pub.VerifySignature([]byte("data"), bad, []string{typ}, nil); err == nil {
+				if _, err := k.pub.VerifySignature([]byte("data"), bad, []string{typ}, nil, time.Time{}); err == nil {
 					t.Fatalf("%s: accepted with altered %s", typ, name)
 				}
 			}
@@ -234,7 +234,7 @@ func TestPlainSignatureRules(t *testing.T) {
 	}
 	blob := func(alg string, v []byte) []byte { return AppendString(AppendString(nil, alg), v) }
 	for _, v := range [][]byte{sig, sig[1:]} {
-		if _, err := pub.VerifySignature(data, blob(SignatureRSASHA256, v), SignatureAlgorithms(), nil); err != nil {
+		if _, err := pub.VerifySignature(data, blob(SignatureRSASHA256, v), SignatureAlgorithms(), nil, time.Time{}); err != nil {
 			t.Fatal(len(v), err)
 		}
 	}
@@ -249,11 +249,11 @@ func TestPlainSignatureRules(t *testing.T) {
 		"certificate name": {blob("rsa-sha2-256-cert-v01@openssh.com", sig), errs.ErrUnsupported},
 		"empty":            {nil, errs.ErrFormat},
 	} {
-		if _, err := pub.VerifySignature(data, c.blob, []string{SignatureRSASHA256, SignatureRSASHA512, KeyTypeED25519 + "x"}, nil); !errors.Is(err, c.want) {
+		if _, err := pub.VerifySignature(data, c.blob, []string{SignatureRSASHA256, SignatureRSASHA512, KeyTypeED25519 + "x"}, nil, time.Time{}); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := pub.VerifySignature(data, blob(KeyTypeED25519, sig), SignatureAlgorithms(), nil); !errors.Is(err, errs.ErrTampered) {
+	if _, err := pub.VerifySignature(data, blob(KeyTypeED25519, sig), SignatureAlgorithms(), nil, time.Time{}); !errors.Is(err, errs.ErrTampered) {
 		t.Errorf("another kind of key: %v", err)
 	}
 }
@@ -315,7 +315,7 @@ func TestIssue(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		from, err := SourceAddressOption("192.0.2.0/24", "2001:db8::1", "10.0.*")
+		from, err := SourceAddressOption("192.0.2.0/24", "2001:db8::1", "10.0.0.0/8")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -355,11 +355,11 @@ func TestIssue(t *testing.T) {
 		"empty period": func(c *CertificateTemplate) {
 			c.NeverExpires, c.ValidBefore, c.ValidAfter = false, time.Unix(5, 0), time.Unix(5, 0)
 		},
-		"too many":        func(c *CertificateTemplate) { c.Principals = many },
-		"NUL principal":   func(c *CertificateTemplate) { c.Principals = []string{"a\x00b"} },
-		"key id not text": func(c *CertificateTemplate) { c.KeyID = "\xff" },
-		"twice":           func(c *CertificateTemplate) { c.Extensions = []Option{{Name: "a"}, {Name: "a"}} },
-		"no type":         func(c *CertificateTemplate) { c.CertType = 0 },
+		"too many":      func(c *CertificateTemplate) { c.Principals = many },
+		"NUL principal": func(c *CertificateTemplate) { c.Principals = []string{"a\x00b"} },
+		"NUL key id":    func(c *CertificateTemplate) { c.KeyID = "a\x00b" },
+		"twice":         func(c *CertificateTemplate) { c.Extensions = []Option{{Name: "a"}, {Name: "a"}} },
+		"no type":       func(c *CertificateTemplate) { c.CertType = 0 },
 		"bad force": func(c *CertificateTemplate) {
 			c.CriticalOptions = []Option{{Name: OptionForceCommand, Data: []byte("ls")}}
 		},
@@ -559,7 +559,6 @@ func TestRevocationListRefused(t *testing.T) {
 		"bitmap wraps":       cert(certSerialBitmap, AppendMpint(number(1<<64-1), []byte{2})),
 		"bitmap too long":    cert(certSerialBitmap, AppendMpint(number(1), bytes.Repeat([]byte{1}, 2049))),
 		"key id with NUL":    cert(certKeyID, AppendString(nil, "a\x00")),
-		"key id not text":    cert(certKeyID, AppendString(nil, "\xff")),
 		"short hash":         appendSection(header(), sectionSHA256, AppendString(nil, make([]byte, 20))),
 		"alias":              keys(append(AppendString(nil, SignatureRSASHA256), r.b...)),
 		"certificate":        keys(AppendString(nil, "ssh-ed25519-cert-v01@openssh.com")),
@@ -619,7 +618,7 @@ func FuzzVerifySignature(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if res, err := k.VerifySignature(data, sig, algorithms, nil); (res == nil) == (err == nil) {
+		if res, err := k.VerifySignature(data, sig, algorithms, nil, time.Time{}); (res == nil) == (err == nil) {
 			t.Fatal("result and error disagree")
 		}
 	})

@@ -250,7 +250,13 @@ func certificateValid(c *sshkey.Certificate, at time.Time, p *policy.Policy) err
 	if err := p.CheckKey(c.SignatureKey.Key(), policy.UseVerify, at).Err(); err != nil {
 		return err
 	}
-	if err := c.VerifySignature(); err != nil {
+	// PROTOCOL.sshsig and RFC 8332 1: no SHA-1.
+	if c.SignatureAlgorithm == sshkey.KeyTypeRSA {
+		return unsupported("certificate signature with SHA-1")
+	}
+	// The standard policy, as Certificate.VerifySignature applies it, but at
+	// the reference time.
+	if _, err := c.VerifySignatureUnder(sshkey.SignatureAlgorithms(), nil, at); err != nil {
 		return err
 	}
 	if c.CertType != sshkey.UserCertificate || !c.ValidAt(at) || len(c.CriticalOptions) != 0 {

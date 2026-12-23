@@ -33,7 +33,8 @@ type CertificateTemplate struct {
 	// Serial numbers the certificate, for revocation. Zero means unnumbered: it
 	// cannot be revoked by number.
 	Serial uint64
-	// KeyID names the certificate in logs and in revocation lists.
+	// KeyID names the certificate in logs and in revocation lists. It is free
+	// text and may not hold a NUL.
 	KeyID string
 	// Principals are the user or host names the certificate is for, at most
 	// 256.
@@ -69,19 +70,16 @@ func ForceCommandOption(command string) (Option, error) {
 }
 
 // SourceAddressOption returns the critical option that restricts where a
-// certificate may be used from. Each entry is an address, a CIDR range such as
-// "192.0.2.0/24", or an address pattern with * and ?.
+// certificate may be used from. Each entry is an address or a CIDR range such
+// as "192.0.2.0/24", with no address bits set beyond the prefix. As
+// "ssh-keygen -s", it refuses address patterns with * and ?.
 func SourceAddressOption(entries ...string) (Option, error) {
 	if len(entries) == 0 {
 		return Option{}, malformed("source-address")
 	}
 	for _, e := range entries {
-		if strings.ContainsAny(e, "*?") {
-			if strings.Trim(e, "0123456789abcdefABCDEF.:*?") != "" {
-				return Option{}, malformed("source-address")
-			}
-		} else if strings.Contains(e, "/") {
-			if _, err := netip.ParsePrefix(e); err != nil {
+		if strings.Contains(e, "/") {
+			if p, err := netip.ParsePrefix(e); err != nil || p != p.Masked() {
 				return Option{}, malformed("source-address")
 			}
 		} else if a, err := netip.ParseAddr(e); err != nil || a.Zone() != "" {
@@ -174,7 +172,7 @@ func IssueCertificate(key *PublicKey, ca crypto.Signer, t *CertificateTemplate) 
 	if before <= after {
 		return nil, malformed("certificate validity: an empty period")
 	}
-	if !validName(t.KeyID) || len(t.KeyID) > maxCertSize {
+	if strings.IndexByte(t.KeyID, 0) >= 0 || len(t.KeyID) > maxCertSize {
 		return nil, malformed("certificate key id")
 	}
 	var principals []byte
@@ -272,7 +270,7 @@ func IssueCertificate(key *PublicKey, ca crypto.Signer, t *CertificateTemplate) 
 		return nil, err
 	}
 	// A faulty or hostile token or agent must not pass off anything else.
-	if _, err := c.VerifySignatureUnder([]string{algorithm}, p); err != nil {
+	if _, err := c.VerifySignatureUnder([]string{algorithm}, p, time.Time{}); err != nil {
 		return nil, errs.Wrap(errs.ErrTampered, "sshkey: the signature from the authority does not verify", err)
 	}
 	return c, nil

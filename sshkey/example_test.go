@@ -64,7 +64,7 @@ func ExamplePublicKey_VerifySignature() {
 	// A signature in the SSH wire form: the algorithm, then the value.
 	signature := sshkey.AppendString(sshkey.AppendString(nil, sshkey.KeyTypeED25519), ed25519.Sign(priv, data))
 
-	result, err := key.VerifySignature(data, signature, sshkey.SignatureAlgorithms(), nil)
+	result, err := key.VerifySignature(data, signature, sshkey.SignatureAlgorithms(), nil, time.Time{})
 	if err != nil {
 		fmt.Println(err)
 		return

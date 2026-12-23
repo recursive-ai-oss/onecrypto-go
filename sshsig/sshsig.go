@@ -275,7 +275,7 @@ func (s *Signature) check(message io.Reader, namespace string, p *policy.Policy,
 	if err != nil {
 		return nil, err
 	}
-	result, err := s.PublicKey.VerifySignature(data, s.Blob, algorithms, p)
+	result, err := s.PublicKey.VerifySignature(data, s.Blob, algorithms, p, at)
 	if errors.Is(err, errs.ErrFormat) || errors.Is(err, errs.ErrTampered) || errors.Is(err, errs.ErrUnsupported) {
 		return nil, errSignature
 	}
@@ -388,8 +388,9 @@ func Sign(message io.Reader, signer crypto.Signer, namespace string, opts *SignO
 
 // VerifyOptions controls Verify. A nil *VerifyOptions is the zero value.
 type VerifyOptions struct {
-	// Time is when the signer must have been allowed, and any certificate
-	// valid. Zero means now. A signature carries no time of its own.
+	// Time is when the signer must have been allowed, any certificate valid and
+	// the algorithms acceptable to the policy. Zero means now. A signature
+	// carries no time of its own.
 	Time time.Time
 	// Policy judges the keys. Nil means policy.Standard.
 	Policy *policy.Policy

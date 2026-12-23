@@ -27,16 +27,18 @@ var errStrict = errs.New(errs.ErrFormat, "sshkey: the certificate breaks the rul
 
 // ParseStrictCertificate is [ParseCertificate] for a certificate that is about
 // to be relied on. It also refuses more than 256 principals (the most
-// ssh-keygen issues), a key id, principal or option name that is not UTF-8 or
-// holds a NUL, such a force-command or source-address value, and an RSA key
-// under 1024 bits. Both parsers refuse repeated and unordered options and RSA
-// keys over 16384 bits. Unlike ParseCertificate it reads certificates that a
-// security key signed through WebAuthn.
+// ssh-keygen issues), a key id that holds a NUL, a principal or option name
+// that is not UTF-8 or holds a NUL, such a force-command or source-address
+// value, and an RSA key under 1024 bits. Both parsers refuse repeated and
+// unordered options and RSA keys over 16384 bits. ParseCertificate applies
+// these rules too to a certificate that a security key signed through WebAuthn.
+//
+// A key id is free text in any encoding: do not take it to be UTF-8.
 //
 // It does not check the signature, the validity, the principals, what the
 // critical options say, or whether the authority is trusted.
 func ParseStrictCertificate(blob []byte) (*Certificate, error) {
-	c, err := parseCertificate(blob, parseOptions{webAuthn: true})
+	c, err := parseCertificate(blob, parseOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +52,7 @@ func ParseStrictCertificate(blob []byte) (*Certificate, error) {
 // certified keys and authorities, for old equipment. To verify a signature of
 // a DSA authority, name "ssh-dss" to [Certificate.VerifySignatureUnder].
 func ParseDSACertificate(blob []byte) (*Certificate, error) {
-	c, err := parseCertificate(blob, parseOptions{webAuthn: true, dsa: true})
+	c, err := parseCertificate(blob, parseOptions{dsa: true})
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +78,7 @@ func (c *Certificate) checkStrict() error {
 	if len(c.Principals) > maxStrictPrincipals {
 		return errs.New(errs.ErrLimit, "sshkey: certificate with too many principals")
 	}
-	if !validName(c.KeyID) {
+	if strings.IndexByte(c.KeyID, 0) >= 0 {
 		return errStrict
 	}
 	for _, p := range c.Principals {

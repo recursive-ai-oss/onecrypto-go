@@ -42,8 +42,15 @@ type Certificate struct {
 
 	Serial uint64
 	// CertType is UserCertificate or HostCertificate.
-	CertType   uint32
-	KeyID      string
+	CertType uint32
+	// KeyID is free text, not necessarily UTF-8.
+	KeyID string
+	// Principals are the user or host names the certificate is for.
+	//
+	// WARNING: an empty list does not mean nobody. It means the certificate is
+	// valid for EVERY name (PROTOCOL.certkeys). A check that only looks for
+	// unwanted entries passes such a certificate: require that the name you
+	// expect is in the list, or decide explicitly what an empty list means.
 	Principals []string
 	// ValidAfter and ValidBefore are Unix seconds. The greatest uint64 as
 	// ValidBefore means no end.
@@ -76,13 +83,15 @@ func (c *Certificate) ValidAt(t time.Time) bool {
 }
 
 // ParseCertificate reads the wire encoding of an OpenSSH certificate. See
-// [ParseStrictCertificate] for one that is about to be relied on.
+// [ParseStrictCertificate] for one that is about to be relied on, whose rules
+// also apply here to a certificate signed through WebAuthn. An empty list of
+// principals means every name: see [Certificate.Principals].
 func ParseCertificate(blob []byte) (*Certificate, error) {
 	return parseCertificate(blob, parseOptions{})
 }
 
 // parseOptions says what a parse reads beyond ParseCertificate.
-type parseOptions struct{ webAuthn, dsa bool }
+type parseOptions struct{ dsa bool }
 
 func parseCertificate(blob []byte, o parseOptions) (*Certificate, error) {
 	bad := malformed("certificate")
@@ -179,8 +188,15 @@ func parseCertificate(blob []byte, o parseOptions) (*Certificate, error) {
 	}
 	// A security key signature has its flags and counter after the value.
 	if s.Len() != 0 && !strings.HasPrefix(c.SignatureAlgorithm, "sk-") &&
-		!(o.webAuthn && c.SignatureAlgorithm == SignatureWebAuthn) {
+		c.SignatureAlgorithm != SignatureWebAuthn {
 		return nil, bad
+	}
+	// A WebAuthn signature is read only on a certificate that passes the strict
+	// rules.
+	if c.SignatureAlgorithm == SignatureWebAuthn {
+		if err := c.checkStrict(); err != nil {
+			return nil, err
+		}
 	}
 	return c, nil
 }
@@ -223,38 +239,44 @@ var errSignature = errs.New(errs.ErrTampered, "sshkey: certificate signature doe
 // VerifySignature checks the signature of the certificate with the key it
 // names. A nil result does not mean the certificate is to be trusted: the
 // caller decides whether SignatureKey is an authority it trusts, and checks
-// the validity period, the type, the principals, the critical options and
-// whether it is revoked ([RevocationList]).
+// the validity period, the type, the principals (an empty list means every
+// name), the critical options and whether it is revoked ([RevocationList]).
 //
-// The algorithms of [SignatureAlgorithms] are verified, security keys
+// The algorithms of [SignatureAlgorithms] are verified, those of security keys
 // included, without requiring that a security key was touched;
-// [Certificate.VerifySignatureUnder] tells. SHA-1 ("ssh-rsa") gives an error
-// matching onecrypto.ErrUnsupported. policy.Standard judges the key, and the
-// certificate is held to the rules of [ParseStrictCertificate].
+// [Certificate.VerifySignatureUnder] tells. policy.Standard judges the key of
+// the authority at the present time.
+//
+// The certificate is also held to the rules of [ParseStrictCertificate]: at
+// most 256 principals, no NUL in the key id, and principals, option names,
+// force-command and source-address that are UTF-8 without a NUL.
+//
+// Damaged encoding gives an error matching onecrypto.ErrFormat, and a
+// signature that does not verify onecrypto.ErrTampered. SHA-1 ("ssh-rsa") and
+// unknown algorithms give onecrypto.ErrUnsupported, too many principals
+// onecrypto.ErrLimit, and a key the policy rejects onecrypto.ErrPolicy.
 func (c *Certificate) VerifySignature() error {
 	if c.SignatureKey != nil && c.SignatureAlgorithm == KeyTypeRSA && c.SignatureKey.Type == KeyTypeRSA {
 		return unsupported("certificate signature with SHA-1")
 	}
-	_, err := c.VerifySignatureUnder(SignatureAlgorithms(), nil)
-	if errors.Is(err, errs.ErrPolicy) || errors.Is(err, errs.ErrLimit) || errors.Is(err, errs.ErrUnsupported) || errors.Is(err, errStrict) {
-		return err
-	}
-	if err != nil {
+	_, err := c.VerifySignatureUnder(SignatureAlgorithms(), nil, time.Time{})
+	if errors.Is(err, errs.ErrTampered) {
 		return errSignature
 	}
-	return nil
+	return err
 }
 
-// VerifySignatureUnder is [Certificate.VerifySignature] with the algorithms
-// and the policy of the caller, as in [PublicKey.VerifySignature], and it says
-// what a security key reported. The certificate must have been parsed or
-// issued here: changes to its exported fields are not what was signed.
-func (c *Certificate) VerifySignatureUnder(algorithms []string, p *policy.Policy) (*SignatureResult, error) {
+// VerifySignatureUnder is [Certificate.VerifySignature] with the algorithms,
+// the policy and the reference time of the caller, as in
+// [PublicKey.VerifySignature], and it says what a security key reported. The
+// certificate must have been parsed or issued here: changes to its exported
+// fields are not what was signed.
+func (c *Certificate) VerifySignatureUnder(algorithms []string, p *policy.Policy, at time.Time) (*SignatureResult, error) {
 	if c.SignatureKey == nil || c.signed == nil {
 		return nil, errSignature
 	}
 	if err := c.checkStrict(); err != nil {
 		return nil, err
 	}
-	return c.SignatureKey.VerifySignature(c.signed, c.signature, algorithms, p)
+	return c.SignatureKey.VerifySignature(c.signed, c.signature, algorithms, p, at)
 }
