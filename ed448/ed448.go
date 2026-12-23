@@ -134,7 +134,7 @@ func (priv PrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOp
 	if err != nil {
 		return nil, err
 	}
-	return sign(priv[:SeedSize], message, o.Prehashed, o.Context), nil
+	return sign(priv[:SeedSize], priv[SeedSize:], message, o.Prehashed, o.Context), nil
 }
 
 // GenerateKey makes a key pair. A nil random means crypto/rand.Reader, which
@@ -171,7 +171,7 @@ func Sign(priv PrivateKey, message []byte) []byte {
 	if len(priv) != PrivateKeySize {
 		panic("ed448: bad private key length: " + strconv.Itoa(len(priv)))
 	}
-	return sign(priv[:SeedSize], message, false, "")
+	return sign(priv[:SeedSize], priv[SeedSize:], message, false, "")
 }
 
 // Verify reports whether sig is an Ed448 signature of message with an empty
