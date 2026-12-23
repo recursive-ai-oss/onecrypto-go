@@ -8,7 +8,8 @@
 // read only by the functions named for them.
 //
 // The package also checks signatures in the SSH wire form
-// ([PublicKey.VerifySignature]), issues certificates ([IssueCertificate]) and
+// ([PublicKey.VerifySignature]), issues certificates ([IssueCertificate]),
+// decides whether one may be used ([Certificate.Check]) and
 // reads, writes and checks key revocation lists ([RevocationList]).
 package sshkey
 
@@ -75,6 +76,14 @@ type PublicKey struct {
 // ed25519.PublicKey or, from the functions that read DSA, *dsa.PublicKey. For a security key it is the key inside, which signs
 // only in the security key's own format.
 func (k *PublicKey) Key() crypto.PublicKey { return k.key }
+
+// Equal reports whether x is a *PublicKey with the same wire encoding, so of
+// the same type and, for a security key, the same application. Comments and
+// options are not compared.
+func (k *PublicKey) Equal(x crypto.PublicKey) bool {
+	o, ok := x.(*PublicKey)
+	return ok && k != nil && o != nil && len(k.Blob) != 0 && bytes.Equal(k.Blob, o.Blob)
+}
 
 // Application returns the application string of a security key, and is empty
 // for other keys.

@@ -7,6 +7,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/ades"
 	"recursiveai.org/go/onecrypto/pdf"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 func FuzzVerify(f *testing.F) {
@@ -48,8 +49,8 @@ func FuzzPrepared(f *testing.F) {
 	}
 	f.Add(state)
 	f.Fuzz(func(t *testing.T, data []byte) {
-		var q pdf.Prepared
-		if q.UnmarshalBinary(data) != nil {
+		q, err := pdf.ParsePrepared(data, policy.Limits{})
+		if err != nil {
 			return
 		}
 		if _, err := q.MarshalBinary(); err != nil {

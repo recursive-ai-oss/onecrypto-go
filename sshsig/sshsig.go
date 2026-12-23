@@ -234,20 +234,15 @@ func curveHash(bits int) crypto.Hash {
 	return crypto.SHA512
 }
 
-// VerifySignatureOnly verifies that the signature was made over message, for namespace, by
-// the key it names. It does not say whether that key, or the certificate, is
-// one to trust: Verify does. A nil policy means policy.Standard.
+// VerifySignatureOnly verifies that the signature was made over message, for
+// namespace, by the key it names, and says what verified: for a security key,
+// whether it was touched, which is not required. It does not say whether that
+// key, or the certificate, is one to trust: Verify does. A nil policy means
+// policy.Standard.
 //
 // A wrong namespace gives an error matching onecrypto.ErrPolicy before the
 // message is read.
-func (s *Signature) VerifySignatureOnly(message io.Reader, namespace string, p *policy.Policy) error {
-	_, err := s.check(message, namespace, p, time.Now())
-	return err
-}
-
-// VerifySignatureDetails is [Signature.VerifySignatureOnly] that also says what
-// verified: for a security key, whether it was touched.
-func (s *Signature) VerifySignatureDetails(message io.Reader, namespace string, p *policy.Policy) (*sshkey.SignatureResult, error) {
+func (s *Signature) VerifySignatureOnly(message io.Reader, namespace string, p *policy.Policy) (*sshkey.SignatureResult, error) {
 	return s.check(message, namespace, p, time.Now())
 }
 

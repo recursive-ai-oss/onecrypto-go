@@ -208,7 +208,7 @@ func TestManyRevisions(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	fields, err := pdf.Signatures(context.Background(), file, nil)
+	fields, err := pdf.SignatureFields(context.Background(), file, nil)
 	if err != nil || len(fields) != 16 {
 		t.Fatal(len(fields), err)
 	}
@@ -221,7 +221,7 @@ func TestManyRevisions(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := pdf.Signatures(ctx, file, nil); !errors.Is(err, context.Canceled) {
+	if _, err := pdf.SignatureFields(ctx, file, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled:", err)
 	}
 }

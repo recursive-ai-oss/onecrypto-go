@@ -47,10 +47,11 @@ type Certificate struct {
 	KeyID string
 	// Principals are the user or host names the certificate is for.
 	//
-	// WARNING: an empty list does not mean nobody. It means the certificate is
-	// valid for EVERY name (PROTOCOL.certkeys). A check that only looks for
-	// unwanted entries passes such a certificate: require that the name you
-	// expect is in the list, or decide explicitly what an empty list means.
+	// WARNING: in the format an empty list does not mean nobody: the
+	// certificate is valid for EVERY name (PROTOCOL.certkeys). OpenSSH 10.3
+	// and later accept it for none. A check that only looks for unwanted
+	// entries passes such a certificate. [Certificate.Check] refuses it unless
+	// told otherwise.
 	Principals []string
 	// ValidAfter and ValidBefore are Unix seconds. The greatest uint64 as
 	// ValidBefore means no end.
@@ -237,10 +238,9 @@ func ParseAuthorizedCertificate(line []byte) (*Certificate, error) {
 var errSignature = errs.New(errs.ErrTampered, "sshkey: certificate signature does not verify")
 
 // VerifySignature checks the signature of the certificate with the key it
-// names. A nil result does not mean the certificate is to be trusted: the
-// caller decides whether SignatureKey is an authority it trusts, and checks
-// the validity period, the type, the principals (an empty list means every
-// name), the critical options and whether it is revoked ([RevocationList]).
+// names. A nil result does not mean the certificate is to be trusted: any key
+// can sign a certificate. To decide whether one may be used, call
+// [Certificate.Check].
 //
 // The algorithms of [SignatureAlgorithms] are verified, those of security keys
 // included, without requiring that a security key was touched;

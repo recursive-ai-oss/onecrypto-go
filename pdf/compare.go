@@ -77,7 +77,7 @@ func (r *reader) compare(o *VerifyOptions, inner *ades.PAdESResult) (*sign.Repor
 
 // judgeLater applies onepdf's comparison to the signature of field f. Anything
 // but a plain acceptance is a refusal.
-func (r *reader) judgeLater(s *Signature, i int, f *Field, report *sign.Report) {
+func (r *reader) judgeLater(s *Signature, i int, f *SignatureField, report *sign.Report) {
 	refuse := func(why string) {
 		s.fail(i, ades.Indeterminate, ades.SigConstraintsFailure, fmt.Errorf("%w: %s", ErrModified, why))
 	}

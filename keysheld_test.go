@@ -99,7 +99,7 @@ func TestWholeMessageKeys(t *testing.T) {
 			"sshsig": func(k crypto.Signer) error {
 				sig, err := sshsig.Sign(bytes.NewReader(content), k, "file", nil)
 				if err == nil {
-					if err := must(sshsig.Parse(sig)).VerifySignatureOnly(bytes.NewReader(content), "file", nil); err != nil {
+					if _, err := must(sshsig.Parse(sig)).VerifySignatureOnly(bytes.NewReader(content), "file", nil); err != nil {
 						t.Fatal(name, "sshsig", err)
 					}
 				}

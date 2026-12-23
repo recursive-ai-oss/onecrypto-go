@@ -43,14 +43,14 @@ func TestToolSignatures(t *testing.T) {
 		if err != nil {
 			t.Fatal(name, err)
 		}
-		if err := s.VerifySignatureOnly(bytes.NewReader([]byte("other")), "file", nil); !errors.Is(err, errs.ErrTampered) {
+		if _, err := s.VerifySignatureOnly(bytes.NewReader([]byte("other")), "file", nil); !errors.Is(err, errs.ErrTampered) {
 			t.Error(name, "other message:", err)
 		}
-		if err := s.VerifySignatureOnly(bytes.NewReader(read(t, "message")), "git", nil); !errors.Is(err, errs.ErrPolicy) {
+		if _, err := s.VerifySignatureOnly(bytes.NewReader(read(t, "message")), "git", nil); !errors.Is(err, errs.ErrPolicy) {
 			t.Error(name, "other namespace:", err)
 		}
 		s.Blob[len(s.Blob)-1] ^= 1
-		if err := s.VerifySignatureOnly(bytes.NewReader(read(t, "message")), "file", nil); !errors.Is(err, errs.ErrTampered) {
+		if _, err := s.VerifySignatureOnly(bytes.NewReader(read(t, "message")), "file", nil); !errors.Is(err, errs.ErrTampered) {
 			t.Error(name, "altered:", err)
 		}
 	}
@@ -107,26 +107,12 @@ func TestSign(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.VerifySignatureOnly(bytes.NewReader([]byte("m")), "git", nil); err != nil {
+		if _, err := s.VerifySignatureOnly(bytes.NewReader([]byte("m")), "git", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := Sign(bytes.NewReader(nil), key, "", nil); err == nil {
 		t.Fatal("empty namespace accepted")
-	}
-}
-
-func TestGlob(t *testing.T) {
-	for _, c := range []struct {
-		pattern, s string
-		want       bool
-	}{
-		{"*", "", true}, {"a*b*c", "aXbYbZc", true}, {"a*b", "ab", true}, {"a?c", "abc", true},
-		{"a?c", "ac", false}, {"*@x", "a@y", false}, {"A", "a", false},
-	} {
-		if glob(c.pattern, c.s) != c.want {
-			t.Error(c)
-		}
 	}
 }
 

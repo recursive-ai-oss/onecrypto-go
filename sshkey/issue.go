@@ -13,7 +13,6 @@ import (
 	"encoding/binary"
 	"math"
 	"math/big"
-	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -74,17 +73,8 @@ func ForceCommandOption(command string) (Option, error) {
 // as "192.0.2.0/24", with no address bits set beyond the prefix. As
 // "ssh-keygen -s", it refuses address patterns with * and ?.
 func SourceAddressOption(entries ...string) (Option, error) {
-	if len(entries) == 0 {
+	if _, ok := sourceRanges(entries); !ok {
 		return Option{}, malformed("source-address")
-	}
-	for _, e := range entries {
-		if strings.Contains(e, "/") {
-			if p, err := netip.ParsePrefix(e); err != nil || p != p.Masked() {
-				return Option{}, malformed("source-address")
-			}
-		} else if a, err := netip.ParseAddr(e); err != nil || a.Zone() != "" {
-			return Option{}, malformed("source-address")
-		}
 	}
 	return Option{OptionSourceAddress, AppendString(nil, strings.Join(entries, ","))}, nil
 }

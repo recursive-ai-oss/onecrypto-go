@@ -8,6 +8,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/ades"
 	"recursiveai.org/go/onecrypto/pdf"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 // example returns a signer with its trust anchor, a revocation list and a
@@ -88,13 +89,23 @@ func ExamplePrepare() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// The file and the state are kept apart until the signature is there.
+	kept := prepared.File()
+	state, err := prepared.MarshalBinary()
+	if err != nil {
+		log.Fatal(err)
+	}
+	later, err := pdf.ParsePrepared(state, policy.Limits{})
+	if err != nil {
+		log.Fatal(err)
+	}
 	// Elsewhere, the key signs.
-	tbs := prepared.ToBeSigned()
+	tbs := later.ToBeSigned()
 	value, err := p.signer.Key.Sign(rand.Reader, tbs.Digest, tbs.Hash)
 	if err != nil {
 		log.Fatal(err)
 	}
-	signed, err := prepared.Complete(prepared.File(), value)
+	signed, err := later.Complete(kept, value)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -104,13 +115,13 @@ func ExamplePrepare() {
 	// <nil>
 }
 
-func ExampleSignatures() {
+func ExampleSignatureFields() {
 	p, file := example()
 	signed, err := pdf.Sign(context.Background(), file, p.signer, &pdf.SignOptions{Field: "Approval"})
 	if err != nil {
 		log.Fatal(err)
 	}
-	fields, err := pdf.Signatures(context.Background(), signed, nil)
+	fields, err := pdf.SignatureFields(context.Background(), signed, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
