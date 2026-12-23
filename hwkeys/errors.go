@@ -20,7 +20,8 @@ const (
 	// ReasonToken: the token is absent, was removed, is write-protected, or
 	// the session is closed or read-only.
 	ReasonToken
-	// ReasonPIN: the PIN is wrong, unfit or expired, or the login was refused.
+	// ReasonPIN: the PIN is wrong, unfit or expired, the login was refused, or
+	// a key of the operating system wants a PIN or consent it did not get.
 	ReasonPIN
 	// ReasonPINLocked: the token has locked the PIN. Nothing here retries a
 	// PIN, so that a program does not lock one by itself.
@@ -54,16 +55,17 @@ func (r Reason) String() string {
 	return fmt.Sprintf("Reason(%d)", int(r))
 }
 
-// Error is a failure of a module, a token or a key in it. errors.Is matches it
-// with the error categories of the onecrypto package: ReasonPIN and
-// ReasonPINLocked with ErrPassphrase, ReasonKey with ErrWrongKey,
+// Error is a failure of a module, a token or a key in it, or of a key of the
+// operating system. errors.Is matches it with the error categories of the
+// onecrypto package: ReasonPIN and ReasonPINLocked with ErrPassphrase, ReasonKey with ErrWrongKey,
 // ReasonMechanism with ErrUnsupported, ReasonBadSignature with ErrTampered and
 // ReasonLimit with ErrLimit.
 type Error struct {
 	Reason Reason
-	// Function is the PKCS #11 function that failed, or "".
+	// Function is the PKCS #11, CNG or Security function that failed, or "".
 	Function string
-	// Code is the value the function returned (CKR_*), or 0.
+	// Code is the value the function returned (a CKR_* value, a
+	// SECURITY_STATUS or an OSStatus), or 0.
 	Code uint64
 
 	detail string
