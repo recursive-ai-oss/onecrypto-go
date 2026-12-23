@@ -297,7 +297,8 @@ func publicKeyOf(e der.Element) (PublicKeyInfo, error) {
 // Other keys return an error matching onecrypto.ErrUnsupported, as do
 // encodings the standard library rejects, such as points that are not on their
 // curve. A malformed Ed448, X448 or Brainpool key matches
-// onecrypto.ErrFormat. As with Ed25519, an Ed448 key is checked for length
+// onecrypto.ErrFormat, as does an RSA key that is not the DER of its modulus
+// and exponent alone. As with Ed25519, an Ed448 key is checked for length
 // only here; verification refuses one that is not a point.
 func (p PublicKeyInfo) Key() (crypto.PublicKey, error) {
 	if k, ok, err := p.ownKey(); ok {
@@ -307,6 +308,12 @@ func (p PublicKeyInfo) Key() (crypto.PublicKey, error) {
 	k, err := x509.ParsePKIXPublicKey(p.der())
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrUnsupported, "pkix: public key not usable", err)
+	}
+	if _, ok := k.(*rsa.PublicKey); ok {
+		// crypto/x509 accepts more than the DER of the two integers.
+		if _, err := rsaPublicKey(p.PublicKey); err != nil {
+			return nil, err
+		}
 	}
 	return k, nil
 }

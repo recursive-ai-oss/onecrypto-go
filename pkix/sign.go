@@ -155,7 +155,7 @@ var curveBits = map[string]int{
 func (p PublicKeyInfo) Bits() int {
 	switch p.KeyType() {
 	case KeyRSA, KeyRSAPSS, KeyRSAOAEP:
-		if k, err := x509.ParsePKCS1PublicKey(p.PublicKey); err == nil {
+		if k, err := rsaPublicKey(p.PublicKey); err == nil {
 			return k.N.BitLen()
 		}
 		return 0
@@ -177,9 +177,9 @@ func (p PublicKeyInfo) Bits() int {
 // too. Their restrictions are for the caller to apply.
 func (p PublicKeyInfo) publicKey() (crypto.PublicKey, error) {
 	if t := p.KeyType(); t == KeyRSAPSS || t == KeyRSAOAEP {
-		k, err := x509.ParsePKCS1PublicKey(p.PublicKey)
+		k, err := rsaPublicKey(p.PublicKey)
 		if err != nil {
-			return nil, errs.Wrap(errs.ErrFormat, "pkix: malformed RSA public key", err)
+			return nil, err
 		}
 		return k, nil
 	}
