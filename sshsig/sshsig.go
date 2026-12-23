@@ -10,7 +10,7 @@
 //	// ...
 //	signers, err := sshsig.ParseAllowedSigners(data)
 //	// ...
-//	result, err := sshsig.Verify(message, sig, "file", "alice@example.com", signers, nil)
+//	result, err := sshsig.Verify(sig, message, "file", "alice@example.com", signers, nil)
 //
 // Signatures by Ed25519, ECDSA and RSA keys are supported; security key
 // signatures are not.
@@ -233,13 +233,13 @@ func curveHash(bits int) crypto.Hash {
 	return crypto.SHA512
 }
 
-// Check verifies that the signature was made over message, for namespace, by
+// VerifySignatureOnly verifies that the signature was made over message, for namespace, by
 // the key it names. It does not say whether that key, or the certificate, is
 // one to trust: Verify does. A nil policy means policy.Standard.
 //
 // A wrong namespace gives an error matching onecrypto.ErrPolicy before the
 // message is read.
-func (s *Signature) Check(message io.Reader, namespace string, p *policy.Policy) error {
+func (s *Signature) VerifySignatureOnly(message io.Reader, namespace string, p *policy.Policy) error {
 	return s.check(message, namespace, p, time.Now())
 }
 
@@ -431,7 +431,7 @@ type Result struct {
 // A key that signers do not know gives one matching onecrypto.ErrWrongKey. A key
 // that they know but do not allow for this identity, namespace or time, and a
 // wrong namespace, give one matching onecrypto.ErrPolicy.
-func Verify(message io.Reader, signature []byte, namespace, identity string, signers *AllowedSigners, opts *VerifyOptions) (*Result, error) {
+func Verify(signature []byte, message io.Reader, namespace, identity string, signers *AllowedSigners, opts *VerifyOptions) (*Result, error) {
 	if opts == nil {
 		opts = &VerifyOptions{}
 	}

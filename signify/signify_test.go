@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 func read(t testing.TB, name string) []byte {
@@ -23,10 +24,13 @@ func TestToolFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	message, sig := read(t, "signify-message"), read(t, "signify.sig")
-	if err := Verify(message, sig, key); err != nil {
+	if err := Verify(message, sig, key); !errors.Is(err, errs.ErrFormat) {
+		t.Error("arguments swapped:", err)
+	}
+	if err := Verify(sig, message, key); err != nil {
 		t.Fatal(err)
 	}
-	if err := Verify(append(message, 0), sig, key); !errors.Is(err, errs.ErrTampered) {
+	if err := Verify(sig, append(message, 0), key); !errors.Is(err, errs.ErrTampered) {
 		t.Fatal(err)
 	}
 	embedded := read(t, "signify-embedded.sig")
@@ -38,17 +42,17 @@ func TestToolFiles(t *testing.T) {
 			t.Fatal("cut accepted at", n)
 		}
 	}
-	if _, err := ParsePrivateKey(read(t, "signify.sec"), nil); err != nil {
+	if _, err := ParsePrivateKey(read(t, "signify.sec"), nil, policy.Limits{}); err != nil {
 		t.Fatal(err)
 	}
 	locked := read(t, "signify-locked.sec")
-	if _, err := ParsePrivateKey(locked, []byte("pass word")); err != nil {
+	if _, err := ParsePrivateKey(locked, []byte("pass word"), policy.Limits{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ParsePrivateKey(locked, []byte("pass worf")); !errors.Is(err, errs.ErrPassphrase) {
+	if _, err := ParsePrivateKey(locked, []byte("pass worf"), policy.Limits{}); !errors.Is(err, errs.ErrPassphrase) {
 		t.Fatal(err)
 	}
-	if _, err := ParsePrivateKey(read(t, "signify-rounds.sec"), []byte("pass word")); !errors.Is(err, errs.ErrLimit) {
+	if _, err := ParsePrivateKey(read(t, "signify-rounds.sec"), []byte("pass word"), policy.Limits{}); !errors.Is(err, errs.ErrLimit) {
 		t.Fatal(err)
 	}
 }
@@ -63,7 +67,7 @@ func TestRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		again, err := ParsePrivateKey(secret, pass)
+		again, err := ParsePrivateKey(secret, pass, policy.Limits{})
 		if err != nil || again.Number != key.Number {
 			t.Fatal(err)
 		}
@@ -87,6 +91,6 @@ func FuzzParse(f *testing.F) {
 		ParseSignature(data)
 		VerifyEmbedded(data, key)
 		// No passphrase: a fuzzed protected key would only spend time in bcrypt.
-		ParsePrivateKey(data, nil)
+		ParsePrivateKey(data, nil, policy.Limits{})
 	})
 }

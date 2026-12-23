@@ -11,7 +11,7 @@ func TestProtectionWarnings(t *testing.T) {
 	for name, want := range map[string]policy.Algorithm{
 		"enc-aes128-cbc": policy.AES128CBC, "enc-aes256-ctr": "", "enc-aes256-gcm": "",
 	} {
-		k, err := sshkey.ParsePrivateKey(read(t, name), []byte("secret"))
+		k, err := sshkey.ParsePrivateKey(read(t, name), []byte("secret"), policy.Limits{})
 		if err != nil {
 			t.Fatal(name, err)
 		}

@@ -4,7 +4,7 @@
 //
 //	sig, err := minisign.Sign(message, key, nil)
 //	// ...
-//	v, err := minisign.Verify(message, sig, key.Public(), nil)
+//	v, err := minisign.Verify(sig, message, key.Public(), nil)
 //	// v.TrustedComment is authentic.
 //
 // Signatures are made over the BLAKE2b-512 hash of the message ("prehashed").
@@ -131,11 +131,11 @@ func (k *PublicKey) Marshal() []byte {
 
 func oneLine(s string) string { return strings.NewReplacer("\r", " ", "\n", " ").Replace(s) }
 
-// PrivateKey is a key to sign with. The Signer may be any Ed25519
+// PrivateKey is a key to sign with. Key may be any Ed25519
 // crypto.Signer, such as one in a hardware token.
 type PrivateKey struct {
-	ID     KeyID
-	Signer crypto.Signer
+	ID  KeyID
+	Key crypto.Signer
 }
 
 // String does not show the key, so that printing or logging does not leak it.
@@ -150,18 +150,18 @@ func GenerateKey() (*PrivateKey, error) {
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrUnsupported, "minisign: Ed25519", err)
 	}
-	k := &PrivateKey{Signer: priv}
+	k := &PrivateKey{Key: priv}
 	rand.Read(k.ID[:])
 	return k, nil
 }
 
-// Public returns the public key, or nil if the Signer's key is not an Ed25519
+// Public returns the public key, or nil if Key is not an Ed25519
 // key.
 func (k *PrivateKey) Public() *PublicKey {
-	if k.Signer == nil {
+	if k.Key == nil {
 		return nil
 	}
-	pub, ok := k.Signer.Public().(ed25519.PublicKey)
+	pub, ok := k.Key.Public().(ed25519.PublicKey)
 	if !ok {
 		return nil
 	}
@@ -212,18 +212,13 @@ func stream(passphrase, salt []byte, ops, mem uint64, size int, limits policy.Li
 	return l.Key(passphrase, salt, scrypt.Params{N: int(n), R: int(r), P: int(p)}, size)
 }
 
-// ParseOptions bounds the key derivation of a protected key file. A nil
-// *ParseOptions means the default limits.
-type ParseOptions struct {
-	Limits policy.Limits
-}
-
 var errPassphrase = errs.New(errs.ErrPassphrase, "minisign: wrong or missing passphrase, or an altered key file")
 
 // ParsePrivateKey reads a secret key file. The passphrase is used only if the
 // file is protected; nil means there is none. A wrong passphrase and an altered
-// protected file give the same error, matching onecrypto.ErrPassphrase.
-func ParsePrivateKey(data, passphrase []byte, opts *ParseOptions) (*PrivateKey, error) {
+// protected file give the same error, matching onecrypto.ErrPassphrase. The
+// limits bound the key derivation; the zero value means the defaults.
+func ParsePrivateKey(data, passphrase []byte, limits policy.Limits) (*PrivateKey, error) {
 	l, err := lines(data)
 	if err != nil {
 		return nil, err
@@ -250,10 +245,6 @@ func ParsePrivateKey(data, passphrase []byte, opts *ParseOptions) (*PrivateKey, 
 		if len(passphrase) == 0 {
 			return nil, errPassphrase
 		}
-		var limits policy.Limits
-		if opts != nil {
-			limits = opts.Limits
-		}
 		mask, err := stream(passphrase, salt, ops, mem, len(body), limits)
 		if err != nil {
 			return nil, err
@@ -277,7 +268,7 @@ func ParsePrivateKey(data, passphrase []byte, opts *ParseOptions) (*PrivateKey, 
 		}
 		return nil, errs.New(errs.ErrTampered, "minisign: altered secret key file")
 	}
-	return &PrivateKey{ID: id, Signer: priv}, nil
+	return &PrivateKey{ID: id, Key: priv}, nil
 }
 
 // Marshal returns the secret key file, protected by the passphrase, or in the
@@ -285,7 +276,7 @@ func ParsePrivateKey(data, passphrase []byte, opts *ParseOptions) (*PrivateKey, 
 // and opening a key takes 1 GiB of memory, as minisign does. The key must be an
 // ed25519.PrivateKey.
 func (k *PrivateKey) Marshal(passphrase []byte) ([]byte, error) {
-	priv, ok := k.Signer.(ed25519.PrivateKey)
+	priv, ok := k.Key.(ed25519.PrivateKey)
 	if !ok || len(priv) != ed25519.PrivateKeySize {
 		return nil, errs.New(errs.ErrUnsupported, "minisign: only a key held in memory can be written")
 	}
@@ -399,11 +390,11 @@ func Sign(message io.Reader, key *PrivateKey, opts *SignOptions) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	sig, err := key.Signer.Sign(rand.Reader, sum, crypto.Hash(0))
+	sig, err := key.Key.Sign(rand.Reader, sum, crypto.Hash(0))
 	if err != nil {
 		return nil, err
 	}
-	global, err := key.Signer.Sign(rand.Reader, append(sig[:len(sig):len(sig)], trusted...), crypto.Hash(0))
+	global, err := key.Key.Sign(rand.Reader, append(sig[:len(sig):len(sig)], trusted...), crypto.Hash(0))
 	if err != nil {
 		return nil, err
 	}
@@ -434,11 +425,11 @@ type Verification struct {
 	Prehashed bool
 }
 
-// Verify checks the signature file of message against key. A signature of
+// Verify checks the signature file signature of message against key. A signature of
 // another key gives an error matching onecrypto.ErrWrongKey, an altered
 // message, signature or trusted comment one matching onecrypto.ErrTampered, and
 // a legacy signature that was not allowed one matching onecrypto.ErrPolicy.
-func Verify(message io.Reader, signature []byte, key *PublicKey, opts *VerifyOptions) (*Verification, error) {
+func Verify(signature []byte, message io.Reader, key *PublicKey, opts *VerifyOptions) (*Verification, error) {
 	if opts == nil {
 		opts = &VerifyOptions{}
 	}

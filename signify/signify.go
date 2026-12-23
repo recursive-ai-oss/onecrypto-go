@@ -3,7 +3,7 @@
 //
 //	sig, err := signify.Sign(message, key, "")
 //	// ...
-//	err = signify.Verify(message, sig, key.Public())
+//	err = signify.Verify(sig, message, key.Public())
 //
 // The comment line of every signify file is unprotected, and nothing here treats
 // it as more than that. The whole message is held in memory, because signify
@@ -21,10 +21,12 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
+	"math"
 	"strings"
 
 	"recursiveai.org/go/onecrypto/bcryptpbkdf"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 const (
@@ -51,11 +53,11 @@ type PublicKey struct {
 	Comment string
 }
 
-// PrivateKey is a key to sign with. The Signer may be any Ed25519
+// PrivateKey is a key to sign with. Key may be any Ed25519
 // crypto.Signer, such as one in a hardware token.
 type PrivateKey struct {
 	Number KeyNumber
-	Signer crypto.Signer
+	Key    crypto.Signer
 }
 
 // String does not show the key, so that printing or logging does not leak it.
@@ -134,18 +136,18 @@ func GenerateKey() (*PrivateKey, error) {
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrUnsupported, "signify: Ed25519", err)
 	}
-	k := &PrivateKey{Signer: priv}
+	k := &PrivateKey{Key: priv}
 	rand.Read(k.Number[:])
 	return k, nil
 }
 
-// Public returns the public key, or nil if the Signer's key is not an Ed25519
+// Public returns the public key, or nil if Key is not an Ed25519
 // key.
 func (k *PrivateKey) Public() *PublicKey {
-	if k.Signer == nil {
+	if k.Key == nil {
 		return nil
 	}
-	pub, ok := k.Signer.Public().(ed25519.PublicKey)
+	pub, ok := k.Key.Public().(ed25519.PublicKey)
 	if !ok {
 		return nil
 	}
@@ -153,8 +155,9 @@ func (k *PrivateKey) Public() *PublicKey {
 }
 
 // mask is what the secret key of a protected file is XORed with.
-func mask(passphrase, salt []byte, rounds uint32) ([]byte, error) {
-	return bcryptpbkdf.Limits{}.Key(passphrase, salt, rounds, ed25519.PrivateKeySize)
+func mask(passphrase, salt []byte, rounds uint32, limits policy.Limits) ([]byte, error) {
+	maxRounds := uint32(min(limits.WithDefaults().MaxBcryptRounds, math.MaxInt32))
+	return bcryptpbkdf.Limits{MaxRounds: maxRounds}.Key(passphrase, salt, rounds, ed25519.PrivateKeySize)
 }
 
 var errPassphrase = errs.New(errs.ErrPassphrase, "signify: wrong or missing passphrase, or an altered key file")
@@ -162,10 +165,11 @@ var errPassphrase = errs.New(errs.ErrPassphrase, "signify: wrong or missing pass
 // ParsePrivateKey reads a secret key file. The passphrase is used only if the
 // file is protected; nil means there is none. A wrong passphrase and an altered
 // protected file give the same error, matching onecrypto.ErrPassphrase. More
-// than 4096 rounds of bcrypt give one matching onecrypto.ErrLimit.
+// rounds of bcrypt than limits.MaxBcryptRounds, by default 4096, give one
+// matching onecrypto.ErrLimit.
 //
 // The derivation, bcrypt-pbkdf, is not constant time.
-func ParsePrivateKey(data, passphrase []byte) (*PrivateKey, error) {
+func ParsePrivateKey(data, passphrase []byte, limits policy.Limits) (*PrivateKey, error) {
 	_, b, err := file(data, secretSize, "secret key")
 	if err != nil {
 		return nil, err
@@ -180,7 +184,7 @@ func ParsePrivateKey(data, passphrase []byte) (*PrivateKey, error) {
 		if len(passphrase) == 0 {
 			return nil, errPassphrase
 		}
-		m, err := mask(passphrase, salt, rounds)
+		m, err := mask(passphrase, salt, rounds, limits)
 		if err != nil {
 			return nil, err
 		}
@@ -195,14 +199,14 @@ func ParsePrivateKey(data, passphrase []byte) (*PrivateKey, error) {
 		}
 		return nil, errs.New(errs.ErrTampered, "signify: altered secret key file")
 	}
-	return &PrivateKey{Number: number, Signer: priv}, nil
+	return &PrivateKey{Number: number, Key: priv}, nil
 }
 
 // Marshal returns the secret key file. A nil passphrase writes the key in the
 // clear and an empty one is refused. Zero rounds means DefaultRounds. The key
 // must be an ed25519.PrivateKey.
 func (k *PrivateKey) Marshal(passphrase []byte, rounds int) ([]byte, error) {
-	priv, ok := k.Signer.(ed25519.PrivateKey)
+	priv, ok := k.Key.(ed25519.PrivateKey)
 	if !ok || len(priv) != ed25519.PrivateKeySize {
 		return nil, errs.New(errs.ErrUnsupported, "signify: only a key held in memory can be written")
 	}
@@ -226,7 +230,7 @@ func (k *PrivateKey) Marshal(passphrase []byte, rounds int) ([]byte, error) {
 			return nil, errs.New(errs.ErrLimit, "signify: round count out of range")
 		}
 		binary.BigEndian.PutUint32(b[4:], uint32(rounds))
-		m, err := mask(passphrase, salt, uint32(rounds))
+		m, err := mask(passphrase, salt, uint32(rounds), policy.Limits{})
 		if err != nil {
 			return nil, err
 		}
@@ -263,7 +267,7 @@ func Sign(message []byte, key *PrivateKey, comment string) ([]byte, error) {
 	if key == nil || key.Public() == nil {
 		return nil, errs.New(errs.ErrWrongKey, "signify: an Ed25519 key is needed")
 	}
-	sig, err := key.Signer.Sign(rand.Reader, message, crypto.Hash(0))
+	sig, err := key.Key.Sign(rand.Reader, message, crypto.Hash(0))
 	if err != nil {
 		return nil, err
 	}
@@ -292,10 +296,10 @@ func verify(message []byte, s *Signature, key *PublicKey) error {
 	return nil
 }
 
-// Verify checks a detached signature file of message against key. A signature
+// Verify checks the detached signature file signature of message against key. A signature
 // of another key gives an error matching onecrypto.ErrWrongKey and an altered
 // message or signature one matching onecrypto.ErrTampered.
-func Verify(message, signature []byte, key *PublicKey) error {
+func Verify(signature, message []byte, key *PublicKey) error {
 	s, err := ParseSignature(signature)
 	if err != nil {
 		return err

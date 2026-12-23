@@ -34,7 +34,7 @@ func TestKeys(t *testing.T) {
 		if got := pub.MarshalAuthorizedKey(); !bytes.Equal(got, read(t, name+".pub")) {
 			t.Errorf("%s: line differs: %s", name, got)
 		}
-		k, err := sshkey.ParsePrivateKey(read(t, name), nil)
+		k, err := sshkey.ParsePrivateKey(read(t, name), nil, policy.Limits{})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -46,7 +46,7 @@ func TestKeys(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			back, err := sshkey.ParsePrivateKey(out, []byte("pw"))
+			back, err := sshkey.ParsePrivateKey(out, []byte("pw"), policy.Limits{})
 			if err != nil || !bytes.Equal(back.PublicKey.Blob, pub.Blob) || back.Comment != "c" {
 				t.Fatalf("%s %+v: %v", name, o, err)
 			}
@@ -55,7 +55,7 @@ func TestKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := sshkey.ParsePrivateKey(out, nil); err != nil {
+		if _, err := sshkey.ParsePrivateKey(out, nil, policy.Limits{}); err != nil {
 			t.Fatalf("%s unencrypted: %v", name, err)
 		}
 	}
@@ -76,21 +76,21 @@ func TestEncrypted(t *testing.T) {
 	}
 	for _, name := range []string{"enc-aes256-ctr", "enc-aes256-gcm", "enc-aes128-cbc"} {
 		data := read(t, name)
-		k, err := sshkey.ParsePrivateKey(data, []byte("secret"))
+		k, err := sshkey.ParsePrivateKey(data, []byte("secret"), policy.Limits{})
 		if err != nil || !bytes.Equal(k.PublicKey.Blob, want.Blob) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		for _, bad := range [][]byte{[]byte("wrong"), {}} {
-			_, err := sshkey.ParsePrivateKey(data, bad)
+			_, err := sshkey.ParsePrivateKey(data, bad, policy.Limits{})
 			if !errors.Is(err, onecrypto.ErrPassphrase) || !errors.Is(err, onecrypto.ErrTampered) {
 				t.Errorf("%s: wrong passphrase: %v", name, err)
 			}
 		}
-		if _, err := sshkey.ParsePrivateKey(data, nil); !errors.Is(err, onecrypto.ErrPassphrase) {
+		if _, err := sshkey.ParsePrivateKey(data, nil, policy.Limits{}); !errors.Is(err, onecrypto.ErrPassphrase) {
 			t.Errorf("%s: no passphrase: %v", name, err)
 		}
-		o := sshkey.Options{Limits: policy.Limits{MaxBcryptRounds: 3}}
-		if _, err := o.ParsePrivateKey(data, []byte("secret")); !errors.Is(err, onecrypto.ErrLimit) {
+		o := policy.Limits{MaxBcryptRounds: 3}
+		if _, err := sshkey.ParsePrivateKey(data, []byte("secret"), o); !errors.Is(err, onecrypto.ErrLimit) {
 			t.Errorf("%s: rounds limit: %v", name, err)
 		}
 	}
@@ -135,7 +135,7 @@ func TestAlteredPrivateKey(t *testing.T) {
 			for _, v := range []byte{block.Bytes[i] ^ 1, 0, 1} {
 				b := bytes.Clone(block.Bytes)
 				b[i] = v
-				sshkey.ParsePrivateKey(b, nil)
+				sshkey.ParsePrivateKey(b, nil, policy.Limits{})
 			}
 		}
 	}
@@ -195,10 +195,10 @@ func FuzzParsePrivateKey(f *testing.F) {
 	for _, name := range []string{"ed25519", "rsa", "ecdsa", "enc-aes256-ctr", "enc-aes256-gcm"} {
 		f.Add(read(f, name))
 	}
-	o := sshkey.Options{Limits: policy.Limits{MaxBcryptRounds: 4}}
+	o := policy.Limits{MaxBcryptRounds: 4}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		sshkey.Inspect(data)
-		o.ParsePrivateKey(data, []byte("secret"))
+		sshkey.ParsePrivateKey(data, []byte("secret"), o)
 	})
 }
 
@@ -213,7 +213,7 @@ func ExampleMarshalPrivateKey() {
 		fmt.Println(err)
 		return
 	}
-	k, err := sshkey.ParsePrivateKey(file, []byte("correct horse"))
+	k, err := sshkey.ParsePrivateKey(file, []byte("correct horse"), policy.Limits{})
 	if err != nil {
 		fmt.Println(err)
 		return

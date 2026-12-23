@@ -113,7 +113,7 @@ type Report struct {
 	// states about the artifact. Verification judges neither.
 	PayloadType, PredicateType string
 	// IdentityChecked is true when Subject and Issuer, or the key, matched
-	// what the caller asked for. It is false under AnyIdentity: the signature
+	// what the caller asked for. It is false under AllowAnyIdentity: the signature
 	// is then by whoever the certificate names, which anyone with an account
 	// at a trusted identity provider can be.
 	IdentityChecked bool
