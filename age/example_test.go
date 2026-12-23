@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 
 	"recursiveai.org/go/onecrypto/age"
 )
@@ -25,6 +26,31 @@ func Example() {
 	}
 	fmt.Printf("%s\n", data)
 	// Output: attack at dawn
+}
+
+func ExampleDecrypt() {
+	id, err := age.GenerateIdentity()
+	if err != nil {
+		log.Fatal(err)
+	}
+	var sealed, opened bytes.Buffer
+	if err := age.Encrypt(&sealed, strings.NewReader("attack at dawn"), []age.Recipient{id.Recipient()}, nil); err != nil {
+		log.Fatal(err)
+	}
+	// The output is good only if the error is nil.
+	if err := age.Decrypt(&opened, &sealed, id); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(opened.String())
+	// Output: attack at dawn
+}
+
+func ExampleEncrypt() {
+	passphrase := &age.Passphrase{Secret: []byte("correct horse"), WorkFactor: 10}
+	var file bytes.Buffer
+	err := age.Encrypt(&file, strings.NewReader("streamed"), []age.Recipient{passphrase}, &age.EncryptOptions{Armor: true})
+	fmt.Println(err, strings.HasPrefix(file.String(), "-----BEGIN AGE ENCRYPTED FILE-----"))
+	// Output: <nil> true
 }
 
 func ExampleNewWriter() {

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/sshkey"
 )
 
@@ -213,7 +214,7 @@ func TestRecipientRules(t *testing.T) {
 // Files made by the age tool for SSH keys made by ssh-keygen.
 func TestSSH(t *testing.T) {
 	for _, name := range []string{"ed25519", "ed25519-encrypted", "rsa"} {
-		key, err := sshkey.ParsePrivateKey(read(t, "testdata/age-ssh-"+name+".key"), []byte("open sesame"))
+		key, err := sshkey.ParsePrivateKey(read(t, "testdata/age-ssh-"+name+".key"), []byte("open sesame"), policy.Limits{})
 		if err != nil {
 			t.Fatal(name, err)
 		}

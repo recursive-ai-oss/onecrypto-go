@@ -147,8 +147,21 @@ func NewWriter(dst io.Writer, to []Recipient, opts *EncryptOptions) (io.WriteClo
 	return w, nil
 }
 
-// EncryptBytes encrypts data to every one of the recipients, as NewWriter
-// does.
+// Encrypt reads src to its end and writes it to dst as a file encrypted to
+// every one of the recipients, as [NewWriter] does. After an error, what was
+// written to dst is not a complete file.
+func Encrypt(dst io.Writer, src io.Reader, to []Recipient, opts *EncryptOptions) error {
+	w, err := NewWriter(dst, to, opts)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(w, src); err != nil {
+		return err
+	}
+	return w.Close()
+}
+
+// EncryptBytes is [Encrypt] for data in memory.
 func EncryptBytes(data []byte, to []Recipient, opts *EncryptOptions) ([]byte, error) {
 	var out bytes.Buffer
 	w, err := NewWriter(&out, to, opts)
@@ -225,6 +238,22 @@ func NewReader(src io.Reader, identities ...Identity) (io.Reader, error) {
 		return nil, err
 	}
 	return &reader{src: br, aead: aead}, nil
+}
+
+// Decrypt writes the content of a file, binary or armored, to dst.
+//
+// The output is incomplete until Decrypt returns nil. Content is written as it
+// is read: all of it is authentic, but a file that was cut short or altered
+// further on gives an error after part of it has been written. Discard the
+// output then. [DecryptBytes] returns nothing unless the whole file checks.
+// The errors are those of [NewReader].
+func Decrypt(dst io.Writer, src io.Reader, identities ...Identity) error {
+	r, err := NewReader(src, identities...)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, r)
+	return err
 }
 
 // DecryptBytes returns the content of a file. It returns nothing unless the
