@@ -483,20 +483,31 @@ func (s *search) open() bool {
 	return s.best != nil && s.best.verdict() == Valid && s.best.revocation[0].Status == RevocationUnknown
 }
 
-// settle looks further when a valid path leaves the status of the target
-// unknown although revocation data was supplied: under another anchor the
-// signer of that data may be accepted. Which certificates lie between the
-// issuer and the anchor makes no difference to the status, so the graph is
-// walked breadth first, each certificate once, and one path is judged for each
-// issuer and anchor, however many paths there are.
+// settle looks further than the first valid path, because the signer of
+// revocation data may be accepted under one anchor and not under another. It
+// does so when that path leaves the status of the target unknown although data
+// was supplied, or shows it unrevoked although some supplied data says it is
+// revoked. Which certificates lie between the issuer and the anchor makes no
+// difference to a revocation, so the graph is walked breadth first, each
+// certificate once, and one path is judged for each issuer and anchor, however
+// many paths there are.
 //
-// Unless some path shows the target unrevoked, the valid path is then held as
-// undecided if supplied data about the target was not read on another, or if a
-// limit kept this walk from finishing: the status is not unknown for want of
-// data.
+// A status that stays unknown is held as undecided if supplied data about the
+// target was not read on a path, or if a limit kept the search from finishing:
+// it is then not unknown for want of data. A path that fails and shows the
+// target unrevoked changes neither. A status the valid path itself shows as
+// good is held only if a limit kept the search for the claimed revocation from
+// finishing.
 func (s *search) settle(target *node) {
 	o := &s.e.o
-	if !s.open() || len(s.req.anchors) < 2 || len(o.CRLs)+len(o.OCSP)+len(o.EmbeddedCRLs)+len(o.EmbeddedOCSP) == 0 {
+	if s.best == nil || s.best.verdict() != Valid || len(s.req.anchors) < 2 ||
+		len(o.CRLs)+len(o.OCSP)+len(o.EmbeddedCRLs)+len(o.EmbeddedOCSP) == 0 {
+		return
+	}
+	// Without data that says so, no path can show the target revoked.
+	claimed := s.e.saidRevoked(target, nil)
+	done := func() bool { return s.best.targetRevoked() || !claimed && !s.open() }
+	if done() {
 		return
 	}
 	before := s.e.limitCount
@@ -508,7 +519,7 @@ func (s *search) settle(target *node) {
 			next := append(slices.Clip(path), issuer)
 			switch {
 			case anchor:
-				return !s.reached[endsOf(next)] && (s.judge(next) == nil || !s.open())
+				return !s.reached[endsOf(next)] && (s.judge(next) == nil || done())
 			case !queued[issuer]:
 				queued[issuer] = true
 				queue = append(queue, next)
@@ -518,20 +529,20 @@ func (s *search) settle(target *node) {
 			break
 		}
 	}
-	cut := s.e.limitCount != before
 	// An anchor whose shortest path shows the target unrevoked and fails for
 	// another reason may have a longer one that holds.
 	for i := 0; i < len(s.good) && s.open(); i++ {
 		s.req.anchors = []*node{s.good[i]}
 		s.extend([]*node{target})
 	}
-	if !s.open() || len(s.good) > 0 {
+	if s.best.verdict() != Valid {
 		return
 	}
-	switch {
-	case s.unread != "":
+	cut := s.e.limitCount != before
+	switch good := s.best.revocation[0].Status == RevocationGood; {
+	case !good && s.unread != "":
 		s.best.hold("revocation data was not read: "+s.unread, s.unread, s.limited || cut)
-	case cut:
+	case cut && (!good || claimed):
 		const why = "a limit stopped the search for its status"
 		s.best.hold(why, why, true)
 	}
@@ -539,7 +550,9 @@ func (s *search) settle(target *node) {
 
 // hold leaves a valid path undecided for want of the target's status.
 func (a *attempt) hold(reason, unread string, limited bool) {
-	a.revocation[0].Unread, a.revocation[0].LimitReached = unread, limited
+	r := &a.revocation[0]
+	r.Status, r.ResponderUnchecked = RevocationUnknown, false
+	r.Unread, r.LimitReached = unread, limited
 	a.add(RuleRevocation, Undecided, 0, "RFC 5280 6.3", reason)
 	a.held = true
 }

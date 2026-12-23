@@ -610,7 +610,8 @@ func (v *verifier) signer(what subject, si *SignerInfo, trust bool) *SignerResul
 // replaces reports whether what was found under another certificate says
 // more than what was found before: a revocation gives way only to a
 // certificate that is trusted and known to be unrevoked, anything else only to
-// one that is trusted or revoked.
+// one that is trusted or revoked. When nothing signed names the certificate of
+// a signer, a revoked certificate for the same key makes the signer revoked.
 func replaces(next, kept *SignerResult) bool {
 	if kept.Revocation == RevocationRevoked {
 		return next.Chain == ChainTrusted && next.Revocation == RevocationGood

@@ -832,7 +832,9 @@ func checkSignature(s scheme, signed, value []byte, key crypto.PublicKey) (fits,
 }
 
 // replaces reports whether what was found under another certificate says more
-// than what was found before, as in package cms.
+// than what was found before, as in package cms. When nothing signed names the
+// certificate of a signer, a revoked certificate for the same key makes the
+// signer revoked.
 func replaces(next, kept *Signature) bool {
 	if kept.Revocation == RevocationRevoked {
 		return next.Chain == ChainTrusted && next.Revocation == RevocationGood
