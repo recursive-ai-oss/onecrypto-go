@@ -229,10 +229,12 @@ func computeT(a, s1, s2 []poly) (t1, t0 []poly) {
 	}
 	t1, t0 = make([]poly, k), make([]poly, k)
 	for i := range k {
-		var t poly
+		var sum wide
 		for j := range l {
-			t.mulAdd(&a[i*l+j], &hat[j])
+			sum.mulAdd(&a[i*l+j], &hat[j])
 		}
+		var t poly
+		sum.reduce(&t)
 		t.inverseNTT()
 		t.add(&s2[i])
 		for j := range t {
@@ -376,9 +378,10 @@ func (sk *PrivateKey) signMu(mu, rnd []byte) ([]byte, error) {
 	x.Read(seed[:])
 
 	y, yhat, z := make([]poly, l), make([]poly, l), make([]poly, l)
-	w, w1, h := make([]poly, k), make([]poly, k), make([]poly, k)
+	// r1 holds the high bits of w - c*s2, which the hint compares against.
+	w, r1, h := make([]poly, k), make([]poly, k), make([]poly, k)
 	ctilde := make([]byte, p.lambda/4)
-	var w1Bytes []byte
+	w1Bytes := make([]byte, 0, k*32*int(p.w1Width))
 	// The chance of this many rejections is negligible; the bound keeps the
 	// two-byte counter from repeating.
 	for kappa := 0; kappa+l <= 1<<16; kappa += l {
@@ -389,15 +392,17 @@ func (sk *PrivateKey) signMu(mu, rnd []byte) ([]byte, error) {
 		}
 		w1Bytes = w1Bytes[:0]
 		for i := range k {
-			w[i] = poly{}
+			var sum wide
 			for j := range l {
-				w[i].mulAdd(&sk.pub.a[i*l+j], &yhat[j])
+				sum.mulAdd(&sk.pub.a[i*l+j], &yhat[j])
 			}
+			sum.reduce(&w[i])
 			w[i].inverseNTT()
+			var w1 poly
 			for j := range n {
-				w1[i][j] = p.round.highBits(w[i][j])
+				w1[j] = p.round.highBits(w[i][j])
 			}
-			w1Bytes = pack(w1Bytes, &w1[i], p.w1Width)
+			w1Bytes = pack(w1Bytes, &w1, p.w1Width)
 		}
 		x.Reset()
 		x.Write(mu)
@@ -415,13 +420,17 @@ func (sk *PrivateKey) signMu(mu, rnd []byte) ([]byte, error) {
 			z[i].add(&y[i])
 			reject |= reaches(&z[i], p.gamma1-p.beta())
 		}
+		// The check of z is complete, so a rejected attempt can end here.
+		if reject != 0 {
+			continue
+		}
 		for i := range k {
 			t.product(&c, &sk.s2[i])
 			t.inverseNTT()
 			w[i].sub(&t) // w - c*s2
 			var low poly
 			for j := range n {
-				_, low[j] = p.round.decompose(w[i][j])
+				r1[i][j], low[j] = p.round.decompose(w[i][j])
 			}
 			reject |= reaches(&low, p.gamma2()-p.beta())
 		}
@@ -434,7 +443,8 @@ func (sk *PrivateKey) signMu(mu, rnd []byte) ([]byte, error) {
 			t.inverseNTT()
 			reject |= reaches(&t, p.gamma2())
 			for j := range n {
-				h[i][j] = p.round.makeHint(sub(0, t[j]), add(w[i][j], t[j]))
+				// MakeHint(-c*t0, w - c*s2 + c*t0), Algorithm 39.
+				h[i][j] = differ(r1[i][j], p.round.highBits(add(w[i][j], t[j])))
 				ones += h[i][j]
 			}
 		}
@@ -495,14 +505,19 @@ func (pk *PublicKey) verifyMu(mu, sig []byte) error {
 	var c poly
 	sampleInBall(&c, ctilde, p.tau)
 	c.ntt()
-	var w1Bytes []byte
+	for i := range c {
+		c[i] = q - c[i] // -c, at most q
+	}
+	w1Bytes := make([]byte, 0, k*32*int(p.w1Width))
 	for i := range k {
-		var w, ct poly
+		// A*z - c*t1.
+		var sum wide
 		for j := range l {
-			w.mulAdd(&pk.a[i*l+j], &z[j])
+			sum.mulAdd(&pk.a[i*l+j], &z[j])
 		}
-		ct.product(&c, &pk.t1[i])
-		w.sub(&ct)
+		sum.mulAdd(&c, &pk.t1[i])
+		var w poly
+		sum.reduce(&w)
 		w.inverseNTT()
 		for j := range n {
 			w[j] = p.round.useHint(h[i][j], w[j])
