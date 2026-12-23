@@ -58,3 +58,23 @@ func TestPreparedSignerOpts(t *testing.T) {
 		}
 	}
 }
+
+// Armored is what to give to others; ArmoredSecret is the backup of the key.
+func ExampleCertificate_ArmoredSecret() {
+	ada := newSigner("Ada")
+	public, err := ada.Armored()
+	if err != nil {
+		log.Fatal(err)
+	}
+	secret, err := ada.ArmoredSecret()
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, block := range [][]byte{public, secret} {
+		first, _, _ := bytes.Cut(block, []byte("\n"))
+		fmt.Printf("%s\n", bytes.TrimSpace(first))
+	}
+	// Output:
+	// -----BEGIN PGP PUBLIC KEY BLOCK-----
+	// -----BEGIN PGP PRIVATE KEY BLOCK-----
+}
