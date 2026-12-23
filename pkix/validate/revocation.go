@@ -891,18 +891,33 @@ func (e *engine) fromCRLs(v *evidence, used *[2]int, n, issuer, anchor *node, de
 		v.note("a CRL that is not current puts the certificate on hold")
 		return false
 	}
-	// lastHeld is when the newest list that is not current and still has the
-	// certificate on it was issued: only a list issued after it ends a hold.
+	// ends reports whether data issued at released can end a hold in force
+	// since the given time. It is the rule for every way of releasing one.
 	var lastHeld time.Time
-	for _, list := range [2][]usableCRL{complete, deltas} {
-		for _, u := range list {
-			if u.entry == nil || current(u) || !u.list.ThisUpdate.After(lastHeld) {
-				continue
-			}
-			if reason, has, _ := u.entry.Reason(); !has || reason.String() != "removeFromCRL" {
-				lastHeld = u.list.ThisUpdate
+	lookedForHolds := false
+	ends := func(released, since time.Time) bool {
+		// A hold in force at the time asked about is not ended by what was
+		// only said after it.
+		if !since.After(e.o.Time) && released.After(e.o.Time.Add(e.o.ClockSkew)) {
+			return false
+		}
+		// Nor by what a hold was said after. What is current puts the
+		// certificate on hold by itself; what is not current only counts here.
+		if !lookedForHolds {
+			lookedForHolds = true
+			lastHeld = e.staleHold(v, n, issuer)
+			for _, list := range [2][]usableCRL{complete, deltas} {
+				for _, u := range list {
+					if u.entry == nil || current(u) || !u.list.ThisUpdate.After(lastHeld) {
+						continue
+					}
+					if reason, has, _ := u.entry.Reason(); !has || reason.String() != "removeFromCRL" {
+						lastHeld = u.list.ThisUpdate
+					}
+				}
 			}
 		}
+		return released.After(lastHeld)
 	}
 	// lifted reports whether a complete list issued after d shows that the hold
 	// d reports is over (RFC 5280 5.3.1 and 6.3.3): a current list that could
@@ -915,16 +930,11 @@ func (e *engine) fromCRLs(v *evidence, used *[2]int, n, issuer, anchor *node, de
 		if !d.held || v.signer && e.historical() {
 			return false
 		}
-		inForce := !d.heldSince.After(e.o.Time)
 		i := slices.IndexFunc(complete, func(u usableCRL) bool {
 			switch {
 			case u.entry != nil || u.self || u.revokeOnly || u.expired || u.retired:
 				return false
-			case !supersedes(u, d) || !u.list.ThisUpdate.After(lastHeld):
-				return false
-			// A hold in force at the time asked about is not ended by what
-			// was only said after it.
-			case inForce && u.list.ThisUpdate.After(e.o.Time.Add(e.o.ClockSkew)):
+			case !supersedes(u, d):
 				return false
 			// RFC 5280 5.2.5: without an issuing distribution point a list is
 			// about all the issuer's certificates.
@@ -934,7 +944,8 @@ func (e *engine) fromCRLs(v *evidence, used *[2]int, n, issuer, anchor *node, de
 				return false
 			}
 			return current(u) && speaksOf(u.list.ThisUpdate, u.x.keptFrom, cert.NotAfter) &&
-				bytes.Equal(u.key, d.key) && e.memo.sameName(u.list.Issuer, d.list.Issuer)
+				bytes.Equal(u.key, d.key) && e.memo.sameName(u.list.Issuer, d.list.Issuer) &&
+				ends(u.list.ThisUpdate, d.heldSince)
 		})
 		if i < 0 {
 			return false
@@ -972,7 +983,7 @@ func (e *engine) fromCRLs(v *evidence, used *[2]int, n, issuer, anchor *node, de
 			// Only a delta issued after the complete list says anything it
 			// does not: an older one must not undo a later hold.
 			if reason, has, _ := change.Reason(); has && reason.String() == "removeFromCRL" && entry != nil && !d.self && !d.revokeOnly && newer(d, u) {
-				if u.held {
+				if u.held && ends(d.list.ThisUpdate, u.heldSince) {
 					entry = nil
 				}
 			}
@@ -1220,6 +1231,43 @@ func (e *engine) ocspFresh(s pkix.OCSPSingleResponse, expired bool) bool {
 
 func saysRevoked(s pkix.OCSPSingleResponse) bool { return s.Status == pkix.OCSPRevoked }
 
+// staleHold is when the newest OCSP answer was issued that puts the certificate
+// on hold, is signed by one who may answer and is not current. It revokes
+// nothing, but a release issued before it is not the last word. The status of a
+// delegated responder is not asked: that would go round, and could only keep a
+// hold.
+func (e *engine) staleHold(v *evidence, n, issuer *node) (last time.Time) {
+	outside := e.source
+	defer func() { e.source = outside }()
+	for source, responses := range [2][]*pkix.OCSPBasicResponse{e.o.OCSP, e.o.EmbeddedOCSP} {
+		e.source = outside | source
+		for _, r := range responses {
+			if r == nil {
+				continue
+			}
+			mine, _ := about(r, n.cert, issuer.certificate())
+			holds := slices.DeleteFunc(mine, func(s pkix.OCSPSingleResponse) bool {
+				return !saysRevoked(s) || permanent(s.Reason, s.HasReason) || !s.ThisUpdate.After(last)
+			})
+			if len(holds) == 0 {
+				continue
+			}
+			before := e.limitCount
+			signer := e.ocspSigner(nil, r, n, issuer, nil, 0)
+			if !signer.ok {
+				v.limited = v.limited || e.limitCount != before
+				continue
+			}
+			for _, s := range holds {
+				if !e.ocspFresh(s, e.expired(signer.responder)) && s.ThisUpdate.After(last) {
+					last = s.ThisUpdate
+				}
+			}
+		}
+	}
+	return last
+}
+
 // directAnswers reads what the issuer, or a responder the caller trusts, says
 // about the certificate of a delegated responder. Nothing else is asked: it
 // would go round.
@@ -1440,7 +1488,8 @@ const maxResponders = 8
 
 // ocspSigner reports whether the response is signed by someone who may answer
 // for issuer's certificates (RFC 6960 4.2.2.2): the issuer, a responder the
-// caller trusts, or one the issuer delegated to.
+// caller trusts, or one the issuer delegated to. With v nil only that is asked,
+// not the status of a delegated responder, and anchor is not used.
 func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, anchor *node, depth int) responderResult {
 	id := "ocsp" + e.memo.digest(crypto.SHA256, r.Raw)
 	unread := ""
@@ -1544,6 +1593,9 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 			continue
 		}
 		result := responderResult{ok: true, responder: c, late: late(c), self: s.identity == n.identity}
+		if v == nil {
+			return result
+		}
 		// Its own status: lists, and what the issuer itself answers.
 		status := &evidence{e: e, signer: true}
 		if !e.inUse[s.identity] {
