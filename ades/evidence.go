@@ -495,11 +495,7 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 			if r.revocation != RevocationRevoked {
 				r.revocation, r.revokedAt = RevocationRevoked, s.At
 				if r.status == ChainTrusted {
-					r.sub = RevokedNoProof
-					if i > 0 {
-						r.sub = RevokedCANoProof
-					}
-					r.err = refused("a certificate of the path is revoked")
+					r.sub, r.err = revocationVerdict(report.Chain)
 				}
 			}
 		case !m.Anchor && s.Status == validate.RevocationUnknown:
@@ -553,12 +549,81 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 	// the constraints of step 3 and the validity period of step 5 are looked
 	// at, so it gives the sub-indication. The error still names the other fault.
 	if r.status != ChainTrusted && r.sub != NoCertificateChainFound && r.revocation == RevocationRevoked {
-		r.sub = RevokedCANoProof
-		if report.Chain[0].Revocation.Status == validate.RevocationRevoked {
-			r.sub = RevokedNoProof
-		}
+		// The error stays that of validation, which names the other fault.
+		r.sub, _ = revocationVerdict(report.Chain)
 	}
 	return r
+}
+
+// revocationVerdict is the sub-indication and error for a path on which a
+// certificate is revoked (EN 319 102-1 section 5.2.6.4 step 2).
+func revocationVerdict(chain []validate.Certificate) (SubIndication, error) {
+	revoked := refused("a certificate of the path is revoked")
+	if chain[0].Revocation.Status != validate.RevocationRevoked {
+		return RevokedCANoProof, revoked
+	}
+	held, next := onHold(chain[0])
+	if !held {
+		return RevokedNoProof, revoked
+	}
+	// Waiting cannot help when an authority above is revoked for good.
+	for _, m := range chain[1:] {
+		if m.Revocation.Status != validate.RevocationRevoked {
+			continue
+		}
+		if held, _ := onHold(m); !held {
+			return RevokedCANoProof, revoked
+		}
+	}
+	// Step 2 c): the hold may yet be lifted.
+	msg := "the certificate of the signer is on hold"
+	if !next.IsZero() {
+		msg += ", next status update " + next.UTC().Format(time.RFC3339)
+	}
+	return RevocationDataNotYetObtained, refused(msg)
+}
+
+// onHold reports whether the certificate is on hold and nothing shows it
+// revoked for good, and when the data saying so is next updated, zero when it
+// does not say.
+func onHold(m validate.Certificate) (held bool, next time.Time) {
+	s, c := m.Revocation, m.Certificate
+	if c == nil || s.Status != validate.RevocationRevoked || !s.HasReason || s.Reason != pkix.ReasonCertificateHold {
+		return false, next
+	}
+	later := func(t time.Time) {
+		if t.After(next) {
+			next = t
+		}
+	}
+	// The status carries the reason of the earliest revocation, so a hold may
+	// stand in front of a later revocation that no update lifts.
+	for _, l := range s.CRLs {
+		entry, ok := l.Lookup(c.Issuer, c.SerialNumber)
+		if !ok {
+			continue
+		}
+		switch reason, has, err := entry.Reason(); {
+		case err != nil || !has:
+			return false, time.Time{}
+		case reason == pkix.ReasonCertificateHold:
+			later(l.NextUpdate)
+		case reason != pkix.ReasonRemoveFromCRL:
+			return false, time.Time{}
+		}
+	}
+	for _, b := range s.OCSP {
+		for _, a := range b.Responses {
+			if a.Status != pkix.OCSPRevoked || a.CertID.SerialNumber.Cmp(c.SerialNumber) != 0 {
+				continue
+			}
+			if !a.HasReason || a.Reason != pkix.ReasonCertificateHold {
+				return false, time.Time{}
+			}
+			later(a.NextUpdate)
+		}
+	}
+	return true, next
 }
 
 // held returns the evidence's view of a certificate of a report.

@@ -23,6 +23,9 @@ func (f *fixer) reencrypt(data []byte) error {
 		if a.Type != "PGP MESSAGE" || !binaryPGP(a.Data) {
 			return refuse(UnsupportedInput, "not an encrypted message")
 		}
+		if err := soleArmor(data); err != nil {
+			return err
+		}
 		return f.reencryptPGP(a.Data, true)
 	}
 	if binaryPGP(data) {
