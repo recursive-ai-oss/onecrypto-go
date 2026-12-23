@@ -2,9 +2,10 @@
 
 package hwkeys
 
-// These tests use keys made in memory, which belong to no keychain, and name a
-// keychain file that does not exist. They change no keychain of the user, and
-// nothing they do can show a window. Those that use a key run only when
+// These tests use keys made in memory, which belong to no keychain, name a
+// keychain file that does not exist, and list a keychain file made for the
+// purpose. They change no keychain, and nothing they do can show a window.
+// Those that use a key or a keychain file run only when
 // ONECRYPTO_TEST_KEYCHAIN=1 asks for them.
 
 import (
@@ -16,10 +17,14 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"recursiveai.org/go/onecrypto"
@@ -28,8 +33,9 @@ import (
 
 // keychainTest skips unless the environment asks for keychain tests, and fails
 // the test if the user's keychain search list or default keychain is not after
-// it what it was before. It only reads them.
-func keychainTest(t *testing.T) {
+// it what it was before. It only reads them, never prints them, and returns what
+// it read before the test.
+func keychainTest(t *testing.T) string {
 	t.Helper()
 	if os.Getenv("ONECRYPTO_TEST_KEYCHAIN") != "1" {
 		t.Skip("set ONECRYPTO_TEST_KEYCHAIN=1 to run tests that use keychain services")
@@ -48,9 +54,10 @@ func keychainTest(t *testing.T) {
 	before := read()
 	t.Cleanup(func() {
 		if after := read(); after != before {
-			t.Errorf("the keychain settings changed\nbefore:\n%safter:\n%s", before, after)
+			t.Error("the keychain search list or the default keychain changed")
 		}
 	})
+	return before
 }
 
 func memoryKey(t *testing.T, public crypto.PublicKey, external []byte, isRSA bool) OSKey {
@@ -194,5 +201,85 @@ func TestKeychainThatIsNotThere(t *testing.T) {
 	}
 	if _, err := OpenCNGKey("name", nil); !errors.Is(err, onecrypto.ErrUnsupported) {
 		t.Errorf("OpenCNGKey: %v", err)
+	}
+}
+
+// TestKeychainListingLimit asks whether OSCertificates, given a keychain file,
+// lists that file alone. ONECRYPTO_TEST_KEYCHAIN_FILE is the absolute path of a
+// file that is not in the user's search list, and
+// ONECRYPTO_TEST_KEYCHAIN_CERTS that of a PEM file with the certificates of all
+// the identities put into it.
+//
+// The file not being in the search list is what tells the cases apart: a search
+// that ignores the limit cannot find the file's certificates, and one that adds
+// to the limit finds others besides them. Certificates are compared here and
+// only counted in what is printed, for a listing that ignores the limit holds
+// the user's. A search that adds to the limit, where the user has no identity at
+// all, cannot be seen.
+func TestKeychainListingLimit(t *testing.T) {
+	settings := keychainTest(t)
+	path := os.Getenv("ONECRYPTO_TEST_KEYCHAIN_FILE")
+	if path == "" {
+		t.Skip("set ONECRYPTO_TEST_KEYCHAIN_FILE and ONECRYPTO_TEST_KEYCHAIN_CERTS")
+	}
+	if strings.Contains(settings, filepath.Base(path)) {
+		t.Fatal("the file is in the search list or is the default keychain")
+	}
+	rest, err := os.ReadFile(os.Getenv("ONECRYPTO_TEST_KEYCHAIN_CERTS"))
+	if err != nil {
+		t.Fatal("cannot read the file of certificates")
+	}
+	var known [][]byte
+	for {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			break
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil || slices.ContainsFunc(known, func(k []byte) bool { return bytes.Equal(k, block.Bytes) }) {
+			t.Fatal("a certificate that cannot be read, or one given twice")
+		}
+		known = append(known, block.Bytes)
+	}
+	if len(known) == 0 {
+		t.Fatal("no certificates given")
+	}
+
+	// The encodings as listed: OSCertificates leaves out what it cannot read,
+	// which must count here.
+	opts := &OSKeyOptions{Keychain: path}
+	listed, err := osCertificates(opts)
+	var e *Error
+	if errors.As(err, &e) && e.Reason == Limit {
+		fmt.Println("LISTING-LIMIT ignored: more is listed than is read")
+		t.Fatal(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := make([]bool, len(known))
+	ours, others := 0, 0
+	for _, der := range listed {
+		i := slices.IndexFunc(known, func(k []byte) bool { return bytes.Equal(k, der) })
+		switch {
+		case i < 0:
+			others++
+		case !found[i]:
+			found[i] = true
+			ours++
+		}
+	}
+	verdict := "kept"
+	switch {
+	case others > 0:
+		verdict = "ignored"
+	case ours < len(known):
+		verdict = "incomplete"
+	}
+	fmt.Printf("LISTING-LIMIT %s: put=%d listed=%d ours=%d others=%d\n", verdict, len(known), len(listed), ours, others)
+	if verdict != "kept" || len(listed) != len(known) {
+		t.Fatalf("%d certificates put in the file, %d listed, of them %d others", len(known), len(listed), others)
+	}
+	if certificates, err := OSCertificates(opts); err != nil || len(certificates) != len(known) {
+		t.Fatalf("OSCertificates: %d, %v", len(certificates), err)
 	}
 }
