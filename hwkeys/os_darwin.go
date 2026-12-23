@@ -103,7 +103,15 @@ func algorithm(s osScheme) (int, string) {
 
 func (b *secBackend) supports(s osScheme) bool {
 	operation, name := algorithm(s)
-	return name != "" && seckey.Supported(b.ref, operation, name)
+	if name == "" {
+		return false
+	}
+	var ok bool
+	err := seckey.Run(b.allow, func() error {
+		ok = seckey.Supported(b.ref, operation, name)
+		return nil
+	})
+	return err == nil && ok
 }
 
 // anySalt is false: the PSS algorithms of Security.framework fix the salt at
