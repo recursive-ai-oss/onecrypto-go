@@ -25,6 +25,7 @@ import (
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/inventory"
 	"recursiveai.org/go/onecrypto/legacy"
+	"recursiveai.org/go/onecrypto/lms"
 	"recursiveai.org/go/onecrypto/minisign"
 	"recursiveai.org/go/onecrypto/mldsa"
 	"recursiveai.org/go/onecrypto/mlkem"
@@ -44,6 +45,7 @@ import (
 	"recursiveai.org/go/onecrypto/tsp"
 	"recursiveai.org/go/onecrypto/x448"
 	"recursiveai.org/go/onecrypto/xmldsig"
+	"recursiveai.org/go/onecrypto/xmss"
 )
 
 func must[T any](v T, err error) T {
@@ -140,6 +142,8 @@ func TestSignRefusesForeignOptions(t *testing.T) {
 		"ed448":     {edKey, &ed448.Options{Context: "c"}},
 		"mldsa":     {must(mldsa.GenerateKey(mldsa.MLDSA44())), &mldsa.Options{Context: "c"}},
 		"slhdsa":    {must(slhdsa.GenerateKey(nil, slhdsa.SHA2_128f)), &slhdsa.Options{Context: "c"}},
+		"lms":       {must(lms.GenerateKey(nil, lms.Params{Type: lms.SHA256_M32_H5, OTS: lms.SHA256_N32_W8}, &lms.MemoryStore{})), nil},
+		"xmss":      {must(xmss.GenerateKey(nil, xmss.SHA2_10_192, &lms.MemoryStore{})), nil},
 		"composite": {must(composite.GenerateKey(composite.MLDSA44_Ed25519_SHA512)), &composite.Options{Context: "c"}},
 	} {
 		for _, opts := range []crypto.SignerOpts{
