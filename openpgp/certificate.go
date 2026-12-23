@@ -12,11 +12,12 @@ import (
 // certificate as read says nothing until it is judged at a time: see
 // [Key.State]. It must not be changed while it is in use.
 //
-// A certificate keeps which of its keys' signatures have verified and, for an
-// RSA secret key that no passphrase protects, the private key built from it,
-// so that later calls do not repeat that work. Both are filed under the exact
-// octets they came from; policy, time and revocation are judged on every call.
-// The built private key stays in memory as long as the certificate does.
+// A certificate keeps which of its keys' signatures have verified and, for a
+// secret key of any kind that no passphrase protects, the private key built
+// from it, so that later calls do not repeat that work. Both are filed under
+// the exact octets they came from; policy, time and revocation are judged on
+// every call. A built private key stays in memory as long as the certificate
+// does, also if the secret data is wiped or removed afterwards.
 type Certificate struct {
 	// Primary is the certifying key, whose fingerprint names the certificate.
 	Primary *Key

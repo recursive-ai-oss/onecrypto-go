@@ -82,8 +82,9 @@ func newSignature(key *packet.PublicKey, typ packet.SignatureType, h packet.Hash
 
 func be32(v uint32) []byte { return []byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)} }
 
-// signatureValue signs the digest and sets the value of s. The signer's answer
-// is not trusted: the caller verifies s before writing it.
+// signatureValue signs the digest and sets the value of s. It does not check
+// the signer's answer: see signing.sign for which answers are verified before
+// they are written.
 // message is what digest is the digest of, for a key that signs whole
 // messages, or nil when it was not kept.
 func signatureValue(key *packet.PublicKey, s *packet.Signature, signer crypto.Signer, message, digest []byte, random io.Reader) error {
@@ -184,6 +185,8 @@ func writeHash(h crypto.Hash) (packet.HashAlgorithm, policy.Algorithm, error) {
 
 // signing is one signer of new data, resolved.
 type signing struct {
+	// built says that signer was made here from the certificate's own secret.
+	built  bool
 	key    *Key
 	hash   crypto.Hash
 	id     packet.HashAlgorithm
@@ -292,6 +295,7 @@ func (s *signing) private(external crypto.Signer, u *unlocker) error {
 	if s.signer, ok = priv.(crypto.Signer); !ok {
 		return errs.New(errs.ErrWrongKey, "openpgp: the key cannot sign")
 	}
+	s.built = true
 	switch priv.(type) {
 	case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey, ed448.PrivateKey, *brainpool.PrivateKey,
 		*pqSigningKey, *slhdsa.PrivateKey:
@@ -388,9 +392,9 @@ func (s *signing) digest(sig *packet.Signature) (hash.Hash, error) {
 
 // sign completes sig, whose digest state holds the signed data, and verifies
 // the result under the public key before it is used: a fault or a signer that
-// answers wrongly must not release anything. The standard library's own
-// in-memory keys are its answer already, so for those only the key's use is
-// judged.
+// answers wrongly must not release anything. A standard library key built here
+// from the certificate's own secret is known to fit the public key, so for it
+// only the key's use is judged.
 func (s *signing) sign(o *SignOptions, sig *packet.Signature, h hash.Hash, digest []byte) error {
 	var message []byte
 	if r, ok := h.(*recorder); ok {
@@ -402,8 +406,10 @@ func (s *signing) sign(o *SignOptions, sig *packet.Signature, h hash.Hash, diges
 	}
 	switch s.signer.(type) {
 	case ed25519.PrivateKey, *ecdsa.PrivateKey, *rsa.PrivateKey:
-		_, _, err := checkUse(s.key.Public, sig, o.Policy, o.Time)
-		return err
+		if s.built {
+			_, _, err := checkUse(s.key.Public, sig, o.Policy, o.Time)
+			return err
+		}
 	}
 	return checkPrefix(s.key.Public, sig, digest, o.Policy, o.Time)
 }
