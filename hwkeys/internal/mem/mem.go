@@ -1,8 +1,12 @@
-package ffi
+// Package mem holds what the foreign calls of this module need of memory and
+// package ffi does not give: pinned buffers, and copies of foreign memory.
+package mem
 
 import (
 	"runtime"
 	"unsafe"
+
+	"recursiveai.org/go/onecrypto/hwkeys/internal/ffi"
 )
 
 // Pins hands out pinned memory for foreign calls whose arguments point at
@@ -29,4 +33,18 @@ func (p *Pins) Free() {
 	}
 	p.bufs = nil
 	p.pinner.Unpin()
+}
+
+// Read copies n bytes of foreign memory at p. It returns nil if p is 0 or n is
+// not positive. Whether n bytes are there is the caller's knowledge.
+//
+// Not inlined: Go 1.26.8 fails to compile a caller that the copy is inlined
+// into.
+//
+//go:noinline
+func Read(p uintptr, n int) []byte {
+	if p == 0 || n <= 0 {
+		return nil
+	}
+	return append([]byte(nil), ffi.Bytes(p, n)...)
 }

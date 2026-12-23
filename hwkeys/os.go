@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -33,8 +32,9 @@ var ErrPromptRequired = errs.New(errs.ErrPassphrase,
 
 // OSKeyOptions says where to look for a key of the operating system and what
 // may happen while it is used. The zero value looks in the current user's
-// personal store (Windows) or keychains (macOS) and never puts a window on
-// screen.
+// personal store (Windows) or keychains (macOS) and allows no window: Windows
+// is asked to show none, and on macOS the prompts of keychain files are turned
+// off, but a smartcard reached through the system may still ask.
 //
 // A field that means nothing on the running system is an error, not ignored.
 type OSKeyOptions struct {
@@ -59,11 +59,20 @@ type OSKeyOptions struct {
 	Keychain string
 
 	// StandInSecret is what the stand-in for a badly padded PKCS #1 v1.5
-	// session key is derived from: see [OSRSAKey.Decrypt]. When nil it comes
-	// from a private operation of the key, or is random for a key that allows
-	// none that is repeatable.
-	StandInSecret []byte
+	// session key is derived from: see [OSRSAKey.Decrypt]. It has at least 16
+	// random octets, kept secret and the same in every process that uses the
+	// key. When nil it comes from a private operation of the key; a key that
+	// allows none that is repeatable then does not decrypt a session key. It is
+	// the one to set for these keys: cms.RecipientKey.StandInSecret does not
+	// reach them.
+	StandInSecret []byte `json:"-"`
 }
+
+// String names the type and none of the fields, one of which is secret.
+func (o OSKeyOptions) String() string { return "hwkeys.OSKeyOptions" }
+
+// GoString is String.
+func (o OSKeyOptions) GoString() string { return o.String() }
 
 // OSKey is a private key that the operating system holds: an [OSRSAKey] or an
 // [OSECKey]. It is a crypto.Signer. The key never leaves the system.
@@ -173,6 +182,10 @@ func newOSKey(public crypto.PublicKey, b osBackend, opts *OSKeyOptions) (OSKey, 
 	settings.StandInSecret = bytes.Clone(opts.StandInSecret)
 	switch p := public.(type) {
 	case *rsa.PublicKey:
+		if p.N == nil || (p.N.BitLen()+7)/8 < minModulus {
+			b.close()
+			return nil, errSmallModulus
+		}
 		k := &OSRSAKey{public: p}
 		k.b, k.osKey.public, k.opts = b, public, settings
 		return k, nil
@@ -216,6 +229,9 @@ func FindOSKey(cert *x509.Certificate, opts *OSKeyOptions) (OSKey, error) {
 	if opts == nil {
 		opts = &OSKeyOptions{}
 	}
+	if err := checkStandInSecret(opts.StandInSecret); err != nil {
+		return nil, err
+	}
 	switch p := cert.PublicKey.(type) {
 	case *rsa.PublicKey:
 	case *ecdsa.PublicKey:
@@ -242,6 +258,9 @@ func OpenCNGKey(name string, opts *OSKeyOptions) (OSKey, error) {
 	}
 	if opts == nil {
 		opts = &OSKeyOptions{}
+	}
+	if err := checkStandInSecret(opts.StandInSecret); err != nil {
+		return nil, err
 	}
 	return openCNGKey(name, opts)
 }
@@ -362,6 +381,9 @@ func oaepScheme(o *rsa.OAEPOptions) (osScheme, bool) {
 	return s, osHash(s.hash) && osHash(s.mgf)
 }
 
+var errNoOSStandIn = errs.New(errs.ErrPolicy,
+	"hwkeys: this key gives no repeatable secret for a PKCS #1 v1.5 stand-in: set OSKeyOptions.StandInSecret")
+
 // probe runs, once per key and before any ciphertext is sent, a private
 // operation on a fixed value. It tells whether the key decrypts without
 // padding, gives the secret for stand-ins, and brings out a key that needs a
@@ -397,9 +419,6 @@ func (k *OSRSAKey) probe(b osBackend) error {
 	case len(value) != 0:
 		sum := sha256.Sum256(value)
 		k.standIn = sum[:]
-	default:
-		k.standIn = make([]byte, 32)
-		rand.Read(k.standIn)
 	}
 	clear(value)
 	k.probed, k.raw = true, raw
@@ -422,8 +441,16 @@ func osRefused(err error) bool {
 // With PKCS1v15DecryptOptions.SessionKeyLen set, a ciphertext the system was
 // given always yields that many octets and no error: the message if the padding
 // and length are right, and otherwise a stand-in that depends only on a secret,
-// the public key and the ciphertext. Without it, the error tells whether the
-// padding was right: never answer strangers that way.
+// the public key and the ciphertext. The secret is
+// [OSKeyOptions.StandInSecret] or, without one, comes from the private key,
+// which has to decrypt without padding or sign. A key that does neither is not
+// given the ciphertext: the error matches onecrypto.ErrPolicy, and setting
+// StandInSecret is the remedy.
+//
+// Without SessionKeyLen the error tells whether the padding was right, as that
+// of crypto/rsa does. A program that lets the sender of a ciphertext learn
+// this, by its answer or by its timing, lets the sender decrypt other
+// ciphertexts for the key (Bleichenbacher's attack).
 //
 // Where the key decrypts without padding the padding is removed here in
 // constant time. Otherwise the system removes it, and what its timing tells
@@ -486,6 +513,9 @@ func (k *OSRSAKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.Decrypter
 		// The stand-in is made before the ciphertext is sent, so that making it
 		// cannot depend on what the system answers.
 		if sessionKey > 0 {
+			if k.standIn == nil {
+				return errNoOSStandIn
+			}
 			var err error
 			if standIn, err = standin.Key(k.standIn, k.public, ciphertext, sessionKey); err != nil {
 				return err

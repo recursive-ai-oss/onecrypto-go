@@ -3,13 +3,13 @@ package hwkeys
 import (
 	"bytes"
 	"crypto"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
 	"io"
 
 	"recursiveai.org/go/onecrypto/hwkeys/internal/pkcs11"
+	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/standin"
 )
 
@@ -42,9 +42,17 @@ func (k *RSAKey) SupportsDecryption(opts crypto.DecrypterOpts) bool {
 // With PKCS1v15DecryptOptions.SessionKeyLen set, a ciphertext the token was
 // sent always yields that many octets and no error: the message if the padding
 // and length are right, and otherwise a stand-in that depends only on a secret,
-// the public key and the ciphertext (see [SessionOptions.StandInSecret]).
-// Without it, the error tells whether the padding was right: never answer
-// strangers that way.
+// the public key and the ciphertext. The secret is
+// [SessionOptions.StandInSecret] or, without one, comes from the private key:
+// the token has to offer raw RSA or let the key sign. A key that allows
+// neither, as the decryption key of a smartcard often does, is not asked to
+// decrypt: the error matches onecrypto.ErrPolicy, and setting StandInSecret
+// is the remedy.
+//
+// Without SessionKeyLen the error tells whether the padding was right, as that
+// of crypto/rsa does. A program that lets the sender of a ciphertext learn
+// this, by its answer or by its timing, lets the sender decrypt other
+// ciphertexts for the key (Bleichenbacher's attack).
 //
 // Where the token offers raw RSA (CKM_RSA_X_509) the padding is removed here in
 // constant time. Otherwise the token removes it, and what its timing tells
@@ -186,6 +194,9 @@ func (k *RSAKey) decryptOAEP(ciphertext []byte, o *rsa.OAEPOptions) ([]byte, err
 	return out, nil
 }
 
+var errNoStandIn = errs.New(errs.ErrPolicy,
+	"hwkeys: this key gives no repeatable secret for a PKCS #1 v1.5 stand-in: set SessionOptions.StandInSecret")
+
 // standInSecret is called with the module locked, before anything is decrypted.
 func (k *RSAKey) standInSecret(l *pkcs11.Lib) ([]byte, error) {
 	if s := k.session.opts.StandInSecret; len(s) != 0 {
@@ -213,15 +224,17 @@ func (k *RSAKey) standInSecret(l *pkcs11.Lib) ([]byte, error) {
 	}
 	if len(value) == 0 && k.info.Sign && k.session.offers(pkcs11.CKMRSAPKCS) {
 		if err = l.SignInit(k.session.handle, pkcs11.Mechanism{Type: pkcs11.CKMRSAPKCS}, k.object); err == nil {
-			value, err = l.Sign(k.session.handle, fixed[:], k.size())
+			value, err = l.Sign(k.session.handle, fixed[:])
 		}
 		if err != nil && !refused(err) {
 			return nil, err
 		}
 	}
+	// Nothing random may stand in: it would differ between two openings of the
+	// key, which shows whoever sends a ciphertext twice whether its padding is
+	// right.
 	if len(value) == 0 {
-		value = make([]byte, 32)
-		rand.Read(value)
+		return nil, errNoStandIn
 	}
 	sum := sha256.Sum256(value)
 	clear(value)

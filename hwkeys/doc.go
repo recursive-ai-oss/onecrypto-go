@@ -24,13 +24,23 @@
 //
 // [FindOSKey] gives the private key that the Windows certificate stores or the
 // macOS keychain hold for a certificate, and [OpenCNGKey] a Windows CNG key by
-// its name. Such a key is closed when done with. Nothing puts a window on
-// screen unless [OSKeyOptions.AllowPrompt] is set.
+// its name. Such a key is closed when done with. No window is allowed unless
+// [OSKeyOptions.AllowPrompt] is set; on macOS that covers the prompts of
+// keychain files, and a smartcard reached through the system may still ask.
 //
 //	key, err := hwkeys.FindOSKey(cert, nil)
 //	// ...
 //	defer key.Close()
 //	err = cms.Sign(out, content, []cms.Signer{{Key: key, Certificate: cert}}, nil)
+//
+// # RSA keys that only decrypt
+//
+// Reading PKCS #1 v1.5, as S/MIME mail uses it, needs a secret to make a
+// stand-in for what cannot be decrypted. It is taken from the key where the key
+// signs or decrypts without padding. The decryption key of a smartcard often
+// does neither: then give the secret in [SessionOptions.StandInSecret] or, for
+// a key of the operating system, [OSKeyOptions.StandInSecret].
+// cms.RecipientKey.StandInSecret is for other keys and does not reach these.
 //
 // # The module is trusted code
 //

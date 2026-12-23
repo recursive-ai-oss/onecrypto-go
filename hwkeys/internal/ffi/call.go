@@ -10,9 +10,6 @@ import (
 // MaxArgs is the largest number of integer-class arguments Call accepts.
 const MaxArgs = 22
 
-// ptr converts an address of foreign memory, held as uintptr, to a pointer.
-func ptr(p uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&p)) }
-
 // CString returns NUL-terminated Go memory holding s. The result is only valid
 // as an argument for the duration of the call it is passed to.
 func CString(s string) *byte {
@@ -28,24 +25,10 @@ func GoString(p uintptr, max int) string {
 		return ""
 	}
 	n := 0
-	for n < max && *(*byte)(unsafe.Add(ptr(p), n)) != 0 {
+	for n < max && *(*byte)(unsafe.Add(Ptr(p), n)) != 0 {
 		n++
 	}
-	return string(unsafe.Slice((*byte)(ptr(p)), n))
-}
-
-// Read copies n bytes of foreign memory at p. It returns nil if p is 0 or n is
-// not positive. Whether n bytes are there is the caller's knowledge.
-//
-// Not inlined: Go 1.26.8 fails to compile a caller that the copy is inlined
-// into.
-//
-//go:noinline
-func Read(p uintptr, n int) []byte {
-	if p == 0 || n <= 0 {
-		return nil
-	}
-	return append([]byte(nil), unsafe.Slice((*byte)(ptr(p)), n)...)
+	return string(unsafe.Slice((*byte)(Ptr(p)), n))
 }
 
 // Call calls the C function at fn with integer or pointer arguments (up to

@@ -17,7 +17,7 @@
 //
 // Nothing here lets C call into Go. Memory handed to a call is either a
 // uintptr(unsafe.Pointer(p)) conversion written in the argument list of [Call],
-// or comes from a [Pins].
+// or is pinned by the caller (runtime.Pinner).
 package ffi
 
 import "errors"

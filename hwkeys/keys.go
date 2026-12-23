@@ -92,13 +92,20 @@ func (k *keyBase) signWith(m pkcs11.Mechanism, data []byte, size int) ([]byte, e
 		}
 		started = true
 		var err error
-		sig, err = l.Sign(k.session.handle, data, size)
+		sig, err = l.Sign(k.session.handle, data)
+		if err == nil && len(sig) > size {
+			// As with a public key that is not the private key's.
+			return errBadSignature
+		}
 		return err
 	})
-	if err != nil && !started {
+	switch {
+	case err == nil:
+		return sig, nil
+	case !started:
 		err = unattempted(err)
 	}
-	return sig, err
+	return nil, err
 }
 
 var errBadSignature = &Error{Reason: ReasonBadSignature}
@@ -404,7 +411,7 @@ func (s *Session) SignRaw(key Key, mechanism Mechanism, parameter, data []byte) 
 	if check == nil && !s.opts.AllowUncheckedSignatures {
 		return nil, unsupported("a signature of this mechanism cannot be checked")
 	}
-	sig, err := k.signWith(m, data, 1<<16)
+	sig, err := k.signWith(m, data, 1<<16) // the most any mechanism gives
 	if err != nil {
 		return nil, err
 	}

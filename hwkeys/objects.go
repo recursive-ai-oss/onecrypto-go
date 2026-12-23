@@ -161,9 +161,12 @@ func (s *Session) Keys(q Query) ([]KeyInfo, error) {
 // never a choice. A key that asks for the PIN before each use
 // (CKA_ALWAYS_AUTHENTICATE) is refused.
 //
-// The public key is q.PublicKey, or else read from the public key object with
-// the same CKA_ID, the private key object itself (RSA), or a certificate with
-// the same CKA_ID.
+// The public key is q.PublicKey. Without that, an RSA key's is read from the
+// private key object itself. Otherwise it comes from the public key objects
+// with the same CKA_ID, or where there are none from the certificates with it.
+// Those that hold different keys are an error, never a choice.
+//
+// An RSA modulus of fewer than 64 octets is refused.
 func (s *Session) Key(q Query) (Key, error) {
 	var out Key
 	err := s.use(func(l *pkcs11.Lib) error {
@@ -210,6 +213,9 @@ func (s *Session) open(l *pkcs11.Lib, h uint64, pub crypto.PublicKey) (Key, erro
 	switch p := pub.(type) {
 	case *rsa.PublicKey:
 		if info.Type == KeyRSA && p != nil && p.N != nil {
+			if (p.N.BitLen()+7)/8 < minModulus {
+				return nil, errSmallModulus
+			}
 			return &RSAKey{keyBase: base, public: p}, nil
 		}
 	case *ecdsa.PublicKey:
@@ -234,61 +240,92 @@ func (s *Session) open(l *pkcs11.Lib, h uint64, pub crypto.PublicKey) (Key, erro
 
 // publicKey finds the public half of the private key that a reads.
 func (s *Session) publicKey(l *pkcs11.Lib, a *attributes, info KeyInfo) (crypto.PublicKey, error) {
-	params := a.bytes(pkcs11.CKAECParams)
-	if len(info.ID) != 0 {
-		// A public key object with the same ID; one with the same label first.
-		for _, q := range []Query{{ID: info.ID, Label: info.Label}, {ID: info.ID}} {
-			t := append(q.template(pkcs11.CKOPublicKey, l), a.keyTypeAttribute(info.Type))
-			found, err := l.FindObjects(s.handle, t, maxObjects)
-			if err != nil {
-				return nil, err
-			}
-			if len(found) == 0 {
-				continue
-			}
-			o := &attributes{l: l, session: s.handle, object: found[0]}
-			var pub crypto.PublicKey
-			if info.Type == KeyRSA {
-				pub = rsaPublic(o.bytes(pkcs11.CKAModulus), o.bytes(pkcs11.CKAPublicExponent))
-			} else {
-				p := params
-				if p == nil {
-					p = o.bytes(pkcs11.CKAECParams)
-				}
-				pub = ecPublic(info.Type, p, o.bytes(pkcs11.CKAECPoint))
-			}
-			if o.err != nil {
-				return nil, o.err
-			}
-			if pub != nil {
-				return pub, nil
-			}
-		}
-	}
+	// An RSA private key object holds its own public half. Anyone who can write
+	// to the token can add other objects with its ID.
+	var modulus []byte
 	if info.Type == KeyRSA {
-		if pub := rsaPublic(a.bytes(pkcs11.CKAModulus), a.bytes(pkcs11.CKAPublicExponent)); pub != nil {
+		modulus = a.bytes(pkcs11.CKAModulus)
+		if pub := rsaPublic(modulus, a.bytes(pkcs11.CKAPublicExponent)); pub != nil {
 			return pub, nil
 		}
+		modulus = bytes.TrimLeft(modulus, "\x00")
 	}
+	params := a.bytes(pkcs11.CKAECParams)
 	if a.err != nil {
 		return nil, a.err
 	}
-	if len(info.ID) != 0 {
-		certs, err := s.certificates(l, Query{ID: info.ID})
-		if err != nil {
-			return nil, err
+	var found crypto.PublicKey
+	// agree reports false when pub is another key than one seen before.
+	agree := func(pub crypto.PublicKey) bool {
+		// A public key with another modulus than the private key's is not its.
+		if p, ok := pub.(*rsa.PublicKey); ok && len(modulus) != 0 && !bytes.Equal(p.N.Bytes(), modulus) {
+			return true
 		}
-		for _, c := range certs {
-			parsed, err := pkix.ParseCertificate(c.Raw, nil)
-			if err != nil {
-				continue
-			}
-			if pub, err := parsed.PublicKey.Key(); err == nil {
-				return pub, nil
-			}
+		if found == nil {
+			found = pub
+			return true
+		}
+		same, ok := found.(interface{ Equal(crypto.PublicKey) bool })
+		return ok && same.Equal(pub)
+	}
+	if len(info.ID) == 0 {
+		return nil, errNoPublicKey
+	}
+	t := append(Query{ID: info.ID}.template(pkcs11.CKOPublicKey, l), a.keyTypeAttribute(info.Type))
+	objects, err := l.FindObjects(s.handle, t, maxObjects)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range objects {
+		o := &attributes{l: l, session: s.handle, object: h}
+		pub := o.publicKey(info.Type, params)
+		if o.err != nil {
+			return nil, o.err
+		}
+		if pub != nil && !agree(pub) {
+			return nil, errPublicKeys
 		}
 	}
-	return nil, fail(ReasonKey, "the token holds no public key for the private key; give it in the query")
+	if found != nil {
+		return found, nil
+	}
+	certs, err := s.certificates(l, Query{ID: info.ID})
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range certs {
+		parsed, err := pkix.ParseCertificate(c.Raw, nil)
+		if err != nil {
+			continue
+		}
+		if pub, err := parsed.PublicKey.Key(); err == nil && !agree(pub) {
+			return nil, errPublicKeys
+		}
+	}
+	if found != nil {
+		return found, nil
+	}
+	return nil, errNoPublicKey
+}
+
+var (
+	errNoPublicKey = &Error{Reason: ReasonKey,
+		detail: "the token holds no public key for the private key; give it in the query"}
+	errPublicKeys = &Error{Reason: ReasonKey,
+		detail: "the token holds different public keys with the ID of the private key; give the right one in the query"}
+	errSmallModulus = &Error{Reason: ReasonMechanism, detail: "an RSA modulus of fewer than 64 octets is not used"}
+)
+
+// publicKey reads the public key of the object a, or returns nil. params is
+// the CKA_EC_PARAMS of the key pair, read from the object when nil.
+func (a *attributes) publicKey(t KeyType, params []byte) crypto.PublicKey {
+	if t == KeyRSA {
+		return rsaPublic(a.bytes(pkcs11.CKAModulus), a.bytes(pkcs11.CKAPublicExponent))
+	}
+	if params == nil {
+		params = a.bytes(pkcs11.CKAECParams)
+	}
+	return ecPublic(t, params, a.bytes(pkcs11.CKAECPoint))
 }
 
 func (a *attributes) keyTypeAttribute(t KeyType) pkcs11.Attribute {
@@ -302,15 +339,18 @@ func (a *attributes) keyTypeAttribute(t KeyType) pkcs11.Attribute {
 	return a.l.Ulong(pkcs11.CKAKeyType, k)
 }
 
-// The largest RSA modulus read, in octets.
-const maxModulus = 2048
+// The smallest and the largest RSA modulus used, in octets.
+const (
+	minModulus = 64
+	maxModulus = 2048
+)
 
 // rsaPublic returns nil for values that are no RSA public key. They are public,
 // so math/big is safe here.
 func rsaPublic(modulus, exponent []byte) crypto.PublicKey {
 	modulus = bytes.TrimLeft(modulus, "\x00")
 	exponent = bytes.TrimLeft(exponent, "\x00")
-	if len(modulus) < 64 || len(modulus) > maxModulus || modulus[len(modulus)-1]&1 == 0 ||
+	if len(modulus) < minModulus || len(modulus) > maxModulus || modulus[len(modulus)-1]&1 == 0 ||
 		len(exponent) == 0 || len(exponent) > 4 {
 		return nil
 	}
@@ -612,11 +652,27 @@ func (s *Session) GenerateKey(spec KeySpec) (Key, error) {
 		default:
 			public = append(public, pkcs11.Attribute{Type: pkcs11.CKAECParams, Value: params})
 		}
-		_, private2, err := l.GenerateKeyPair(s.handle, pkcs11.Mechanism{Type: mechanism}, public, private)
+		publicObject, privateObject, err := l.GenerateKeyPair(s.handle, pkcs11.Mechanism{Type: mechanism}, public, private)
 		if err != nil {
 			return err
 		}
-		out, err = s.open(l, private2, nil)
+		// Read from the object just made: the ID may be that of older keys too.
+		kind := KeyRSA
+		switch mechanism {
+		case pkcs11.CKMECKeyPairGen:
+			kind = KeyEC
+		case pkcs11.CKMECEdwardsKeyPairGen:
+			kind = KeyEdwards
+		}
+		o := &attributes{l: l, session: s.handle, object: publicObject}
+		pub := o.publicKey(kind, params)
+		if o.err != nil {
+			return o.err
+		}
+		if pub == nil {
+			return fail(ReasonDevice, "the public key the token made cannot be read")
+		}
+		out, err = s.open(l, privateObject, pub)
 		return err
 	})
 	if err != nil {

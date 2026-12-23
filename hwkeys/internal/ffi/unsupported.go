@@ -17,8 +17,5 @@ func Sym(lib uintptr, name string) (uintptr, error) { return 0, ErrUnsupported }
 // Call cannot be reached on this platform: nothing can be opened.
 func Call(fn uintptr, args ...uintptr) uintptr { panic("ffi: unsupported platform") }
 
-// Read returns nil on this platform.
-func Read(p uintptr, n int) []byte { return nil }
-
 // GoString returns "" on this platform.
 func GoString(p uintptr, max int) string { return "" }

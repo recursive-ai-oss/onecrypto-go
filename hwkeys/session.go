@@ -20,10 +20,13 @@ type SessionOptions struct {
 	AllowUncheckedSignatures bool
 	// StandInSecret, of at least 16 random octets, keys the value that
 	// [RSAKey.Decrypt] returns for a PKCS #1 v1.5 ciphertext it cannot open.
-	// Set the same one everywhere a message could be sent again. Without it
-	// the value comes from the private key where the token allows that, and
-	// otherwise lasts only as long as the process.
-	StandInSecret []byte
+	// Without it the value comes from the private key, where the token offers
+	// raw RSA or the key may sign. For any other key this must be set, or a
+	// decryption that names a session key length is refused. Keep it secret,
+	// and give the same one everywhere a message could be sent again: in every
+	// process, and after a restart. It is the one to set for keys of a session:
+	// cms.RecipientKey.StandInSecret does not reach them.
+	StandInSecret []byte `json:"-"`
 }
 
 // String hides the secret.
@@ -31,6 +34,13 @@ func (o SessionOptions) String() string { return "hwkeys.SessionOptions" }
 
 // GoString hides the secret.
 func (o SessionOptions) GoString() string { return o.String() }
+
+func checkStandInSecret(s []byte) error {
+	if n := len(s); n != 0 && n < 16 {
+		return fail(ReasonKey, "StandInSecret is shorter than 16 octets")
+	}
+	return nil
+}
 
 // Session is a session with a token. It is safe for concurrent use. After
 // [Session.Close] it and its keys return errors.
@@ -52,8 +62,8 @@ func (s Slot) OpenSession(opts *SessionOptions) (*Session, error) {
 		session.opts = *opts
 		session.opts.StandInSecret = bytes.Clone(opts.StandInSecret)
 	}
-	if n := len(session.opts.StandInSecret); n != 0 && n < 16 {
-		return nil, fail(ReasonKey, "StandInSecret is shorter than 16 octets")
+	if err := checkStandInSecret(session.opts.StandInSecret); err != nil {
+		return nil, err
 	}
 	err := s.use(func(l *pkcs11.Lib) error {
 		list, err := l.GetMechanismList(s.ID)

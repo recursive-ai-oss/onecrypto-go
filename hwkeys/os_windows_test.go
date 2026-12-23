@@ -27,6 +27,7 @@ import (
 
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/hwkeys/internal/ffi"
+	"recursiveai.org/go/onecrypto/hwkeys/internal/mem"
 )
 
 // makeKey creates a persisted key and deletes it when the test ends. bits is
@@ -47,7 +48,7 @@ func makeKey(t *testing.T, algorithm string, bits int) string {
 		}
 		return uint32(ffi.Call(fn, args...))
 	}
-	var pins ffi.Pins
+	var pins mem.Pins
 	t.Cleanup(pins.Free)
 	wide := func(s string) uintptr {
 		u, err := syscall.UTF16FromString(s)

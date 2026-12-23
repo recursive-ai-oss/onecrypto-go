@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"recursiveai.org/go/onecrypto/hwkeys/internal/ffi"
+	"recursiveai.org/go/onecrypto/hwkeys/internal/mem"
 )
 
 // Limits on what a module may answer with.
@@ -121,7 +122,7 @@ func Load(path string) (*Lib, error) {
 	}
 	l := &Lib{}
 	l.ulong, l.packed = platform()
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	out, outAddr := pins.Alloc(8)
 	if rv := l.truncate(ffi.Call(get, outAddr)); rv != 0 {
@@ -132,7 +133,7 @@ func Load(path string) (*Lib, error) {
 	if l.List == 0 {
 		return nil, bad("no function list")
 	}
-	version := ffi.Read(l.List, 2)
+	version := mem.Read(l.List, 2)
 	if version[0] != 2 && version[0] != 3 {
 		return nil, bad("unknown version of the function list")
 	}
@@ -142,7 +143,7 @@ func Load(path string) (*Lib, error) {
 	if l.packed {
 		first = 2
 	}
-	table := ffi.Read(l.List+uintptr(first), 8*functions)
+	table := mem.Read(l.List+uintptr(first), 8*functions)
 	for i := range l.fn {
 		l.fn[i] = uintptr(binary.LittleEndian.Uint64(table[8*i:]))
 	}
@@ -180,7 +181,7 @@ func (l *Lib) limit(f int, what string) error {
 // system's locks (5.4). It reports whether this call initialised the module:
 // it is false when something else in the process had done so.
 func (l *Lib) Initialize() (bool, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	// CK_C_INITIALIZE_ARGS: four functions, flags, pReserved.
 	w := l.writer()
@@ -208,7 +209,7 @@ type Info struct {
 
 // GetInfo calls C_GetInfo.
 func (l *Lib) GetInfo() (Info, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	b, addr := pins.Alloc(128)
 	if err := l.call(fGetInfo, addr); err != nil {
@@ -235,7 +236,7 @@ func (l *Lib) GetMechanismList(slot uint64) ([]uint64, error) {
 // list reads a list of CK_ULONG in the two calls of 5.2: first its length.
 // first is the argument before the list and the count.
 func (l *Lib) list(f int, slot uint64, limit int) ([]uint64, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	count, countAddr := pins.Alloc(l.ulong)
 	first := uintptr(slot)
@@ -283,7 +284,7 @@ type SlotInfo struct {
 
 // GetSlotInfo calls C_GetSlotInfo.
 func (l *Lib) GetSlotInfo(slot uint64) (SlotInfo, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	b, addr := pins.Alloc(128)
 	if err := l.call(fGetSlotInfo, uintptr(slot), addr); err != nil {
@@ -302,7 +303,7 @@ type TokenInfo struct {
 
 // GetTokenInfo calls C_GetTokenInfo.
 func (l *Lib) GetTokenInfo(slot uint64) (TokenInfo, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	b, addr := pins.Alloc(256)
 	if err := l.call(fGetTokenInfo, uintptr(slot), addr); err != nil {
@@ -323,7 +324,7 @@ func (l *Lib) OpenSession(slot uint64, readWrite bool) (uint64, error) {
 	if readWrite {
 		flags |= cKFRWSession
 	}
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	h, addr := pins.Alloc(l.ulong)
 	if err := l.call(fOpenSession, uintptr(slot), flags, 0, 0, addr); err != nil {
@@ -340,7 +341,7 @@ func (l *Lib) CloseSession(session uint64) error { return l.call(fCloseSession, 
 
 // GetSessionInfo calls C_GetSessionInfo and returns the state of the session.
 func (l *Lib) GetSessionInfo(session uint64) (state uint64, err error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	b, addr := pins.Alloc(64)
 	if err := l.call(fGetSessionInfo, uintptr(session), addr); err != nil {
@@ -354,7 +355,7 @@ func (l *Lib) GetSessionInfo(session uint64) (state uint64, err error) {
 // Login logs the normal user in. With a nil pin the token asks for it itself,
 // over its protected authentication path.
 func (l *Lib) Login(session uint64, pin []byte) error {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free() // wipes the copy of the PIN
 	var addr uintptr
 	if pin != nil {
@@ -398,7 +399,7 @@ func (l *Lib) ReadUlong(v []byte) (uint64, bool) {
 }
 
 // template writes an array of CK_ATTRIBUTE and pins it with its values.
-func (l *Lib) template(pins *ffi.Pins, attrs []Attribute) (addr, count uintptr) {
+func (l *Lib) template(pins *mem.Pins, attrs []Attribute) (addr, count uintptr) {
 	w := l.writer()
 	for _, a := range attrs {
 		b, v := pins.Alloc(len(a.Value))
@@ -414,7 +415,7 @@ func (l *Lib) template(pins *ffi.Pins, attrs []Attribute) (addr, count uintptr) 
 // FindObjects returns the handles of the objects that match the template, and
 // fails if there are more than limit.
 func (l *Lib) FindObjects(session uint64, attrs []Attribute, limit int) (found []uint64, err error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	t, n := l.template(&pins, attrs)
 	if err := l.call(fFindObjectsInit, uintptr(session), t, n); err != nil {
@@ -456,7 +457,7 @@ func (l *Lib) FindObjects(session uint64, attrs []Attribute, limit int) (found [
 // GetAttribute reads one attribute of an object. It returns ok false if the
 // object has no such attribute or will not reveal it (5.7.5).
 func (l *Lib) GetAttribute(session, object, t uint64) (value []byte, ok bool, err error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	// One CK_ATTRIBUTE: type, pValue, ulValueLen.
 	w := l.writer()
@@ -497,7 +498,7 @@ func (l *Lib) GetAttribute(session, object, t uint64) (value []byte, ok bool, er
 }
 
 // handle makes a call whose last argument receives an object handle.
-func (l *Lib) handle(pins *ffi.Pins, f int, args ...uintptr) (uint64, error) {
+func (l *Lib) handle(pins *mem.Pins, f int, args ...uintptr) (uint64, error) {
 	h, addr := pins.Alloc(l.ulong)
 	if err := l.call(f, append(args, addr)...); err != nil {
 		return 0, err
@@ -510,7 +511,7 @@ func (l *Lib) handle(pins *ffi.Pins, f int, args ...uintptr) (uint64, error) {
 
 // CreateObject calls C_CreateObject.
 func (l *Lib) CreateObject(session uint64, attrs []Attribute) (uint64, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	t, n := l.template(&pins, attrs)
 	return l.handle(&pins, fCreateObject, uintptr(session), t, n)
@@ -525,10 +526,10 @@ func (l *Lib) DestroyObject(session, object uint64) error {
 type Mechanism struct {
 	Type uint64
 	// Param, if set, returns the parameter, pinning what it points to.
-	Param func(l *Lib, pins *ffi.Pins) []byte
+	Param func(l *Lib, pins *mem.Pins) []byte
 }
 
-func (l *Lib) mechanism(pins *ffi.Pins, m Mechanism) uintptr {
+func (l *Lib) mechanism(pins *mem.Pins, m Mechanism) uintptr {
 	var param []byte
 	if m.Param != nil {
 		param = m.Param(l, pins)
@@ -548,7 +549,7 @@ func (l *Lib) mechanism(pins *ffi.Pins, m Mechanism) uintptr {
 
 // GenerateKeyPair calls C_GenerateKeyPair.
 func (l *Lib) GenerateKeyPair(session uint64, m Mechanism, public, private []Attribute) (pub, priv uint64, err error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	mech := l.mechanism(&pins, m)
 	pt, pn := l.template(&pins, public)
@@ -567,7 +568,7 @@ func (l *Lib) GenerateKeyPair(session uint64, m Mechanism, public, private []Att
 
 // DeriveKey calls C_DeriveKey.
 func (l *Lib) DeriveKey(session uint64, m Mechanism, base uint64, attrs []Attribute) (uint64, error) {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	mech := l.mechanism(&pins, m)
 	t, n := l.template(&pins, attrs)
@@ -585,45 +586,57 @@ func (l *Lib) DecryptInit(session uint64, m Mechanism, key uint64) error {
 }
 
 func (l *Lib) start(f int, session uint64, m Mechanism, key uint64) error {
-	var pins ffi.Pins
+	var pins mem.Pins
 	defer pins.Free()
 	return l.call(f, uintptr(session), l.mechanism(&pins, m), uintptr(key))
 }
 
-// Sign calls C_Sign once, with room for size octets, which ends the operation
-// whatever the outcome unless the room was too small.
-func (l *Lib) Sign(session uint64, data []byte, size int) ([]byte, error) {
-	return l.finish(fSign, session, data, size)
+// resultRoom is the room given for a signature or a plaintext, more than any
+// mechanism used here produces. A module that finds too little room keeps the
+// operation active (5.2), and the session then refuses everything else until it
+// is closed, so the room never depends on what the key is believed to be.
+const resultRoom = 1 << 16
+
+// Sign calls C_Sign once, which ends the operation. The length of the result is
+// for the caller to check.
+func (l *Lib) Sign(session uint64, data []byte) ([]byte, error) {
+	return l.finish(fSign, session, data)
 }
 
-// Decrypt calls C_Decrypt once, as [Lib.Sign] does.
+// Decrypt calls C_Decrypt once, which ends the operation, and refuses a result
+// of more than size octets.
 func (l *Lib) Decrypt(session uint64, data []byte, size int) ([]byte, error) {
-	return l.finish(fDecrypt, session, data, size)
+	out, err := l.finish(fDecrypt, session, data)
+	if err == nil && len(out) > size {
+		clear(out)
+		return nil, l.lie(fDecrypt, "a longer result than the key gives")
+	}
+	return out, err
 }
 
-func (l *Lib) finish(f int, session uint64, data []byte, size int) ([]byte, error) {
-	var pins ffi.Pins
+func (l *Lib) finish(f int, session uint64, data []byte) ([]byte, error) {
+	var pins mem.Pins
 	defer pins.Free()
 	in, inAddr := pins.Alloc(len(data))
 	copy(in, data)
-	out, outAddr := pins.Alloc(size)
+	out, outAddr := pins.Alloc(resultRoom)
 	count, countAddr := pins.Alloc(l.ulong)
 	w := l.writer()
-	w.ulong(uint64(size))
+	w.ulong(resultRoom)
 	copy(count, w.b)
 	if err := l.call(f, uintptr(session), inAddr, uintptr(len(data)), outAddr, countAddr); err != nil {
 		return nil, err
 	}
 	n := l.getUlong(count)
-	if n > uint64(size) {
+	if n > resultRoom {
 		return nil, l.lie(f, "a longer result than there was room for")
 	}
 	return append([]byte{}, out[:n]...), nil
 }
 
 // PSSParams is CK_RSA_PKCS_PSS_PARAMS (6.1.6).
-func PSSParams(hash, mgf, salt uint64) func(*Lib, *ffi.Pins) []byte {
-	return func(l *Lib, _ *ffi.Pins) []byte {
+func PSSParams(hash, mgf, salt uint64) func(*Lib, *mem.Pins) []byte {
+	return func(l *Lib, _ *mem.Pins) []byte {
 		w := l.writer()
 		w.ulong(hash)
 		w.ulong(mgf)
@@ -633,8 +646,8 @@ func PSSParams(hash, mgf, salt uint64) func(*Lib, *ffi.Pins) []byte {
 }
 
 // OAEPParams is CK_RSA_PKCS_OAEP_PARAMS with an empty label (6.1.7).
-func OAEPParams(hash, mgf uint64) func(*Lib, *ffi.Pins) []byte {
-	return func(l *Lib, _ *ffi.Pins) []byte {
+func OAEPParams(hash, mgf uint64) func(*Lib, *mem.Pins) []byte {
+	return func(l *Lib, _ *mem.Pins) []byte {
 		w := l.writer()
 		w.ulong(hash)
 		w.ulong(mgf)
@@ -647,8 +660,8 @@ func OAEPParams(hash, mgf uint64) func(*Lib, *ffi.Pins) []byte {
 }
 
 // ECDH1Params is CK_ECDH1_DERIVE_PARAMS with no key derivation (6.3.17).
-func ECDH1Params(public []byte) func(*Lib, *ffi.Pins) []byte {
-	return func(l *Lib, pins *ffi.Pins) []byte {
+func ECDH1Params(public []byte) func(*Lib, *mem.Pins) []byte {
+	return func(l *Lib, pins *mem.Pins) []byte {
 		b, addr := pins.Alloc(len(public))
 		copy(b, public)
 		w := l.writer()
@@ -663,8 +676,8 @@ func ECDH1Params(public []byte) func(*Lib, *ffi.Pins) []byte {
 }
 
 // EdDSAParams is CK_EDDSA_PARAMS for pure EdDSA with a context (6.3.14).
-func EdDSAParams(context []byte) func(*Lib, *ffi.Pins) []byte {
-	return func(l *Lib, pins *ffi.Pins) []byte {
+func EdDSAParams(context []byte) func(*Lib, *mem.Pins) []byte {
+	return func(l *Lib, pins *mem.Pins) []byte {
 		b, addr := pins.Alloc(len(context))
 		copy(b, context)
 		w := l.writer()
@@ -718,7 +731,7 @@ func (w *writer) pointer(v uintptr) {
 // align pads the structure to the alignment of its largest member.
 func (w *writer) align() { w.padTo(8) }
 
-func (w *writer) pin(pins *ffi.Pins) uintptr {
+func (w *writer) pin(pins *mem.Pins) uintptr {
 	b, addr := pins.Alloc(len(w.b))
 	copy(b, w.b)
 	return addr
@@ -767,6 +780,6 @@ func (r *reader) text(n int) string {
 }
 
 // Bytes is a parameter given as its octets.
-func Bytes(p []byte) func(*Lib, *ffi.Pins) []byte {
-	return func(*Lib, *ffi.Pins) []byte { return p }
+func Bytes(p []byte) func(*Lib, *mem.Pins) []byte {
+	return func(*Lib, *mem.Pins) []byte { return p }
 }

@@ -182,7 +182,11 @@ absent:
 	return 0x12;
 }
 
+/* The object a signature is asked of: 1 is the RSA key. */
+static ul signing;
+
 static ul sign_init(ul session, mechanism *m, ul key) {
+	signing = key;
 	if (m->type == 0xd) {
 		pss_params *p = m->parameter;
 		if (m->length != sizeof *p || p->hash != 0x250 || p->mgf != 2 || p->salt != 32) return 7;
@@ -197,13 +201,14 @@ static ul output(ul size, byte *out, ul *n) {
 	if (is("output-longer")) { *n = *n + 1; return 0; }
 	if (is("output-short")) size--;
 	if (is("output-empty")) size = 0;
+	if (is("output-long")) size++;
 	if (size > *n) return 0x150;
 	memset(out, 0x5a, size);
 	*n = size;
 	return 0;
 }
 
-static ul sign(ul session, byte *data, ul length, byte *out, ul *n) { return output(*n, out, n); }
+static ul sign(ul session, byte *data, ul length, byte *out, ul *n) { return output(signing == 1 ? 256 : 64, out, n); }
 
 static ul decrypt_init(ul session, mechanism *m, ul key) { return 0; }
 
@@ -214,6 +219,7 @@ static ul decrypt(ul session, byte *data, ul length, byte *out, ul *n) {
 	if (is("decrypt-vendor-code")) return 0x80000123UL;
 	if (is("decrypt-too-small")) return 0x150;
 	if (is("decrypt-huge")) { *n = 1UL << 40; return 0; }
+	*n = is("decrypt-long") ? 257 : 256;
 	memset(out, 0x5a, *n);
 	return 0;
 }

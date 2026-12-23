@@ -88,10 +88,12 @@ func TestStackArguments(t *testing.T) {
 		t.Skip("snprintf is variadic, which Apple's arm64 ABI passes differently")
 	}
 	snprintf := libc(t, "snprintf")
-	var p Pins
-	defer p.Free()
-	out, outAddr := p.Alloc(128)
-	format, formatAddr := p.Alloc(32)
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	out, format := make([]byte, 128), make([]byte, 32)
+	pinner.Pin(&out[0])
+	pinner.Pin(&format[0])
+	outAddr, formatAddr := uintptr(unsafe.Pointer(&out[0])), uintptr(unsafe.Pointer(&format[0]))
 	copy(format, "%d %d %d %d %d %d %d %d")
 	n := int(int32(Call(snprintf, outAddr, 128, formatAddr, 1, 2, 3, 4, 5, 6, 7, 8)))
 	if got := string(out[:n]); got != "1 2 3 4 5 6 7 8" {
@@ -100,7 +102,7 @@ func TestStackArguments(t *testing.T) {
 	if got := GoString(outAddr, 3); got != "1 2" {
 		t.Fatalf("GoString = %q", got)
 	}
-	if got := string(Read(outAddr, 3)); got != "1 2" {
-		t.Fatalf("Read = %q", got)
+	if got := string(Bytes(outAddr, 3)); got != "1 2" {
+		t.Fatalf("Bytes = %q", got)
 	}
 }
