@@ -45,14 +45,14 @@ type Recipient struct {
 	PKIXCertificate *pkix.Certificate
 	// KEK is a key-encryption key of 16, 24 or 32 bytes that both sides hold,
 	// named by KeyID, which is required.
-	KEK   []byte
+	KEK   []byte `json:"-"`
 	KeyID []byte
 	// PaddedKeyWrap wraps the content key under KEK with RFC 5649 in place of
 	// RFC 3394.
 	PaddedKeyWrap bool
 	// Password derives a key with PBKDF2 and HMAC-SHA-256 (RFC 3211). Anyone
 	// holding the message can guess at it offline.
-	Password []byte
+	Password []byte `json:"-"`
 	// Iterations is the PBKDF2 iteration count. Zero means
 	// DefaultPasswordIterations; less than 1000 is refused.
 	Iterations int
@@ -72,6 +72,13 @@ type Recipient struct {
 	// policy.Strict rejects.
 	PKCS1v15 bool
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Recipient) String() string { return "cms.Recipient" }
+
+// GoString does the same for %#v.
+func (v Recipient) GoString() string { return v.String() }
 
 // DefaultPasswordIterations is the PBKDF2 iteration count of a password
 // recipient when Recipient.Iterations is zero.

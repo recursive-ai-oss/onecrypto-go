@@ -61,7 +61,7 @@ type Client struct {
 	Fetcher *online.Fetcher
 	// Authorization, if set, is sent as the Authorization header of every
 	// request. It is a secret.
-	Authorization string
+	Authorization string `json:"-"`
 	// AllowInsecureHTTP permits an http URL. Then nothing identifies the
 	// server, and Authorization crosses the network in clear: for tests only.
 	AllowInsecureHTTP bool
@@ -76,6 +76,13 @@ type Client struct {
 	// certificates itself. The key is checked all the same.
 	AllowOtherNames bool
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Client) String() string { return "est.Client" }
+
+// GoString does the same for %#v.
+func (v Client) GoString() string { return v.String() }
 
 // Response is the answer to an enrolment.
 type Response struct {
@@ -94,10 +101,17 @@ type KeyResponse struct {
 	Response
 	// PrivateKey is the generated key as a DER PKCS #8 PrivateKeyInfo. It is
 	// secret.
-	PrivateKey []byte
+	PrivateKey []byte `json:"-"`
 	// Encrypted says the key arrived in a CMS envelope, in addition to TLS.
 	Encrypted bool
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (KeyResponse) String() string { return "est.KeyResponse" }
+
+// GoString does the same for %#v.
+func (v KeyResponse) GoString() string { return v.String() }
 
 // Attribute is one entry of the CSR attributes (RFC 7030 4.5, RFC 8951 4): an
 // object identifier alone, or with values, each in DER.

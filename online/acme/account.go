@@ -28,8 +28,15 @@ type AccountOptions struct {
 	// ExternalKeyID and ExternalMACKey bind the account to one held with the
 	// authority outside ACME (RFC 8555 7.3.4). The key is secret.
 	ExternalKeyID  string
-	ExternalMACKey []byte
+	ExternalMACKey []byte `json:"-"`
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (AccountOptions) String() string { return "acme.AccountOptions" }
+
+// GoString does the same for %#v.
+func (v AccountOptions) GoString() string { return v.String() }
 
 // Thumbprint returns the thumbprint of the account key.
 func (c *Client) Thumbprint() (string, error) {

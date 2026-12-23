@@ -18,8 +18,13 @@
 //
 // An ssh-agent signs messages, not digests. An Ed25519 key in one is a full
 // crypto.Signer. An RSA or ECDSA key has SignMessage, as crypto.MessageSigner
-// of Go 1.25 does, and its Sign method returns an error: it works with
-// onecrypto.SignatureScheme.Sign, not where only a digest is at hand.
+// of Go 1.25 does, and its Sign method returns an error. It works wherever this
+// module has what is to be signed: cms, xmldsig, sshsig, pkix, ocsp, openpgp,
+// the enrollment clients and onecrypto.SignatureScheme.Sign, but not where only
+// a digest is at hand. openpgp keeps at most 16 MiB of a message for such a
+// key, and cms needs content held in memory to sign it without signed
+// attributes. The agent's own limit on a message applies too
+// (SSHOptions.MaxMessageBytes).
 //
 // # Errors
 //

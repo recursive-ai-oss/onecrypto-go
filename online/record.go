@@ -28,6 +28,13 @@ type Exchange struct {
 	Body       []byte      `json:"body,omitempty"`
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Exchange) String() string { return "online.Exchange" }
+
+// GoString does the same for %#v.
+func (v Exchange) GoString() string { return v.String() }
+
 // Recording is a list of exchanges, to be written by [Options.Record] and
 // served by [Options.Replay]. It marshals to and from JSON. It is safe for
 // concurrent use; do not change the fields while a fetcher uses it.

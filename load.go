@@ -37,7 +37,7 @@ const (
 // passphrase and the default limits.
 type LoadOptions struct {
 	// Passphrase opens encrypted items; nil means there is none.
-	Passphrase []byte
+	Passphrase []byte `json:"-"`
 	// PassphraseFunc, when set, is used instead of Passphrase. It is called at
 	// most once for each encrypted item that no earlier passphrase opens, with
 	// a short description of it, and returns nil when it has none.

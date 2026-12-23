@@ -18,6 +18,7 @@ type KeyAgreer interface {
 	// An implementation must reject points that are not on the curve and an
 	// all-zero X25519 or X448 result, and must not return an error that
 	// depends on the private key when a KEM ciphertext is invalid (implicit
-	// rejection).
+	// rejection). Decryption passes its errors on only when they match
+	// ErrKeyUnavailable.
 	SharedSecret(fromSender []byte) ([]byte, error)
 }

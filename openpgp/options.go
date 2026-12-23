@@ -187,7 +187,7 @@ type SessionKey struct {
 	// Cipher is 0 when the message does not say, as with version 6 key
 	// packets, whose data packet names the cipher.
 	Cipher packet.CipherAlgorithm
-	Key    []byte
+	Key    []byte `json:"-"`
 	// EncryptedTo is the primary key fingerprint of the certificate the key
 	// was opened for, when a private key opened it. Keep it with a stored
 	// session key: without it, decrypting again rejects signatures that name
@@ -205,7 +205,8 @@ func (SessionKey) GoString() string { return "openpgp.SessionKey" }
 type DecryptionKey struct {
 	// Key is the public encryption key it belongs to.
 	Key *Key
-	// Decrypter serves RSA keys, Agreer ECDH and X25519 keys.
+	// Decrypter serves RSA keys, Agreer ECDH and X25519 keys. Their errors are
+	// passed on only when they match onecrypto.ErrKeyUnavailable.
 	Decrypter crypto.Decrypter
 	Agreer    onecrypto.KeyAgreer
 }
@@ -215,7 +216,7 @@ type DecryptOptions struct {
 	// Passphrase unlocks secret keys.
 	Passphrase PassphraseFunc
 	// Passwords are tried on password-encrypted messages.
-	Passwords [][]byte
+	Passwords [][]byte `json:"-"`
 	// External are keys held in tokens, agents or services.
 	External []DecryptionKey
 	// SessionKey decrypts with a key already known, without any private key.
@@ -242,6 +243,13 @@ type DecryptOptions struct {
 	// compressed packets one inside another.
 	Policy *policy.Policy
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (DecryptOptions) String() string { return "openpgp.DecryptOptions" }
+
+// GoString does the same for %#v.
+func (v DecryptOptions) GoString() string { return v.String() }
 
 // Protection says how the data of a message was protected against alteration.
 type Protection uint8
@@ -311,7 +319,7 @@ const (
 // EncryptOptions configures encryption. The zero value is usable.
 type EncryptOptions struct {
 	// Passwords add password recipients.
-	Passwords [][]byte
+	Passwords [][]byte `json:"-"`
 	// Hidden are recipients whose key IDs are left out of the message;
 	// HideRecipients leaves out those of all.
 	Hidden         Keyring
@@ -362,6 +370,13 @@ type EncryptOptions struct {
 	Rand io.Reader
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (EncryptOptions) String() string { return "openpgp.EncryptOptions" }
+
+// GoString does the same for %#v.
+func (v EncryptOptions) GoString() string { return v.String() }
+
 // KeyType selects the algorithms of a generated certificate.
 type KeyType uint8
 
@@ -409,7 +424,7 @@ type GenerateOptions struct {
 	// Lifetime sets when the keys expire. Zero means never.
 	Lifetime time.Duration
 	// Passphrase encrypts the secret keys. Nil leaves them unprotected.
-	Passphrase []byte
+	Passphrase []byte `json:"-"`
 	// Time is the creation time. Zero means now.
 	Time   time.Time
 	Policy *policy.Policy
@@ -424,6 +439,13 @@ type GenerateOptions struct {
 	// Rand replaces crypto/rand, for tests only.
 	Rand io.Reader
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (GenerateOptions) String() string { return "openpgp.GenerateOptions" }
+
+// GoString does the same for %#v.
+func (v GenerateOptions) GoString() string { return v.String() }
 
 // EditOptions configures a change to a certificate that the primary key has
 // to sign.
@@ -442,7 +464,7 @@ type EditOptions struct {
 	Expires time.Time
 	// NewPassphrase protects the subkey that AddSubkey makes. When nil and
 	// the certificate is protected, Passphrase is asked for the primary key's.
-	NewPassphrase []byte
+	NewPassphrase []byte `json:"-"`
 	// NoNewSubkey keeps Refresh from adding an encryption subkey.
 	NoNewSubkey bool
 	// Certification says how Certify signs.
@@ -450,6 +472,13 @@ type EditOptions struct {
 	// Rand replaces crypto/rand, for tests only.
 	Rand io.Reader
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (EditOptions) String() string { return "openpgp.EditOptions" }
+
+// GoString does the same for %#v.
+func (v EditOptions) GoString() string { return v.String() }
 
 // RevocationReason is why something is revoked (RFC 9580 5.2.3.31).
 type RevocationReason struct {

@@ -123,7 +123,7 @@ type Secret struct {
 	Attributes
 	Type asn1.ObjectIdentifier
 	// Value is the complete encoding of the secret value.
-	Value []byte
+	Value []byte `json:"-"`
 }
 
 // String does not show the value, so that printing or logging does not leak it.

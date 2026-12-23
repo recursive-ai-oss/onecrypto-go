@@ -12,10 +12,12 @@ import (
 	"crypto/sha512"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"hash"
 	"slices"
 	"sync"
 
+	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/keyapi"
 	"recursiveai.org/go/onecrypto/keywrap"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
@@ -126,15 +128,16 @@ func sessionValue(m []byte, withCipher bool, keyLen int) (c candidate) {
 
 // rsaSession decrypts a PKCS#1 v1.5 session key. Bad padding is not told apart
 // from a bad value: neither yields a key (RFC 9580 13.5).
-func rsaSession(ops privateOps, ciphertext []byte, withCipher bool, keyLen int) candidate {
+// The only error is that a key held elsewhere was never asked to work.
+func rsaSession(ops privateOps, ciphertext []byte, withCipher bool, keyLen int) (candidate, error) {
 	var out candidate
 	if ops.rsa == nil {
 		m, err := ops.decrypter.Decrypt(rand.Reader, ciphertext, nil)
 		if err != nil {
-			return out
+			return out, unavailable(err)
 		}
 		defer clear(m)
-		return sessionValue(m, withCipher, keyLen)
+		return sessionValue(m, withCipher, keyLen), nil
 	}
 	lengths := []int{keyLen + 2}
 	if withCipher {
@@ -153,7 +156,19 @@ func rsaSession(ops privateOps, ciphertext []byte, withCipher bool, keyLen int) 
 		}
 		clear(m)
 	}
-	return out
+	return out, nil
+}
+
+// unavailable returns what to report when a key held elsewhere was never asked
+// to work, and nil for every other outcome. Passing this one on is safe
+// because whoever marked it says it happened before the ciphertext was sent and
+// cannot depend on it. Every other error, whatever its code, may be the key's
+// answer to the ciphertext.
+func unavailable(err error) error {
+	if errors.Is(err, errs.ErrKeyUnavailable) {
+		return fmt.Errorf("openpgp: the private key is not available: %w", err)
+	}
+	return nil
 }
 
 // ecdhKDF derives the key that wraps the session key (RFC 9580 11.5).
@@ -231,7 +246,8 @@ func hkdfRecipient(alg packet.PublicKeyAlgorithm, ephemeral, recipient, shared [
 
 // openPKESK decrypts a public-key session key packet with the key of k.
 // dataCipher is what the data packet names, or zero. An error is about what is
-// public: an unsupported or malformed packet or key. Everything that depends
+// public: an unsupported or malformed packet or key, or a key held elsewhere
+// that was never asked to work. Everything that depends
 // on the private key only clears ok.
 //
 // encrypted is what the stand-in session key is derived from. An RSA value is
@@ -266,7 +282,9 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		encrypted = c
 		// RFC 8017 7.2.2: a value not below the modulus is no ciphertext.
 		if bytes.Compare(c, r.N.FillBytes(make([]byte, r.Size()))) < 0 {
-			out = rsaSession(ops, c, v3, keySize(dataCipher))
+			if out, err = rsaSession(ops, c, v3, keySize(dataCipher)); err != nil {
+				return out, nil, err
+			}
 		}
 	case packet.ECDH:
 		m, rest, err := packet.ParseMPIs(p.Fields, 1, policy.Limits{})
@@ -288,7 +306,7 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		encrypted = slices.Concat(point, rest)
 		shared, err := ops.agreer.SharedSecret(point)
 		if err != nil {
-			return out, encrypted, nil
+			return out, encrypted, unavailable(err)
 		}
 		defer clear(shared)
 		kek, err := ecdhKDF(k, shared)
@@ -324,7 +342,7 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		}
 		shared, err := ops.agreer.SharedSecret(ephemeral)
 		if err != nil {
-			return out, encrypted, nil
+			return out, encrypted, unavailable(err)
 		}
 		defer clear(shared)
 		kek, err := hkdfRecipient(p.Algorithm, ephemeral, k.Public.Raw, shared)
@@ -356,7 +374,7 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		}
 		shared, err := ops.kem.ecc.SharedSecret(ephemeral)
 		if err != nil {
-			return out, encrypted, nil
+			return out, encrypted, unavailable(err)
 		}
 		defer clear(shared)
 		// ML-KEM rejects a bad ciphertext implicitly; only its length fails.
@@ -392,7 +410,7 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		encrypted = slices.Concat(ephemeral, rest)
 		shared, err := kyberShared(curve, ops.kem.ecc, ephemeral)
 		if err != nil {
-			return out, encrypted, nil
+			return out, encrypted, unavailable(err)
 		}
 		defer clear(shared)
 		quantum, err := ops.kem.pq.Decapsulate(ciphertext)

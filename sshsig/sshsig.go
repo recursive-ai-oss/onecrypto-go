@@ -35,6 +35,8 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/msgsign"
+	"recursiveai.org/go/onecrypto/internal/sigcheck"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/sshkey"
 )
@@ -317,7 +319,9 @@ type SignOptions struct {
 }
 
 // Sign signs message for namespace with an Ed25519, ECDSA or RSA key, in memory
-// or behind any crypto.Signer, and returns the armored signature.
+// or behind any crypto.Signer, and returns the armored signature. A signer with
+// a SignMessage method, as an RSA or ECDSA key in an ssh-agent has, is given
+// the message. The signature is verified before it is returned.
 func Sign(message io.Reader, signer crypto.Signer, namespace string, opts *SignOptions) ([]byte, error) {
 	if opts == nil {
 		opts = &SignOptions{}
@@ -360,29 +364,33 @@ func Sign(message io.Reader, signer crypto.Signer, namespace string, opts *SignO
 		return nil, err
 	}
 	algorithm := pub.Type
-	var value []byte
+	var signOpts crypto.SignerOpts = crypto.Hash(0)
+	input := data
 	switch k := public.(type) {
 	case ed25519.PublicKey:
-		value, err = signer.Sign(rand.Reader, data, crypto.Hash(0))
 	case *rsa.PublicKey:
 		algorithm = rsaSHA512
-		value, err = signer.Sign(rand.Reader, digest(crypto.SHA512, data), crypto.SHA512)
+		signOpts, input = crypto.SHA512, digest(crypto.SHA512, data)
 	case *ecdsa.PublicKey:
 		h := curveHash(k.Curve.Params().BitSize)
-		var der []byte
-		if der, err = signer.Sign(rand.Reader, digest(h, data), h); err != nil {
-			break
-		}
-		var sig ecdsaSignature
-		if rest, e := asn1.Unmarshal(der, &sig); e != nil || len(rest) != 0 || sig.R.Sign() <= 0 || sig.S.Sign() <= 0 {
-			return nil, malformed("ECDSA signature from the signer")
-		}
-		value = sshkey.AppendMpint(sshkey.AppendMpint(nil, sig.R.Bytes()), sig.S.Bytes())
+		signOpts, input = h, digest(h, data)
 	default:
 		return nil, unsupported("key type")
 	}
+	value, err := msgsign.Sign(signer, rand.Reader, data, input, signOpts)
 	if err != nil {
 		return nil, err
+	}
+	// A faulty or hostile token or agent must not pass off anything else.
+	if !sigcheck.Verify(public, input, value, signOpts) {
+		return nil, errs.New(errs.ErrTampered, "sshsig: the signature from the signer does not verify")
+	}
+	if _, ok := public.(*ecdsa.PublicKey); ok {
+		var sig ecdsaSignature
+		if rest, e := asn1.Unmarshal(value, &sig); e != nil || len(rest) != 0 || sig.R.Sign() <= 0 || sig.S.Sign() <= 0 {
+			return nil, malformed("ECDSA signature from the signer")
+		}
+		value = sshkey.AppendMpint(sshkey.AppendMpint(nil, sig.R.Bytes()), sig.S.Bytes())
 	}
 	blob := append([]byte(magic), 0, 0, 0, version)
 	blob = sshkey.AppendString(blob, keyBlob)

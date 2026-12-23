@@ -156,6 +156,9 @@ func (d *decryption) encapsulated(m matched, ri *RecipientInfo, keyLen int) ([]b
 		return nil, false, nil
 	}
 	shared, err := m.agreer.SharedSecret(ri.kem.ciphertext)
+	if err := unavailable(err); err != nil {
+		return nil, false, err
+	}
 	good := err == nil
 	if !good {
 		if shared, err = random(32); err != nil {

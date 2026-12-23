@@ -21,11 +21,16 @@ import (
 func unsound(s *packet.Signature, typ packet.SignatureType, n int) []*packet.Framed {
 	var out []*packet.Framed
 	for i := range n {
+		prefix := [2]byte{byte(i), byte(i >> 8)}
+		// Not the real signature's, or the copy would be a duplicate of it.
+		if prefix == s.HashPrefix {
+			prefix = [2]byte{byte(n), byte(n >> 8)}
+		}
 		// A new value: one copied would be written with the bytes it was read
 		// from.
 		out = append(out, &packet.Framed{Packet: &packet.Signature{Version: s.Version, Type: typ, Algorithm: s.Algorithm,
 			Hash: s.Hash, Salt: s.Salt, Hashed: s.Hashed, Unhashed: s.Unhashed, MPIs: s.MPIs, Raw: s.Raw,
-			HashPrefix: [2]byte{byte(i), byte(i >> 8)}}})
+			HashPrefix: prefix}})
 	}
 	return out
 }

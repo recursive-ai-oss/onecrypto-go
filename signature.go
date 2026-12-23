@@ -11,7 +11,6 @@ import (
 	_ "crypto/sha256"
 	_ "crypto/sha512"
 	"crypto/x509"
-	"io"
 	"slices"
 	"strconv"
 
@@ -19,6 +18,7 @@ import (
 	"recursiveai.org/go/onecrypto/composite"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/msgsign"
 	"recursiveai.org/go/onecrypto/internal/sigcheck"
 	"recursiveai.org/go/onecrypto/lms"
 	"recursiveai.org/go/onecrypto/mldsa"
@@ -273,12 +273,6 @@ func (s SignatureScheme) AlgorithmIdentifier(pub crypto.PublicKey) ([]byte, erro
 	return p.AlgorithmDER()
 }
 
-// messageSigner has the method of crypto.MessageSigner (Go 1.25): a key that
-// hashes the message itself, as an ssh-agent does.
-type messageSigner interface {
-	SignMessage(random io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error)
-}
-
 func (s SignatureScheme) digest(message []byte) []byte {
 	h := s.Hash.New()
 	h.Write(message)
@@ -313,15 +307,11 @@ func (s SignatureScheme) Sign(signer crypto.Signer, message []byte) ([]byte, err
 	input := message
 	if s.SignsDigest() {
 		input = s.digest(message)
-		if m, ok := signer.(messageSigner); ok {
-			sig, err := m.SignMessage(rand.Reader, message, s.SignerOpts())
-			if err != nil {
-				return nil, err
-			}
-			return s.finish(pub, input, sig, s.SignerOpts())
+		if message == nil {
+			message = []byte{}
 		}
 	}
-	return s.signInput(signer, pub, input, s.SignerOpts())
+	return s.signInput(signer, pub, message, input, s.SignerOpts())
 }
 
 // SignDigest is [SignatureScheme.Sign] for a message of which only the digest
@@ -340,7 +330,7 @@ func (s SignatureScheme) SignDigest(signer crypto.Signer, digest []byte) ([]byte
 	if err := s.checkDigest(digest); err != nil {
 		return nil, err
 	}
-	return s.signInput(signer, pub, digest, s.SignerOpts())
+	return s.signInput(signer, pub, nil, digest, s.SignerOpts())
 }
 
 func (s SignatureScheme) checkDigest(digest []byte) error {
@@ -353,9 +343,9 @@ func (s SignatureScheme) checkDigest(digest []byte) error {
 	return nil
 }
 
-func (s SignatureScheme) signInput(signer crypto.Signer, pub crypto.PublicKey, input []byte, opts crypto.SignerOpts) ([]byte, error) {
+func (s SignatureScheme) signInput(signer crypto.Signer, pub crypto.PublicKey, message, input []byte, opts crypto.SignerOpts) ([]byte, error) {
 	// The signer gets a copy: what it returns is checked against the original.
-	sig, err := signer.Sign(rand.Reader, bytes.Clone(input), opts)
+	sig, err := msgsign.Sign(signer, rand.Reader, message, input, opts)
 	if err != nil {
 		return nil, err
 	}

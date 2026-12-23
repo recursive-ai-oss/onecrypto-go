@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/asn1"
+	"hash"
 	"io"
 	"math/big"
 	"math/bits"
@@ -18,6 +19,7 @@ import (
 	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/msgsign"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/slhdsa"
@@ -81,7 +83,9 @@ func be32(v uint32) []byte { return []byte{byte(v >> 24), byte(v >> 16), byte(v 
 
 // signatureValue signs the digest and sets the value of s. The signer's answer
 // is not trusted: the caller verifies s before writing it.
-func signatureValue(key *packet.PublicKey, s *packet.Signature, signer crypto.Signer, digest []byte, random io.Reader) error {
+// message is what digest is the digest of, for a key that signs whole
+// messages, or nil when it was not kept.
+func signatureValue(key *packet.PublicKey, s *packet.Signature, signer crypto.Signer, message, digest []byte, random io.Reader) error {
 	info, ok := hashFor(s.Hash)
 	if !ok {
 		return unsupported("this digest algorithm")
@@ -93,8 +97,11 @@ func signatureValue(key *packet.PublicKey, s *packet.Signature, signer crypto.Si
 		isPostQuantum(key.Algorithm) {
 		opts = crypto.Hash(0)
 	}
-	value, err := signer.Sign(random, digest, opts)
+	value, err := msgsign.Sign(signer, random, message, digest, opts)
 	if err != nil {
+		if message == nil && msgsign.Whole(signer) && opts.HashFunc() != 0 {
+			return errs.Wrap(errs.ErrLimit, "openpgp: too much data to hold for a key that signs whole messages", err)
+		}
 		return errs.Wrap(errs.ErrWrongKey, "openpgp: signing failed", err)
 	}
 	return setSignatureValue(key, s, value)
@@ -339,12 +346,52 @@ func resolveSigners(signers []Signer, o *SignOptions, needKeys bool) ([]*signing
 // maxSigners bounds the signatures of one call.
 const maxSigners = 64
 
+// maxWholeMessage bounds the data kept for a key that signs whole messages.
+const maxWholeMessage = 16 << 20
+
+// recorder is a digest that keeps what it hashed.
+type recorder struct {
+	hash.Hash
+	message []byte
+	over    bool
+}
+
+func (r *recorder) Write(p []byte) (int, error) {
+	if !r.over {
+		if len(p) > maxWholeMessage-len(r.message) {
+			r.message, r.over = nil, true
+		} else {
+			r.message = append(r.message, p...)
+		}
+	}
+	return r.Hash.Write(p)
+}
+
+// digest is newDigest for a signature that s is about to make. A key that signs
+// whole messages is given what was hashed, so that is kept for it.
+func (s *signing) digest(sig *packet.Signature) (hash.Hash, error) {
+	h, err := newDigest(sig)
+	if err != nil || s.signer == nil || !msgsign.Whole(s.signer) {
+		return h, err
+	}
+	r := &recorder{Hash: h, message: []byte{}}
+	// newDigest has hashed the salt of a version 6 signature already.
+	if sig.Version == 6 {
+		r.message = append(r.message, sig.Salt...)
+	}
+	return r, nil
+}
+
 // sign completes sig, whose digest state holds the signed data, and verifies
 // the result under the public key before it is used: a fault or a signer that
 // answers wrongly must not release anything.
-func (s *signing) sign(o *SignOptions, sig *packet.Signature, digest []byte) error {
+func (s *signing) sign(o *SignOptions, sig *packet.Signature, h hash.Hash, digest []byte) error {
+	var message []byte
+	if r, ok := h.(*recorder); ok {
+		message = r.message
+	}
 	sig.HashPrefix = [2]byte{digest[0], digest[1]}
-	if err := signatureValue(s.key.Public, sig, s.signer, digest, o.Rand); err != nil {
+	if err := signatureValue(s.key.Public, sig, s.signer, message, digest, o.Rand); err != nil {
 		return err
 	}
 	return checkPrefix(s.key.Public, sig, digest, o.Policy, o.Time)

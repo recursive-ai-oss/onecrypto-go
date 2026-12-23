@@ -38,6 +38,13 @@ type CacheEntry struct {
 	Requested, Received time.Time
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (CacheEntry) String() string { return "online.CacheEntry" }
+
+// GoString does the same for %#v.
+func (v CacheEntry) GoString() string { return v.String() }
+
 // Cache stores responses under opaque keys. Do not share one between fetchers
 // whose guards differ: a stored answer is served without connecting. It must be safe for concurrent
 // use, and must not change an entry it was given. What it returns is judged as

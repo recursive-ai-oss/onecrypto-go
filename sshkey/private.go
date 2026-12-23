@@ -70,10 +70,10 @@ type PrivateKey struct {
 	Cipher, KDF string
 	// Key is *rsa.PrivateKey, *ecdsa.PrivateKey or ed25519.PrivateKey. It is
 	// nil for a security key, whose private part stays in the token.
-	Key crypto.PrivateKey
+	Key crypto.PrivateKey `json:"-"`
 	// Flags and KeyHandle belong to security keys.
 	Flags     uint8
-	KeyHandle []byte
+	KeyHandle []byte `json:"-"`
 	// Warnings says what was weak or legacy in the protection of the file: the
 	// decisions of policy.Standard that are not Accepted. Reading enforces none
 	// of them.

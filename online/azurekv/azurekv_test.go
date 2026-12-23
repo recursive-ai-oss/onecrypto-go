@@ -163,3 +163,25 @@ func TestCMSWithVaultKey(t *testing.T) {
 		}
 	}
 }
+
+// A vault that was never asked is told apart from one that refused.
+func TestUnavailable(t *testing.T) {
+	server, options := vault()
+	defer server.Close()
+	var fail error
+	options.Token = func(context.Context) (string, error) { return "token", fail }
+	key, err := azurekv.Open(context.Background(), server.URL+"/keys/mine", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = key.Decrypt(nil, make([]byte, 256), &rsa.OAEPOptions{Hash: crypto.SHA256})
+	if errors.Is(err, onecrypto.ErrKeyUnavailable) {
+		t.Error("a refusal:", err)
+	}
+	fail = errors.New("signed out")
+	_, err = key.Decrypt(nil, make([]byte, 256), &rsa.OAEPOptions{Hash: crypto.SHA256})
+	var e *azurekv.Error
+	if !errors.Is(err, onecrypto.ErrKeyUnavailable) || !errors.As(err, &e) || !errors.Is(err, fail) {
+		t.Error("no token:", err)
+	}
+}

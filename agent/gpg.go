@@ -25,6 +25,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/ed448"
+	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/x448"
 )
 
@@ -55,8 +56,15 @@ type GPGOptions struct {
 	// place of the secret it otherwise derives from the key itself. Leave it
 	// nil, except for keys on a smart card or token, from which no secret can
 	// be derived: see [GPGRSAKey.Decrypt].
-	StandInSecret []byte
+	StandInSecret []byte `json:"-"`
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (GPGOptions) String() string { return "agent.GPGOptions" }
+
+// GoString does the same for %#v.
+func (v GPGOptions) GoString() string { return v.String() }
 
 // DefaultGPGHome returns GNUPGHOME, or ".gnupg" in the home directory.
 func DefaultGPGHome() string {
@@ -72,6 +80,13 @@ func DefaultGPGHome() string {
 
 // GPG talks to a gpg-agent. It is safe for use by several goroutines.
 type GPG struct{ opts GPGOptions }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (GPG) String() string { return "agent.GPG" }
+
+// GoString does the same for %#v.
+func (v GPG) GoString() string { return v.String() }
 
 // NewGPG returns a client. It does no I/O.
 func NewGPG(o GPGOptions) *GPG {
@@ -494,14 +509,19 @@ func (k *gpgKey) pksign(hash crypto.Hash, input []byte, algorithm string) (*sexp
 // says that whoever holds the key, such as a smart card, has already removed
 // the padding: the agent reports it with the status "PADDING 0" (GnuPG manual,
 // "Decrypting a session key").
+// An error from before the ciphertext is sent matches ErrKeyUnavailable: what
+// failed by then depends on the agent, the key and the context only.
 func (k *gpgKey) decrypt(encrypted []byte) (value []byte, unpadded bool, err error) {
+	if err := k.ctx.Err(); err != nil {
+		return nil, false, errs.Unattempted(err)
+	}
 	a, err := k.gpg.session(k.ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, false, errs.Unattempted(err)
 	}
 	defer a.close()
 	if _, err := a.command("SETKEY "+k.grip, nil); err != nil {
-		return nil, false, err
+		return nil, false, errs.Unattempted(err)
 	}
 	r, err := a.command("PKDECRYPT", map[string][]byte{"CIPHERTEXT": encrypted})
 	if err != nil {

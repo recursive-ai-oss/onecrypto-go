@@ -154,8 +154,15 @@ type Options struct {
 	// PKCS #1 v1.5 padding is wrong: at least 16 random octets, secret and the
 	// same in every process that uses the key. Without it such decryption is
 	// an error, and the caller supplies the stand-in: see [Key.Decrypt].
-	StandInSecret []byte
+	StandInSecret []byte `json:"-"`
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Options) String() string { return "azurekv.Options" }
+
+// GoString does the same for %#v.
+func (v Options) GoString() string { return v.String() }
 
 // Key is a version of a key in a vault.
 type Key struct {
@@ -168,6 +175,13 @@ type Key struct {
 	hsm        bool
 	operations []string
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Key) String() string { return "azurekv.Key" }
+
+// GoString does the same for %#v.
+func (v Key) GoString() string { return v.String() }
 
 // Open reads the public key of keyID, the key's address in the vault
 // (https://name.vault.azure.net/keys/key, with or without a version). Without a
@@ -296,15 +310,29 @@ func (k *Key) call(method, address string, in, out any) error {
 		timeout = defaultTimeout
 	}
 	for attempt := 0; ; attempt++ {
+		// A failure before the first request leaves the vault unasked. A
+		// later one follows a request, so it stays part of that one.
+		unsent := func(err error) error {
+			if attempt == 0 {
+				return errs.Unattempted(err)
+			}
+			return err
+		}
+		if err := k.ctx.Err(); err != nil {
+			return unsent(err)
+		}
 		if k.opts.Token == nil {
-			return fail(Unauthorized)
+			return unsent(fail(Unauthorized))
 		}
 		token, err := k.opts.Token(k.ctx)
 		if err != nil {
-			return &Error{Reason: Unauthorized, Err: err}
+			return unsent(&Error{Reason: Unauthorized, Err: err})
 		}
 		if token == "" || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
-			return fail(Unauthorized)
+			return unsent(fail(Unauthorized))
+		}
+		if err := k.ctx.Err(); err != nil {
+			return unsent(err)
 		}
 		header := http.Header{"Authorization": {"Bearer " + token}, "Accept": {"application/json"}}
 		if body != nil {
@@ -500,6 +528,10 @@ func (k *Key) SupportsDecryption(opts crypto.DecrypterOpts) bool { return k.decr
 // ciphertext, as packages cms and openpgp do. Answering a stranger with the
 // error, or with random bytes, shows whether the PKCS #1 v1.5 padding was
 // right, as it does without a SessionKeyLen. random is not used.
+//
+// An error matches onecrypto.ErrKeyUnavailable when the vault was not asked: no
+// token, or the context had ended. An answer of the vault never does, whatever
+// its status.
 func (k *Key) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOpts) ([]byte, error) {
 	alg := k.decryption(opts)
 	if alg == "" {

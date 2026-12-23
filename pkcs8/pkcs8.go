@@ -66,14 +66,14 @@ type Attribute struct {
 // PrivateKeyInfo is a private key as RFC 5958 stores it. It holds secrets.
 type PrivateKeyInfo struct {
 	// Raw is the whole structure as received, or as built by this package.
-	Raw []byte
+	Raw []byte `json:"-"`
 	// Version is 0 (PKCS #8) or 1 (OneAsymmetricKey with a public key).
 	Version int
 	// Algorithm names the kind of key.
 	Algorithm pkix.AlgorithmIdentifier
 	// PrivateKey is the content of the privateKey field, whose form depends
 	// on the algorithm.
-	PrivateKey []byte
+	PrivateKey []byte `json:"-"`
 	Attributes []Attribute
 	// PublicKey is the content of the publicKey bit string, nil when absent.
 	// [PrivateKeyInfo.Key] derives the public key from the private one and

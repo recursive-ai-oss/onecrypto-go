@@ -110,7 +110,7 @@ func (e *StatusError) Is(target error) bool { return target == online.ErrRejecte
 type Protection struct {
 	// Secret is the shared secret of password-based protection. KeyID tells
 	// the server which it is (RFC 9483 4.1).
-	Secret []byte
+	Secret []byte `json:"-"`
 	KeyID  []byte
 	// PBMAC1 selects PBMAC1 (RFC 9481 6.1.2) in place of the older
 	// PasswordBasedMac.
@@ -125,6 +125,13 @@ type Protection struct {
 	Key         crypto.Signer `json:"-"`
 	Chain       []*pkix.Certificate
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Protection) String() string { return "cmp.Protection" }
+
+// GoString does the same for %#v.
+func (v Protection) GoString() string { return v.String() }
 
 var (
 	oidImplicitConfirm = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 4, 13}

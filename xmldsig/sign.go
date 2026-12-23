@@ -19,6 +19,7 @@ import (
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/msgsign"
 	"recursiveai.org/go/onecrypto/internal/xmltree"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
@@ -177,7 +178,7 @@ func (p *Prepared) Sign(key crypto.Signer) (*Document, error) {
 			options = &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: p.scheme.hash}
 		}
 	}
-	value, err := key.Sign(rand.Reader, message, options)
+	value, err := msgsign.Sign(key, rand.Reader, p.signedInfo, message, options)
 	if err != nil {
 		return nil, err
 	}
