@@ -115,7 +115,7 @@ func (s *Set) Qualify(cert *pkix.Certificate, at time.Time, intermediates []*pki
 	// The signatures of the path are judged when the certificate was issued.
 	report, _ := validate.Validate(cert, &validate.Options{
 		Anchors: anchors, Intermediates: intermediates, Time: cert.NotBefore.Add(time.Second),
-		LenientStructure: true, IgnoreAnchorValidity: true,
+		LenientStructure: true, IgnoreAnchorValidity: true, Revocation: validate.RequireNone,
 	})
 	// An answer that could be lower only because the search was cut short.
 	cutShort := Qualification{Notes: []string{"a limit stopped the search for a certification service"}}

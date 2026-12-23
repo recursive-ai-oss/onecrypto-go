@@ -27,11 +27,14 @@
 // it. [Verify] returns a nil error only when every signature is sound and each
 // was made with one of [VerifyOptions].Keys or chains to one of
 // [VerifyOptions].Roots. Set [VerifyOptions].SignatureOnly to ask the first
-// question alone. KeyInfo is only a hint about which key to try. Revocation is
-// not checked and is reported as unknown. Any extended key usage passes unless
-// [VerifyOptions].KeyUsages says otherwise, so give Roots that are meant for
-// signing documents, and no signed statement of which certificate was meant is
-// asked for. Package ades checks revocation and the signer's certificate.
+// question alone. KeyInfo is only a hint about which key to try. A chain needs
+// revocation data in [VerifyOptions].CRLs or OCSP unless
+// [VerifyOptions].AllowUnknownRevocation is set; what the document carries is
+// not read. Any extended key usage passes unless [VerifyOptions].KeyUsages
+// says otherwise, so give Roots that are meant for signing documents, and no
+// signed statement of which certificate was meant is asked for. Package ades
+// reads the revocation data of a signature and checks its signer's
+// certificate.
 //
 // Nothing is ever fetched from a URI: external references are read through a
 // [Resolver] that the caller supplies, or fail. Its URIs are chosen by whoever

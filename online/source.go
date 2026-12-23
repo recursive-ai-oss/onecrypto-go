@@ -175,8 +175,8 @@ func (s *Source) Revocation(ctx context.Context, subject, issuer *pkix.Certifica
 		responses = append(responses, answer.Response.Basic)
 		// Whether to look further depends on a verified answer, so that a
 		// forged one does not keep the lists from being asked.
-		r, err := validate.CheckOCSP(answer.Response.Basic, subject, issuer, &validate.Options{Time: s.Time})
-		return err == nil && r.Status != validate.Unknown
+		r, err := validate.CheckOCSP(answer.Response.Basic, subject, issuer, &validate.Options{Time: s.Time, Revocation: validate.RequireNone})
+		return err == nil && r.Status != validate.RevocationUnknown
 	}
 	askCRL := func() (usable bool) {
 		client := &CRL{Fetcher: s.Fetcher, NoDeltas: s.NoDeltas, UseCache: s.UseCache, Time: s.Time}

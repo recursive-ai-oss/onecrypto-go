@@ -26,7 +26,6 @@ func ExampleValidate() {
 	report, err := validate.Validate(server.Certificate, &validate.Options{
 		Anchors:    validate.Anchors(ca.Certificate),
 		CRLs:       []*pkix.CRL{crl},
-		Revocation: validate.RequireAll,
 		ServerName: "www.example.com",
 	})
 	fmt.Println(report.Verdict, report.Revocation, err)
@@ -34,14 +33,17 @@ func ExampleValidate() {
 }
 
 // authorities stands for a source that fetches what certificates point to.
-type authorities struct{ known []*pkix.Certificate }
+type authorities struct {
+	known []*pkix.Certificate
+	crls  []*pkix.CRL
+}
 
 func (a authorities) Issuers(context.Context, *pkix.Certificate) ([]*pkix.Certificate, error) {
 	return a.known, nil
 }
 
 func (a authorities) Revocation(context.Context, *pkix.Certificate, *pkix.Certificate) ([]*pkix.CRL, []*pkix.OCSPBasicResponse, error) {
-	return nil, nil, nil
+	return a.crls, nil, nil
 }
 
 func ExampleValidateContext() {
@@ -53,8 +55,13 @@ func ExampleValidateContext() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	crl, err := ca.Revoke(pkix.ReasonUnspecified)
+	if err != nil {
+		log.Fatal(err)
+	}
 	o := &validate.Options{Anchors: validate.Anchors(ca.Certificate), Time: time.Now()}
-	report, err := validate.ValidateContext(context.Background(), leaf.Certificate, o, authorities{})
+	// The source is asked for the revocation data the options lack.
+	report, err := validate.ValidateContext(context.Background(), leaf.Certificate, o, authorities{crls: []*pkix.CRL{crl}})
 	fmt.Println(report.Verdict, err)
 	// Output: valid <nil>
 }

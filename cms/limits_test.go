@@ -97,7 +97,7 @@ func TestOneSignatureBudget(t *testing.T) {
 		signers = append(signers, certifyWith(t, "signer", &root, nil, int64(10+i), false))
 	}
 	msg := signedBy(t, signers...)
-	o := &cms.VerifyOptions{PKIXRoots: []*pkix.Certificate{root.c}}
+	o := &cms.VerifyOptions{PKIXRoots: []*pkix.Certificate{root.c}, AllowUnknownRevocation: true}
 	if _, _, err := cms.VerifyBytes(msg, o); err != nil {
 		t.Fatal(err)
 	}

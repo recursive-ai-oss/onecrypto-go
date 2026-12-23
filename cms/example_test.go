@@ -30,7 +30,8 @@ func trusted() *cms.VerifyOptions {
 	if err != nil {
 		panic(err)
 	}
-	return &cms.VerifyOptions{Roots: []*x509.Certificate{root}}
+	// These certificates come with no revocation data, so unknown is accepted.
+	return &cms.VerifyOptions{Roots: []*x509.Certificate{root}, AllowUnknownRevocation: true}
 }
 
 func ExampleVerify() {

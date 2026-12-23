@@ -231,22 +231,22 @@ func (e *engine) revocationStatus(a *attempt, req request) {
 			// RFC 6960 4.2.2.2.1 leaves this to local policy.
 			a.add(RuleRevocation, Warned, p, "RFC 6960 4.2.2.2.1", "the status rests on an OCSP responder whose own status is not known")
 			if required {
-				r.Status = Unknown
+				r.Status = RevocationUnknown
 			}
 		}
 		a.revocation[p] = r
 		switch {
-		case r.Status == Revoked && signer && e.historical() && !r.compromised:
+		case r.Status == RevocationRevoked && signer && e.historical() && !r.compromised:
 			// What it signed before it was revoked for another reason than a
 			// compromise stands.
 			a.signerRevokedAt = r.At
-		case r.Status == Revoked:
+		case r.Status == RevocationRevoked:
 			a.fail(RuleRevocation, p, "RFC 5280 6.1.3 (a)(3)", "the certificate is revoked")
 		case r.LimitReached:
 			a.add(RuleRevocation, Undecided, p, "RFC 5280 6.3", "a work limit left revocation data unread")
 		case r.Unread != "":
 			a.add(RuleRevocation, Undecided, p, "RFC 5280 6.3", "revocation data was not read: "+r.Unread)
-		case r.Status == Unknown && required:
+		case r.Status == RevocationUnknown && required:
 			outcome := Undecided
 			if e.o.AllowUnknownRevocation {
 				outcome = Warned
@@ -265,11 +265,11 @@ func (e *engine) anchorTarget(a *attempt) {
 	// weight orders the answers: a revocation, then data not read, then good.
 	weight := func(r Revocation) int {
 		switch {
-		case r.Status == Revoked:
+		case r.Status == RevocationRevoked:
 			return 3
 		case r.Unread != "":
 			return 2
-		case r.Status == Good:
+		case r.Status == RevocationGood:
 			return 1
 		}
 		return 0
@@ -290,16 +290,16 @@ func (e *engine) anchorTarget(a *attempt) {
 			tried++
 			got := e.status(t, by, by, 0, false)
 			// Only an anchor's key can show it good.
-			if i > 0 && got.Status == Good {
-				got.Status = Unknown
+			if i > 0 && got.Status == RevocationGood {
+				got.Status = RevocationUnknown
 			}
 			if weight(got) >= weight(r) {
 				r = got
 			}
 		}
 	}
-	if r.Status != Revoked && e.unreadAgainst(t) {
-		r.Status, r.LimitReached = Unknown, r.LimitReached || e.limitCount != before
+	if r.Status != RevocationRevoked && e.unreadAgainst(t) {
+		r.Status, r.LimitReached = RevocationUnknown, r.LimitReached || e.limitCount != before
 		if r.LimitReached {
 			r.Unread = cmp.Or(r.Unread, "a work limit was reached")
 		}
@@ -307,11 +307,11 @@ func (e *engine) anchorTarget(a *attempt) {
 	}
 	a.revocation[0] = r
 	switch {
-	case r.Status == Revoked:
+	case r.Status == RevocationRevoked:
 		a.fail(RuleRevocation, 0, "RFC 5280 6.1.3 (a)(3)", "the certificate is revoked")
 	case r.Unread != "":
 		a.add(RuleRevocation, Undecided, 0, "RFC 5280 6.3", "revocation data was not read: "+r.Unread)
-	case r.Status == Unknown:
+	case r.Status == RevocationUnknown:
 		a.add(RuleRevocation, Warned, 0, "RFC 5280 6.3", "the certificate is itself trusted and no revocation data about it was read")
 	}
 }
@@ -402,8 +402,8 @@ func (v *evidence) revoke(at time.Time, reason pkix.RevocationReason, hasReason 
 		v.note("revoked after the reference time")
 		return false
 	}
-	if v.result.Status != Revoked || at.Before(v.result.At) {
-		v.result.Status, v.result.At, v.result.Reason, v.result.HasReason = Revoked, at, reason, hasReason
+	if v.result.Status != RevocationRevoked || at.Before(v.result.At) {
+		v.result.Status, v.result.At, v.result.Reason, v.result.HasReason = RevocationRevoked, at, reason, hasReason
 	}
 	return true
 }
@@ -473,7 +473,7 @@ func (e *engine) status(n, issuer, anchor *node, depth int, signer bool) Revocat
 func (v *evidence) conclude() Revocation {
 	r := v.result
 	r.compromised = v.compromised
-	if r.Status == Revoked {
+	if r.Status == RevocationRevoked {
 		return r
 	}
 	r.Unread, r.LimitReached = v.unread, v.limited
@@ -486,9 +486,9 @@ func (v *evidence) conclude() Revocation {
 	if v.unread == "" && !v.limited {
 		switch {
 		case v.reasons&allReasons == allReasons || v.response:
-			r.Status = Good
+			r.Status = RevocationGood
 		case v.unchecked:
-			r.Status, r.ResponderUnchecked = Good, true
+			r.Status, r.ResponderUnchecked = RevocationGood, true
 		}
 	}
 	return r
@@ -1329,7 +1329,7 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 			e.directAnswers(status, s, issuer)
 			delete(e.inUse, s.identity)
 		}
-		if status.result.Status == Revoked {
+		if status.result.Status == RevocationRevoked {
 			if !e.historical() || status.compromised {
 				disqualified = "its responder is revoked"
 				continue
@@ -1343,7 +1343,7 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 			v.missed("an OCSP responder's own status: " + status.unread)
 		}
 		if nocheck, err := c.Extensions.OCSPNoCheck(); err != nil || !nocheck {
-			if status.result.Status != Revoked && status.reasons&allReasons != allReasons && !status.response {
+			if status.result.Status != RevocationRevoked && status.reasons&allReasons != allReasons && !status.response {
 				v.note("an OCSP responder's own revocation status was not checked")
 				result.unchecked = true
 			}
@@ -1382,7 +1382,7 @@ func CheckOCSP(response *pkix.OCSPBasicResponse, cert, issuer *pkix.Certificate,
 	lists := &evidence{e: e}
 	e.fromCRLs(lists, new([2]int), n, by, by, 0)
 	e.fromOCSP(v, &used, n, by, by, 0)
-	if lists.result.Status == Revoked {
+	if lists.result.Status == RevocationRevoked {
 		v.revoke(lists.result.At, lists.result.Reason, lists.result.HasReason)
 		v.result.CRLs, v.result.Signers = lists.result.CRLs, append(v.result.Signers, lists.result.Signers...)
 	}
@@ -1390,7 +1390,7 @@ func CheckOCSP(response *pkix.OCSPBasicResponse, cert, issuer *pkix.Certificate,
 	v.unread = cmp.Or(v.unread, lists.unread)
 	result := v.conclude()
 	if result.ResponderUnchecked && opts.Revocation != RequireNone {
-		result.Status = Unknown
+		result.Status = RevocationUnknown
 	}
 	return result, nil
 }

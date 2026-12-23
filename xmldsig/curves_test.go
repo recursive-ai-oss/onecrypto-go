@@ -63,7 +63,7 @@ func TestBrainpoolAndEd448(t *testing.T) {
 		if _, err := x509.ParseCertificate(cert.Raw); err != nil {
 			anchor := ca.Certificate
 			x, _ := anchor.X509()
-			_, err := xmldsig.Verify(out, &xmldsig.VerifyOptions{Roots: []*x509.Certificate{x}})
+			_, err := xmldsig.Verify(out, &xmldsig.VerifyOptions{Roots: []*x509.Certificate{x}, AllowUnknownRevocation: true})
 			if err == nil {
 				t.Fatal("trusted without a path")
 			}

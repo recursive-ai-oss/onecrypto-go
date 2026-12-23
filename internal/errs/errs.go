@@ -58,6 +58,16 @@ func Wrap(category error, msg string, cause error) error {
 	return &categorized{category: category, msg: msg, cause: cause}
 }
 
+type tagged struct{ err, tag error }
+
+func (t tagged) Error() string        { return t.err.Error() }
+func (t tagged) Unwrap() error        { return t.err }
+func (t tagged) Is(target error) bool { return target == t.tag }
+
+// Tag returns err, which also matches the sentinel tag itself, without
+// matching the sentinel's category.
+func Tag(err, tag error) error { return tagged{err, tag} }
+
 type unattempted struct{ err error }
 
 func (u unattempted) Error() string   { return u.err.Error() }

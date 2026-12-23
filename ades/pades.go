@@ -249,7 +249,7 @@ func VerifyPAdES(signatures []PDFSignature, store PDFStore, opts *VerifyOptions)
 
 	d := &pdfDocument{entries: entries, opts: &o, given: given, base: base, budget: newBudget(&o)}
 	res := &PAdESResult{}
-	var first error
+	var failure error
 	for i, e := range entries {
 		result := &PAdESSignature{Field: e.in.Field, SubFilter: e.in.SubFilter, DocumentTimestamp: e.in.SubFilter == SubFilterDocumentTimestamp}
 		var c *examination
@@ -262,17 +262,15 @@ func VerifyPAdES(signatures []PDFSignature, store PDFStore, opts *VerifyOptions)
 			return nil, err
 		}
 		c.finish()
-		if e := c.verdict(i); e != nil && first == nil {
-			first = e
-		}
+		failure = first(failure, c.verdict(i))
 		res.Signatures = append(res.Signatures, result)
 		res.exams = append(res.exams, c)
 	}
 	if !slices.ContainsFunc(res.Signatures, func(s *PAdESSignature) bool { return !s.DocumentTimestamp }) {
 		// A time-stamp that failed still says so to errors.Is.
-		return res, errors.Join(ErrNoSignatures, first)
+		return res, noSignatures(failure)
 	}
-	return res, first
+	return res, failure
 }
 
 // readTimestamped reads the content of the document time-stamp at index i once:

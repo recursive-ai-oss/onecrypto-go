@@ -30,15 +30,15 @@ func TestEmbeddedDataCannotSpendTheCallersBudget(t *testing.T) {
 		Revocation: validate.RequireAll, AllowUnknownRevocation: true,
 	}
 	// The junk leaves the leaf undecided, and the CA is still found revoked.
-	r := expect(t, "revoked CA", leaf.c, o, validate.Indeterminate, validate.Revoked)
-	if len(r.Chain) != 3 || r.Chain[1].Revocation.Status != validate.Revoked {
+	r := expect(t, "revoked CA", leaf.c, o, validate.Indeterminate, validate.RevocationRevoked)
+	if len(r.Chain) != 3 || r.Chain[1].Revocation.Status != validate.RevocationRevoked {
 		t.Fatalf("chain: %v", r.Findings)
 	}
 
 	// The leaf's unknown status is one of data not read, which is never
 	// accepted and says so; the CA's, with no data about it, is ordinary.
 	o.CRLs = []*pkix.CRL{clean(ca)}
-	r = expect(t, "limit", leaf.c, o, validate.Indeterminate, validate.Unknown)
+	r = expect(t, "limit", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
 	if x := r.Chain[0].Revocation; !x.LimitReached || x.Unread == "" {
 		t.Errorf("the leaf's status does not say a limit left data unread: %+v", x)
 	}
@@ -46,7 +46,7 @@ func TestEmbeddedDataCannotSpendTheCallersBudget(t *testing.T) {
 		t.Errorf("ordinary unknown marked: %+v", x)
 	}
 	o.EmbeddedCRLs = nil
-	expect(t, "no junk", leaf.c, o, validate.Valid, validate.Unknown)
+	expect(t, "no junk", leaf.c, o, validate.Valid, validate.RevocationUnknown)
 }
 
 func TestEmbeddedListsDoNotCountAgainstTheCallersResponse(t *testing.T) {
@@ -63,11 +63,11 @@ func TestEmbeddedListsDoNotCountAgainstTheCallersResponse(t *testing.T) {
 		Anchors: validate.Anchors(root.c), Time: now,
 		OCSP: []*pkix.OCSPBasicResponse{response}, EmbeddedCRLs: old,
 	}
-	expect(t, "revoked", leaf.c, o, validate.Invalid, validate.Revoked)
+	expect(t, "revoked", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 
 	// Embedded data revokes like any other.
 	o.OCSP, o.EmbeddedOCSP, o.EmbeddedCRLs = nil, []*pkix.OCSPBasicResponse{response}, []*pkix.CRL{clean(root)}
-	expect(t, "embedded response", leaf.c, o, validate.Invalid, validate.Revoked)
+	expect(t, "embedded response", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 	o.EmbeddedOCSP, o.EmbeddedCRLs = nil, []*pkix.CRL{revoking(root, leaf.c)}
-	expect(t, "embedded list", leaf.c, o, validate.Invalid, validate.Revoked)
+	expect(t, "embedded list", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 }

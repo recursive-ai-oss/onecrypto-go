@@ -92,9 +92,9 @@ func TestExpiredCertificateStatus(t *testing.T) {
 		{"an octet after the time", append(generalized(expiry.Add(-day)), 0), false},
 		{"empty", []byte{}, false},
 	} {
-		verdict, status := validate.Indeterminate, validate.Unknown
+		verdict, status := validate.Indeterminate, validate.RevocationUnknown
 		if c.good {
-			verdict, status = validate.Valid, validate.Good
+			verdict, status = validate.Valid, validate.RevocationGood
 		}
 		o := base
 		if c.value == nil {

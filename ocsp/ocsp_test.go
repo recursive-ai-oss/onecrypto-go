@@ -50,18 +50,18 @@ func TestVerify(t *testing.T) {
 	response := answer(t, r, leaf, nonce)
 
 	got, err := ocsp.Verify(response, leaf, ca.Certificate, &ocsp.VerifyOptions{Nonce: nonce})
-	if err != nil || got.Status != validate.Good {
+	if err != nil || got.Status != validate.RevocationGood {
 		t.Fatal(got.Status, err)
 	}
 	if _, err := ocsp.Verify(response, leaf, ca.Certificate, &ocsp.VerifyOptions{Nonce: ocsp.NewNonce()}); !errors.Is(err, onecrypto.ErrTampered) {
 		t.Errorf("another nonce: %v", err)
 	}
 	other, _, _ := setup(t)
-	if got, err := ocsp.Verify(response, leaf, other.Certificate, nil); err == nil || got.Status == validate.Good {
+	if got, err := ocsp.Verify(response, leaf, other.Certificate, nil); err == nil || got.Status == validate.RevocationGood {
 		t.Errorf("another issuer: %v %v", got.Status, err)
 	}
 	later := &ocsp.VerifyOptions{Time: time.Now().Add(48 * time.Hour)}
-	if got, err := ocsp.Verify(response, leaf, ca.Certificate, later); err == nil || got.Status == validate.Good {
+	if got, err := ocsp.Verify(response, leaf, ca.Certificate, later); err == nil || got.Status == validate.RevocationGood {
 		t.Errorf("stale: %v %v", got.Status, err)
 	}
 	// No changed octet may turn into another accepted answer.

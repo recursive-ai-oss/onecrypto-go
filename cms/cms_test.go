@@ -35,7 +35,7 @@ func cert(t testing.TB, name string) *x509.Certificate {
 }
 
 func roots(t testing.TB) *cms.VerifyOptions {
-	return &cms.VerifyOptions{Roots: []*x509.Certificate{cert(t, "openssl/root.cer")}}
+	return &cms.VerifyOptions{Roots: []*x509.Certificate{cert(t, "openssl/root.cer")}, AllowUnknownRevocation: true}
 }
 
 // md5Policy is the standard policy with old MD5 signatures allowed.

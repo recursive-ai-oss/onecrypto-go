@@ -115,7 +115,7 @@ func TestPQSign(t *testing.T) {
 			lms.NewMemoryStore(0))),
 	} {
 		leaf, root := pqCertificate(t, key.Public(), x509.KeyUsageDigitalSignature)
-		opts := &cms.VerifyOptions{PKIXRoots: []*pkix.Certificate{root}}
+		opts := &cms.VerifyOptions{PKIXRoots: []*pkix.Certificate{root}, AllowUnknownRevocation: true}
 		for _, bare := range []bool{false, true} {
 			signer := cms.Signer{PKIXCertificate: leaf, Key: key, NoSignedAttributes: bare}
 			msg, err := cms.SignBytes([]byte("a letter"), []cms.Signer{signer}, nil)

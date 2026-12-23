@@ -153,18 +153,16 @@ func verifyDocument(d *xmldsig.Document, o *VerifyOptions, given *evidence, budg
 	if len(list) > max {
 		return res, limited("signature count")
 	}
-	var first error
+	var failure error
 	for i, s := range list {
 		c := examine(d, s, o, given, budget)
 		if budget.Exhausted() {
 			return &XAdESResult{Document: d}, limited("digested octets")
 		}
-		if e := c.verdict(i); e != nil && first == nil {
-			first = e
-		}
+		failure = first(failure, c.verdict(i))
 		res.Signatures = append(res.Signatures, c.result)
 	}
-	return res, first
+	return res, failure
 }
 
 func (c *xadesExam) run() {

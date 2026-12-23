@@ -294,6 +294,9 @@ type pathResult struct {
 	// curtailed is set when supplied revocation data was not read, for a work
 	// limit or any other reason, which no option allows.
 	curtailed bool
+	// lacking is set when a certificate that the options require a status for
+	// has none.
+	lacking bool
 	// crls, ocsps and signers are what settled the status of the path.
 	crls    []*crlItem
 	ocsps   []*ocspItem
@@ -334,7 +337,7 @@ const ocspMaxAge = 24 * time.Hour
 func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 	r := pathResult{status: ChainUnknown, sub: NoCertificateChainFound}
 	if v.opts.TrustedLists == nil && len(v.opts.Roots) == 0 {
-		r.status, r.err = ChainNotChecked, refused("no trust anchors")
+		r.status, r.err = ChainNotChecked, errs.New(validate.ErrNoTrustAnchors, "ades: no trust anchors: set Roots or TrustedLists")
 		return r
 	}
 	// RFC 5280 section 4.2.1.3: a key usage extension must allow signing.
@@ -425,7 +428,7 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 		unread = cmp.Or(unread, s.Unread)
 		limit = limit || s.LimitReached
 		switch {
-		case s.Status == validate.Revoked:
+		case s.Status == validate.RevocationRevoked:
 			if r.revocation != RevocationRevoked {
 				r.revocation, r.revokedAt = RevocationRevoked, s.At
 				if r.status == ChainTrusted {
@@ -436,10 +439,14 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 					r.err = refused("a certificate of the path is revoked")
 				}
 			}
-		case !m.Anchor && s.Status == validate.Unknown && r.revocation == RevocationGood:
-			r.revocation = RevocationUnknown
-			if r.status == ChainTrusted {
-				r.sub, r.err = RevocationDataNotYetObtained, refused("no usable revocation data for a certificate of the path")
+		case !m.Anchor && s.Status == validate.RevocationUnknown:
+			required := v.opts.Revocation == validate.RequireAll || v.opts.Revocation == validate.RequireEndEntity && i == 0
+			r.lacking = r.lacking || required
+			if r.revocation == RevocationGood {
+				r.revocation = RevocationUnknown
+				if r.status == ChainTrusted {
+					r.sub, r.err = RevocationDataNotYetObtained, errs.New(validate.ErrRevocationUnknown, "ades: no usable revocation data for a certificate of the path")
+				}
 			}
 		}
 		for _, l := range s.CRLs {
@@ -461,16 +468,19 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 	if (limit || unread != "") && r.revocation != RevocationRevoked {
 		r.curtailed, r.revocation = true, RevocationUnknown
 		if r.status == ChainTrusted {
-			r.sub, r.err = RevocationDataNotYetObtained, unsupported("revocation data was not read: "+unread)
+			cause := unsupported("revocation data was not read: " + unread)
 			if limit {
-				r.err = limited("work on revocation data")
+				cause = limited("work on revocation data")
 			}
+			r.sub, r.err = RevocationDataNotYetObtained, errs.Tag(cause, validate.ErrRevocationUnknown)
 		}
 	}
 	if v.ev.unread != nil && r.revocation != RevocationRevoked {
+		// Whatever the scope, data passed over may have revoked anything.
+		r.lacking = true
 		r.revocation = RevocationUnknown
 		if r.status == ChainTrusted {
-			r.sub, r.err = RevocationDataNotYetObtained, v.ev.unread
+			r.sub, r.err = RevocationDataNotYetObtained, errs.Tag(v.ev.unread, validate.ErrRevocationUnknown)
 		}
 	}
 	return r

@@ -193,6 +193,8 @@ func (w *containerWork) verdict() error {
 	lower := func(i Indication, err error) {
 		if r.Indication == TotalPassed || i == TotalFailed && r.Indication != TotalFailed {
 			r.Indication, reason = i, err
+		} else if i != TotalPassed {
+			reason = first(reason, err)
 		}
 	}
 	for _, f := range r.Findings {
@@ -228,7 +230,7 @@ func (w *containerWork) verdict() error {
 		lower(Indeterminate, ErrNoSignatures)
 		if !errors.Is(reason, ErrNoSignatures) {
 			// A time-stamp that failed still says so to errors.Is.
-			reason = errors.Join(ErrNoSignatures, reason)
+			reason = noSignatures(reason)
 		}
 	}
 	if r.Indication == TotalPassed {

@@ -64,7 +64,7 @@ func TestXMLSec1(t *testing.T) {
 			t.Errorf("%s: warnings %v", name, s.Warnings)
 		}
 		// The same through a chain to the certificate.
-		res, err = xmldsig.Verify(read(t, name), &xmldsig.VerifyOptions{Roots: []*x509.Certificate{c}, Certificates: []*x509.Certificate{c}, Resolver: resolver(files)})
+		res, err = xmldsig.Verify(read(t, name), &xmldsig.VerifyOptions{Roots: []*x509.Certificate{c}, Certificates: []*x509.Certificate{c}, AllowUnknownRevocation: true, Resolver: resolver(files)})
 		if err != nil || res.Signatures[0].Chain != xmldsig.ChainTrusted || res.Signatures[0].Revocation != xmldsig.RevocationUnknown {
 			t.Errorf("%s with roots: %v", name, err)
 		}
@@ -78,8 +78,8 @@ func TestTrust(t *testing.T) {
 		opts *xmldsig.VerifyOptions
 		want error
 	}{
-		"nil options":       {nil, onecrypto.ErrWrongKey},
-		"certificates only": {&xmldsig.VerifyOptions{Certificates: []*x509.Certificate{rsa}}, xmldsig.ErrNoTrust},
+		"nil options":       {nil, xmldsig.ErrNoTrustAnchors},
+		"certificates only": {&xmldsig.VerifyOptions{Certificates: []*x509.Certificate{rsa}}, xmldsig.ErrNoTrustAnchors},
 		"wrong key":         {&xmldsig.VerifyOptions{Keys: []crypto.PublicKey{ec.PublicKey}}, onecrypto.ErrWrongKey},
 		"other root":        {&xmldsig.VerifyOptions{Roots: []*x509.Certificate{ec}, Certificates: []*x509.Certificate{rsa}}, onecrypto.ErrPolicy},
 		"unknown key type":  {&xmldsig.VerifyOptions{Keys: []crypto.PublicKey{"key"}}, onecrypto.ErrWrongKey},
@@ -90,7 +90,7 @@ func TestTrust(t *testing.T) {
 		}
 	}
 	// KeyInfo is used only for the signature alone or towards a root.
-	for name, opts := range map[string]*xmldsig.VerifyOptions{"signature only": {SignatureOnly: true}, "root": {Roots: []*x509.Certificate{rsa}}} {
+	for name, opts := range map[string]*xmldsig.VerifyOptions{"signature only": {SignatureOnly: true}, "root": {Roots: []*x509.Certificate{rsa}, AllowUnknownRevocation: true}} {
 		res, err := xmldsig.Verify(doc, opts)
 		if err != nil || res.Signatures[0].CallerKey || !res.Signatures[0].Certificate.Equal(rsa) {
 			t.Errorf("%s: %v", name, err)

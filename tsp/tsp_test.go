@@ -47,7 +47,7 @@ func TestVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate)}}
+	o := &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate), AllowUnknownRevocation: true}}
 	r, err := tsp.Verify(response, q, o)
 	if err != nil || r.Trust != tsp.TrustedUnrevokedUnknown {
 		t.Fatal(err, r.Findings)
@@ -167,7 +167,7 @@ func Example() {
 		log.Fatal(err)
 	}
 	report, err := tsp.Verify(response, request, &tsp.VerifyOptions{
-		Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate)},
+		Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate), AllowUnknownRevocation: true},
 	})
 	// Without revocation data the authority is trusted with a warning.
 	fmt.Println(report.Trust, err)

@@ -55,22 +55,29 @@ const (
 	// Trusted means a path to an anchor validates and nothing on it is
 	// revoked.
 	Trusted
-	// TrustedUnrevokedUnknown means a path validates but revocation is not
-	// established.
+	// TrustedUnrevokedUnknown means a path validates, revocation is not
+	// established and the options accept that.
 	TrustedUnrevokedUnknown
+	// TrustRevocationUnknown means a path holds in everything else, and a
+	// revocation status the options require is not known. The token is not
+	// accepted: see validate.ErrRevocationUnknown.
+	TrustRevocationUnknown
 	// TrustUnknown means it could not be decided.
 	TrustUnknown
 	// Untrusted means no path validates.
 	Untrusted
 )
 
-// String returns "not-checked", "passed", "warning", "unknown" or "failed".
+// String returns "not-checked", "passed", "warning", "revocation-unknown",
+// "unknown" or "failed".
 func (t Trust) String() string {
 	switch t {
 	case Trusted:
 		return "passed"
 	case TrustedUnrevokedUnknown:
 		return "warning"
+	case TrustRevocationUnknown:
+		return "revocation-unknown"
 	case TrustUnknown:
 		return "unknown"
 	case Untrusted:
@@ -122,7 +129,8 @@ func (r *Report) warn(rule, reference, reason string) {
 }
 
 // Err returns nil when no rule failed, and otherwise an error matching the
-// category of the first failure.
+// category of the first failure. It matches validate.ErrRevocationUnknown only
+// when an unknown revocation status is all that failed.
 func (r *Report) Err() error {
 	var parts []string
 	var category error
@@ -130,7 +138,7 @@ func (r *Report) Err() error {
 		if f.Warning {
 			continue
 		}
-		if category == nil {
+		if category == nil || category == validate.ErrRevocationUnknown {
 			category = f.Category
 		}
 		if len(parts) < 3 {
@@ -146,8 +154,10 @@ func (r *Report) Err() error {
 // Verify checks a response, or a bare token, against the request that was
 // sent. A request made with NewRequest, or parsed, says what was asked. The
 // error is nil only when every rule passed, at most with warnings; without
-// SignatureOnly that includes trust in the authority. Revocation that is not
-// established is a warning unless Validate.Revocation requires it.
+// SignatureOnly that includes trust in the authority. By default the
+// revocation status of the authority must be known (see Validate.Revocation
+// and Validate.AllowUnknownRevocation); when nothing else is wrong the error
+// matches validate.ErrRevocationUnknown.
 //
 // The report is returned with the error whenever the response could be read.
 func Verify(response []byte, request *Request, o *VerifyOptions) (*Report, error) {
@@ -278,17 +288,15 @@ func verify(parsed *Response, request *Request, over func(*Info) bool, o *Verify
 		r.add(RuleSingleSigner, errs.ErrFormat, "RFC 3161 2.4.2", "a token has exactly one signer")
 		return done()
 	}
-	var supplied []*x509.Certificate
+	var supplied []*pkix.Certificate
 	for _, c := range append(slices.Clip(opts.Certificates), opts.Validate.Intermediates...) {
-		if c == nil {
-			continue
-		}
-		if x, err := c.X509(); err == nil {
-			supplied = append(supplied, x)
+		if c != nil && len(c.Raw) > 0 {
+			supplied = append(supplied, c)
 		}
 	}
 	result, verr := sd.Verify(&cms.VerifyOptions{
-		SignatureOnly: true, Certificates: supplied, Policy: opts.Validate.Policy, Time: at,
+		SignatureOnly: true, PKIXCertificates: supplied, Policy: opts.Validate.Policy, Time: at,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping},
 	})
 	if result == nil || len(result.Signers) != 1 {
 		if verr == nil {
@@ -392,12 +400,12 @@ func (r *Report) trust(c *pkix.Certificate, sd *cms.SignedData, opts *VerifyOpti
 	// Data gathered after the time-stamp is as good as data from its time, and
 	// better evidence. A revocation or a hold it reports always stands;
 	// otherwise it only settles a status that was unknown.
-	if o.DataTime.IsZero() && report.Revocation != validate.Revoked && len(o.CRLs)+len(o.OCSP)+len(o.EmbeddedCRLs)+len(o.EmbeddedOCSP) > 0 {
+	if o.DataTime.IsZero() && report.Revocation != validate.RevocationRevoked && len(o.CRLs)+len(o.OCSP)+len(o.EmbeddedCRLs)+len(o.EmbeddedOCSP) > 0 {
 		later := o
 		later.DataTime = now
 		again, _ := validate.Validate(c, &later)
 		better := again.Verdict > report.Verdict || again.Verdict == report.Verdict && again.RevocationEstablished()
-		if again.Revocation == validate.Revoked || report.Revocation == validate.Unknown && better {
+		if again.Revocation == validate.RevocationRevoked || report.Revocation == validate.RevocationUnknown && better {
 			report = again
 		}
 	}
@@ -417,11 +425,21 @@ func (r *Report) trust(c *pkix.Certificate, sd *cms.SignedData, opts *VerifyOpti
 		return
 	case validate.Indeterminate:
 		r.Trust = TrustUnknown
+		if errors.Is(report.Err(), validate.ErrRevocationUnknown) {
+			if why := refusedAt(report.Chain, o.Anchors, o.Policy, now); why != "" {
+				r.Trust = Untrusted
+				r.add(RuleAlgorithm, errs.ErrPolicy, "RFC 5280 6.1.3 (a)(1)", why)
+				return
+			}
+			r.Trust = TrustRevocationUnknown
+			r.add(RuleTrust, validate.ErrRevocationUnknown, "RFC 5280 6.3", report.Err().Error())
+			return
+		}
 	default:
 		r.Trust = Untrusted
 	}
 	category := errs.ErrPolicy
-	for _, c := range []error{errs.ErrTampered, errs.ErrLimit} {
+	for _, c := range []error{errs.ErrTampered, errs.ErrLimit, validate.ErrNoTrustAnchors} {
 		if errors.Is(report.Err(), c) {
 			category = c
 		}

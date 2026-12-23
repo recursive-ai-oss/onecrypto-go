@@ -7,12 +7,14 @@ package ades
 import (
 	"cmp"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"recursiveai.org/go/onecrypto/ades/trustlist"
 	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -139,7 +141,35 @@ func newExamination(o *VerifyOptions, given *evidence, out *Outcome) *examinatio
 func (c *examination) fail(i Indication, sub SubIndication, err error) {
 	if c.out.SubIndication == "" || i == TotalFailed && c.out.Indication != TotalFailed {
 		c.out.Indication, c.out.SubIndication, c.err = i, sub, err
+	} else if unchecked(c.err) && err != nil && !unchecked(err) {
+		// The indication stays, but the error must not say that the
+		// revocation status is all that is wrong.
+		c.err = err
 	}
+}
+
+// unchecked reports whether err says that a revocation status is all that is
+// missing.
+func unchecked(err error) bool { return errors.Is(err, validate.ErrRevocationUnknown) }
+
+// noSignatures is the error for a file or container without a signature, which
+// still says what failed besides. A status that was merely not checked is not
+// added: something else is wrong.
+func noSignatures(other error) error {
+	if unchecked(other) {
+		return ErrNoSignatures
+	}
+	return errors.Join(ErrNoSignatures, other)
+}
+
+// first keeps the error of a verification of several signatures: the first one,
+// except that one which only misses a revocation status gives way to any
+// other.
+func first(kept, next error) error {
+	if kept == nil || unchecked(kept) && next != nil && !unchecked(next) {
+		return next
+	}
+	return kept
 }
 
 // finish settles the indication once everything has been looked at.
@@ -302,7 +332,7 @@ func (c *examination) trusted(t *token, proof time.Time) error {
 // accepts reports whether the revocation status of a path will do.
 func (c *examination) accepts(p pathResult) bool {
 	return p.revocation == RevocationGood ||
-		p.revocation == RevocationUnknown && c.opts.AllowUnknownRevocation && !p.curtailed
+		p.revocation == RevocationUnknown && (c.opts.AllowUnknownRevocation || !p.lacking) && !p.curtailed
 }
 
 // shortOfData is ErrValidationData, with what was there and not taken in.
@@ -384,6 +414,9 @@ func (c *examination) certificate() {
 		c.out.Chains = [][]*x509.Certificate{p.x509Chain}
 	}
 	if !c.accepts(p) {
+		if p.revocation == RevocationUnknown {
+			c.out.Chain, c.out.Chains = ChainRevocationUnknown, nil
+		}
 		c.fail(Indeterminate, p.sub, p.err)
 	}
 }

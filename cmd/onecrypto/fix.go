@@ -205,7 +205,7 @@ func fix(ctx context.Context, env *environment, args []string) int {
 			if err != nil {
 				return o.fail(exitUsage, err.Error())
 			}
-			client.Verify = &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(anchors...), Policy: q.Policy}}
+			client.Verify = &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(anchors...), Policy: q.Policy, AllowUnknownRevocation: true}}
 		}
 		q.Timestamp = client.Timestamp
 	}

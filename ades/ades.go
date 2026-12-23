@@ -240,6 +240,9 @@ const (
 	ChainUntrusted  = cms.ChainUntrusted
 	ChainUnknown    = cms.ChainUnknown
 	ChainTrusted    = cms.ChainTrusted
+	// ChainRevocationUnknown is a chain that holds in all but a required
+	// revocation status.
+	ChainRevocationUnknown = cms.ChainRevocationUnknown
 )
 
 // RevocationStatus says what is known about revocation.
@@ -295,6 +298,12 @@ type VerifyOptions struct {
 	// Time is the instant of verification. Zero means now. A signature with a
 	// trusted time-stamp is judged at the time-stamp's time.
 	Time time.Time
+	// Revocation says which certificates of a path must have a known status.
+	// The zero value, validate.RequireAll, asks it of every certificate below
+	// the anchor. A signature that only misses that is Indeterminate with
+	// TRY_LATER and Chain ChainRevocationUnknown, and its error matches
+	// validate.ErrRevocationUnknown.
+	Revocation validate.Scope
 	// AllowUnknownRevocation accepts a path for which the revocation status
 	// cannot be established. A certificate known to be revoked is refused all
 	// the same, and so is a path when a work limit stopped the reading of

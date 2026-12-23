@@ -2,6 +2,7 @@ package cms
 
 import (
 	"crypto/x509"
+	"slices"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -34,4 +35,31 @@ func certificateOf(x *x509.Certificate, p *pkix.Certificate) (*pkix.Certificate,
 		return pkix.FromX509(x)
 	}
 	return nil, nil
+}
+
+// emailAddresses reads the addresses a certificate is issued to (RFC 8550 3).
+func emailAddresses(c *pkix.Certificate) []string {
+	var out []string
+	add := func(s string) {
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	if names, err := c.Extensions.SubjectAltNames(); err == nil {
+		for _, n := range names {
+			if n.Kind == pkix.RFC822Name {
+				add(n.Text)
+			}
+		}
+	}
+	for _, rdn := range c.Subject.RDNs {
+		for _, a := range rdn {
+			if a.Type.Equal(pkix.OIDEmailAddress) {
+				if s, err := a.Text(); err == nil {
+					add(s)
+				}
+			}
+		}
+	}
+	return out
 }

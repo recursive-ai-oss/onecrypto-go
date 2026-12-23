@@ -179,11 +179,13 @@ type VerifyOptions struct {
 // which the caller vouches for: no path is built. The error is nil only when
 // an authorised responder's current answer is that the certificate is good.
 // Otherwise the returned status is revoked or unknown and the error says why;
-// an unknown status must never be taken for good.
+// an unknown status must never be taken for good. The error for an unknown
+// status matches validate.ErrRevocationUnknown.
 //
 // A good answer with Revocation.ResponderUnchecked set comes from a delegated
-// responder whose own revocation status nothing showed. Set
-// VerifyOptions.Validate.Revocation to require it.
+// responder whose own revocation status nothing showed. It is given only when
+// VerifyOptions.Validate.Revocation is validate.RequireNone; by default such an
+// answer is unknown.
 func Verify(response []byte, cert, issuer *pkix.Certificate, o *VerifyOptions) (validate.Revocation, error) {
 	var none validate.Revocation
 	var v VerifyOptions
@@ -225,12 +227,12 @@ func Verify(response []byte, cert, issuer *pkix.Certificate, o *VerifyOptions) (
 		return none, err
 	}
 	switch result.Status {
-	case validate.Good:
+	case validate.RevocationGood:
 		return result, nil
-	case validate.Revoked:
+	case validate.RevocationRevoked:
 		return result, errs.New(errs.ErrPolicy, "ocsp: the certificate is revoked")
 	}
-	return result, errs.New(errs.ErrPolicy, "ocsp: the status of the certificate is not established")
+	return result, errs.New(validate.ErrRevocationUnknown, "ocsp: the status of the certificate is not established")
 }
 
 func keyHash(c *pkix.Certificate) []byte {

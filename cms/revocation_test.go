@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"math/big"
 	"testing"
@@ -71,14 +72,15 @@ func ExampleVerifyBytes_revocation() {
 	if err != nil {
 		panic(err)
 	}
-	opts := &cms.VerifyOptions{PKIXRoots: []*pkix.Certificate{root}, Revocation: validate.RequireAll}
+	opts := &cms.VerifyOptions{PKIXRoots: []*pkix.Certificate{root}}
 	_, res, err := cms.VerifyBytes(msg, opts)
-	fmt.Println(err != nil, res.Signers[0].Chain, res.Signers[0].Revocation)
+	// Nothing is wrong but that there is no data: signed, not checked.
+	fmt.Println(errors.Is(err, validate.ErrRevocationUnknown), res.Signers[0].Chain, res.Signers[0].Revocation)
 	opts.CRLs = []*pkix.CRL{list}
 	_, res, err = cms.VerifyBytes(msg, opts)
 	fmt.Println(err, res.Signers[0].Chain, res.Signers[0].Revocation)
 	// Output:
-	// true unknown unknown
+	// true revocation unknown unknown
 	// <nil> trusted good
 }
 
@@ -94,7 +96,9 @@ func TestRevocation(t *testing.T) {
 		}
 		opts := &cms.VerifyOptions{PKIXRoots: []*pkix.Certificate{root}}
 		// Without data nothing is known, and that is not "good".
-		_, res, err := cms.VerifyBytes(msg, opts)
+		accepting := *opts
+		accepting.AllowUnknownRevocation = true
+		_, res, err := cms.VerifyBytes(msg, &accepting)
 		if err != nil || res.Signers[0].Revocation != cms.RevocationUnknown || checkStatus(res.Signers[0], "chain") != cms.CheckRevocationUnknown {
 			t.Error(revoked, "without data:", err)
 		}

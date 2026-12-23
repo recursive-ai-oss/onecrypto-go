@@ -44,23 +44,21 @@ func (d *cadesDocument) verify(content io.Reader, o *VerifyOptions, given *evide
 		return nil, err
 	}
 	res := &CAdESResult{ContentType: d.sd.ContentType, Detached: d.sd.Detached}
-	var first error
+	var failure error
 	sound := true
 	for i, si := range d.sd.Signers {
 		c, err := d.examine(si, o, given)
 		if err != nil {
 			return nil, err
 		}
-		if e := c.verdict(i); e != nil && first == nil {
-			first = e
-		}
+		failure = first(failure, c.verdict(i))
 		sound = sound && c.out.Integrity == Passed
 		res.Signatures = append(res.Signatures, c.result)
 	}
 	if sound && !d.sd.Detached {
 		res.Content = d.sd.Content
 	}
-	return res, first
+	return res, failure
 }
 
 // contentHashes returns the hash functions under which time-stamps of the

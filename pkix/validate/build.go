@@ -578,17 +578,17 @@ func (a *attempt) fill(r *Report) {
 	r.Verdict = a.verdict()
 	r.ChainVerdict = a.verdictOf(func(f Finding) bool { return f.Rule != RuleRevocation && !usageRule(f.Rule, f.Position) })
 	r.UsageVerdict = a.verdictOf(func(f Finding) bool { return usageRule(f.Rule, f.Position) })
-	r.Revocation = Good
+	r.Revocation = RevocationGood
 	for i, n := range a.path {
 		anchor := i == len(a.path)-1
 		c := Certificate{Certificate: n.cert, Anchor: anchor}
 		if !anchor {
 			c.Revocation = a.revocation[i]
 			switch {
-			case c.Revocation.Status == Revoked:
-				r.Revocation = Revoked
-			case c.Revocation.Status == Unknown && r.Revocation == Good:
-				r.Revocation = Unknown
+			case c.Revocation.Status == RevocationRevoked:
+				r.Revocation = RevocationRevoked
+			case c.Revocation.Status == RevocationUnknown && r.Revocation == RevocationGood:
+				r.Revocation = RevocationUnknown
 			}
 		}
 		r.Chain = append(r.Chain, c)

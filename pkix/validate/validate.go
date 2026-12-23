@@ -71,20 +71,75 @@ func Anchors(certs ...*pkix.Certificate) []Anchor {
 	return out
 }
 
-// Scope says which certificates of a path need revocation data.
+// Scope says which certificates of a path must have a known revocation status.
+// The zero value is RequireAll.
 type Scope int
 
 // The scopes. Data that is supplied is used for every certificate whatever the
 // scope.
 const (
-	// RequireNone requires no revocation data. A status that is not known is
-	// still reported as unknown.
-	RequireNone Scope = iota
+	// RequireAll requires it for every certificate below the anchor.
+	RequireAll Scope = iota
 	// RequireEndEntity requires it for the target.
 	RequireEndEntity
-	// RequireAll requires it for every certificate below the anchor.
-	RequireAll
+	// RequireNone requires no revocation data. A status that is not known is
+	// still reported as unknown.
+	RequireNone
 )
+
+// The errors callers test for with errors.Is. Verification in packages cms,
+// xmldsig, ades and tsp returns errors that match the same values. Both match
+// onecrypto.ErrPolicy.
+var (
+	// ErrRevocationUnknown means that nothing was found wrong, but a revocation
+	// status that was required could not be established: there was no data, or
+	// data that was supplied could not be read. It is never matched when a
+	// signature is wrong, a signer is not trusted or a certificate is revoked,
+	// so a program may show the result as signed but not checked. Options.
+	// AllowUnknownRevocation accepts the case where there was no data.
+	ErrRevocationUnknown = errs.New(errs.ErrPolicy, "validate: the revocation status is not known: supply CRLs or OCSP responses, or set AllowUnknownRevocation")
+	// ErrNoTrustAnchors means that trust was to be decided and nothing was
+	// named to be trusted.
+	ErrNoTrustAnchors = errs.New(errs.ErrPolicy, "validate: no trust anchors: set Anchors or Roots, or SignatureOnly to check signatures without trust")
+)
+
+// ChainStatus says whether a signer's certificate is trusted, in the results of
+// packages cms, xmldsig and ades. The zero value claims nothing.
+type ChainStatus uint8
+
+// The chain statuses.
+const (
+	// ChainNotChecked means trust was not asked about.
+	ChainNotChecked ChainStatus = iota
+	// ChainUntrusted means no acceptable path to a root was found.
+	ChainUntrusted
+	// ChainUnknown means the question could not be decided.
+	ChainUnknown
+	// ChainTrusted means the certificate chains to one of the roots and the
+	// revocation status asked for is known, or unknown ones were allowed. It
+	// does not by itself say the certificate is unrevoked: see
+	// RevocationStatus.
+	ChainTrusted
+	// ChainRevocationUnknown means the certificate chains to one of the roots
+	// and nothing else is wrong, but a revocation status that was required is
+	// not known. The signer is not trusted: see ErrRevocationUnknown.
+	ChainRevocationUnknown
+)
+
+// String returns a short lower-case name.
+func (s ChainStatus) String() string {
+	switch s {
+	case ChainUntrusted:
+		return "untrusted"
+	case ChainUnknown:
+		return "unknown"
+	case ChainTrusted:
+		return "trusted"
+	case ChainRevocationUnknown:
+		return "revocation unknown"
+	}
+	return "not checked"
+}
 
 // Freshness says which revocation data may show a certificate unrevoked. A
 // revocation counts whatever the age of the data that reports it, except that
@@ -201,7 +256,8 @@ type Options struct {
 	// keep the caller's data from being read.
 	EmbeddedCRLs []*pkix.CRL
 	EmbeddedOCSP []*pkix.OCSPBasicResponse
-	// Revocation says which certificates need revocation data.
+	// Revocation says which certificates must have a known status. The zero
+	// value, RequireAll, asks it of every certificate below the anchor.
 	Revocation Scope
 	// AllowUnknownRevocation accepts a path although a status that Revocation
 	// requires is unknown, when there was no data to settle it. It never
@@ -375,22 +431,22 @@ func (v Verdict) String() string {
 	return "invalid"
 }
 
-// Status is what is known about the revocation of a certificate.
-type Status int
+// RevocationStatus is what is known about the revocation of a certificate.
+type RevocationStatus uint8
 
-// The statuses. The zero value is Unknown.
+// The statuses. The zero value is RevocationUnknown.
 const (
-	Unknown Status = iota
-	Good
-	Revoked
+	RevocationUnknown RevocationStatus = iota
+	RevocationGood
+	RevocationRevoked
 )
 
 // String returns "unknown", "good" or "revoked".
-func (s Status) String() string {
+func (s RevocationStatus) String() string {
 	switch s {
-	case Good:
+	case RevocationGood:
 		return "good"
-	case Revoked:
+	case RevocationRevoked:
 		return "revoked"
 	}
 	return "unknown"
@@ -398,7 +454,7 @@ func (s Status) String() string {
 
 // Revocation is the revocation answer for one certificate.
 type Revocation struct {
-	Status Status
+	Status RevocationStatus
 	// At and Reason are set for a revoked certificate; Reason when HasReason.
 	At        time.Time
 	Reason    pkix.RevocationReason
@@ -413,7 +469,7 @@ type Revocation struct {
 
 	// Unread says why supplied data about the certificate was not read, and
 	// LimitReached that a work or size limit left some of it unread. Either
-	// keeps a status that is not Revoked at Unknown, and such an unknown is
+	// keeps a status that is not Revoked at RevocationUnknown, and such an unknown is
 	// not the ordinary one of having no data: the data that was passed over
 	// may have revoked the certificate, so it must never be accepted as if
 	// there had been none.
@@ -454,7 +510,7 @@ type Report struct {
 	// Revocation is the worst status of the certificates below the anchor:
 	// revoked, else unknown, else good. Unknown when there is no path. For a
 	// target that is itself an anchor it is what the supplied data says.
-	Revocation Status
+	Revocation RevocationStatus
 	// Chain is the accepted path, or else the one that got furthest, target
 	// first and anchor last. It is empty when no path reaches an anchor.
 	Chain []Certificate
@@ -478,11 +534,13 @@ type Report struct {
 	IssuerLocations []string
 	// Time is the reference time used.
 	Time time.Time
+	// noAnchors records that nothing was given to be trusted.
+	noAnchors bool
 }
 
 // RevocationEstablished reports whether every certificate below the anchor is
 // known to be unrevoked.
-func (r *Report) RevocationEstablished() bool { return r.Revocation == Good }
+func (r *Report) RevocationEstablished() bool { return r.Revocation == RevocationGood }
 
 // Failed reports whether the rule kept the path from being accepted.
 func (r *Report) Failed(rule Rule) bool {
@@ -497,9 +555,20 @@ func (r *Report) Err() error {
 	return &Error{Report: r}
 }
 
+// revocationOnly reports whether the path holds in everything but revocation
+// statuses that could not be established.
+func (r *Report) revocationOnly() bool {
+	if r == nil || r.Verdict != Indeterminate || r.ChainVerdict != Valid || r.UsageVerdict != Valid || r.Revocation == RevocationRevoked {
+		return false
+	}
+	return !slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Outcome != Warned && f.Rule != RuleRevocation })
+}
+
 // Error says why a path was not accepted. It matches onecrypto.ErrLimit when a
 // limit left the answer open, onecrypto.ErrTampered when a signature is wrong,
-// and otherwise onecrypto.ErrPolicy.
+// and otherwise onecrypto.ErrPolicy. It also matches ErrRevocationUnknown when
+// a revocation status is all that is missing, and ErrNoTrustAnchors when no
+// anchor was given.
 type Error struct{ Report *Report }
 
 func (e *Error) Error() string {
@@ -518,6 +587,10 @@ func (e *Error) Error() string {
 // Is reports whether target is the category of the error.
 func (e *Error) Is(target error) bool {
 	switch {
+	case target == ErrRevocationUnknown:
+		return e.Report.revocationOnly()
+	case target == ErrNoTrustAnchors:
+		return e.Report != nil && e.Report.noAnchors
 	case e.Report != nil && e.Report.LimitReached && e.Report.Verdict == Indeterminate:
 		return target == errs.ErrLimit
 	case e.Report != nil && e.Report.Failed(RuleSignature):
@@ -554,6 +627,7 @@ func Validate(target *pkix.Certificate, o *Options) (*Report, error) {
 		return r, r.Err()
 	}
 	r := newEngine(opts).run(target)
+	r.noAnchors = len(opts.Anchors) == 0
 	return r, r.Err()
 }
 
@@ -607,7 +681,7 @@ func ValidateContext(ctx context.Context, target *pkix.Certificate, o *Options, 
 		}
 		for i := 0; i+1 < len(r.Chain); i++ {
 			c := r.Chain[i].Certificate
-			if r.Chain[i].Revocation.Status != Unknown || asked["r"+string(c.Raw)] {
+			if r.Chain[i].Revocation.Status != RevocationUnknown || asked["r"+string(c.Raw)] {
 				continue
 			}
 			asked["r"+string(c.Raw)] = true

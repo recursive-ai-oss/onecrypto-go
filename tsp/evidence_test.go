@@ -74,11 +74,24 @@ func TestTokenIsOverTheData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate)}}
+	o := &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate), AllowUnknownRevocation: true}}
 	if _, err := tsp.VerifyToken(parsed.Token, []byte("data"), o); err != nil {
 		t.Fatal(err)
 	}
 	digest, other := sha256.Sum256([]byte("data")), sha256.Sum256([]byte("other"))
+	// A status that could not be checked is reported only when nothing else is
+	// wrong.
+	required := &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate)}}
+	report, err := tsp.VerifyToken(parsed.Token, []byte("data"), required)
+	if !errors.Is(err, validate.ErrRevocationUnknown) || report.Trust != tsp.TrustRevocationUnknown {
+		t.Error("not checked:", report.Trust, err)
+	}
+	if _, err := tsp.VerifyToken(parsed.Token, []byte("other"), required); !errors.Is(err, onecrypto.ErrTampered) || errors.Is(err, validate.ErrRevocationUnknown) {
+		t.Error("other data:", err)
+	}
+	if _, err := tsp.VerifyToken(parsed.Token, []byte("data"), &tsp.VerifyOptions{}); !errors.Is(err, validate.ErrNoTrustAnchors) {
+		t.Error("no anchors:", err)
+	}
 	if _, err := tsp.VerifyTokenDigest(parsed.Token, crypto.SHA256, digest[:], o); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +124,7 @@ func TestHoldAfterTheStamp(t *testing.T) {
 	for name, lists := range map[string][]*pkix.CRL{"the newer list": {held}, "with an older one": {older, held}} {
 		for _, scope := range []validate.Scope{validate.RequireNone, validate.RequireAll} {
 			r, err := tsp.Verify(response, q, &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate), CRLs: lists, Revocation: scope}})
-			if err == nil || r.Trust != tsp.Untrusted || r.Path.Revocation != validate.Revoked {
+			if err == nil || r.Trust != tsp.Untrusted || r.Path.Revocation != validate.RevocationRevoked {
 				t.Errorf("%s, scope %d: %v, %v", name, scope, r.Trust, err)
 			}
 		}
@@ -125,7 +138,7 @@ func TestAlgorithmsAtVerification(t *testing.T) {
 	rule := p.Rules[policy.SHA256]
 	rule.ExistingRejectedFrom = time.Now().Add(-12 * time.Hour)
 	p.Rules[policy.SHA256] = rule
-	o := tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate), Policy: p}}
+	o := tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate), AllowUnknownRevocation: true, Policy: p}}
 	if _, err := tsp.Verify(response, q, &o); !errors.Is(err, onecrypto.ErrPolicy) {
 		t.Errorf("judged at the token's own time only: %v", err)
 	}
@@ -144,7 +157,7 @@ func TestKeyUsageOfTheAuthority(t *testing.T) {
 		x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment: false,
 	} {
 		ca, _, response, q := stamp(t, usage)
-		r, err := tsp.Verify(response, q, &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate)}})
+		r, err := tsp.Verify(response, q, &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate), AllowUnknownRevocation: true}})
 		if (err == nil) != want || r.Failed(tsp.RuleCertificate) == want {
 			t.Errorf("key usage %d: %v", usage, err)
 		}
