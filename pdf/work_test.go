@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"encoding/ascii85"
 	"errors"
 	"fmt"
 	"strings"
@@ -95,6 +96,20 @@ func TestReadOnlyChildKeepsItsValue(t *testing.T) {
 	}
 	// A widget that only names its parent inherits from it all the same.
 	refused(t, p, filled(form("/T (total) /Ff 1", ""), ""), "may not be filled", fill)
+	// So does one two parents down, and parents that go round in circles end.
+	deep := func(mid string) []byte {
+		return p.sign(t, objects("",
+			"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R] >>",
+			"<< /T (order) /FT /Tx >>",
+			"<< /Type /Annot /Subtype /Widget /Parent 6 0 R /T (total) /Ff 1 /Rect [72 700 400 750] >>",
+			mid), ades.LevelB, nil)
+	}
+	refused(t, p, filled(deep("<< /T (mid) /Parent 4 0 R >>"), ""), "may not be filled", fill)
+	if res, err := p.verifyUnder(filled(deep("<< /T (mid) /Parent 5 0 R >>"), ""), fill); err != nil {
+		t.Fatal("circle:", err, describeChanges(res))
+	}
 	// A lock that names the child.
 	locked := p.sign(t, objects("",
 		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R] /SigFlags 3 >> >>",
@@ -162,5 +177,63 @@ func TestUnfollowedNames(t *testing.T) {
 		if res == nil || err == nil || !strings.Contains(describeChanges(res), "default resources") {
 			t.Error(name, "let through", err, describeChanges(res))
 		}
+	}
+}
+
+// ascii85Flate encodes content for [/ASCII85Decode /FlateDecode].
+func ascii85Flate(content string) string {
+	var z bytes.Buffer
+	w := zlib.NewWriter(&z)
+	w.Write([]byte(content))
+	w.Close()
+	out := make([]byte, ascii85.MaxEncodedLen(z.Len()))
+	return string(out[:ascii85.Encode(out, z.Bytes())]) + "~>"
+}
+
+// ISO 32000-2 7.4: streams with two filters are ordinary, and many small ones
+// stay well within the work one call may do.
+func TestManyTwoFilterStreams(t *testing.T) {
+	p := newParty(t)
+	const n, filters = 40, "/Filter [/ASCII85Decode /FlateDecode]"
+	var refs []string
+	for i := range n {
+		refs = append(refs, fmt.Sprintf("%d 0 R", 6+2*i))
+	}
+	list := strings.Join(refs, " ")
+	bodies := []string{
+		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [" + list + "] /DR << /Font << /Helv 5 0 R >> >> >> >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [" + list + "] >>",
+		"<< >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+	}
+	for i := range n {
+		bodies = append(bodies,
+			fmt.Sprintf("<< /Type /Annot /Subtype /Widget /FT /Tx /T (f%d) /V (x) /Rect [0 %d 100 %d] /AP << /N %d 0 R >> >>", i, i*15, i*15+12, 7+2*i),
+			stream(filters+" /Type /XObject /Subtype /Form /BBox [0 0 100 12] /Resources << /Font << /F1 5 0 R >> >>",
+				ascii85Flate("BT /F1 12 Tf 0 2 Td (x) Tj ET")))
+	}
+	signed := p.sign(t, objects("", bodies...), ades.LevelB, nil)
+	catalog := lastBody(signed, "1")
+	at := strings.Index(catalog, "/DR")
+	if at < 0 {
+		t.Fatal(catalog)
+	}
+	at += strings.Index(catalog[at:], "/Font")
+	at += strings.Index(catalog[at:], "<<") + 2
+	later := update(signed, "", map[int]string{1: catalog[:at] + " /F9 5 0 R " + catalog[at:]})
+	if res, err := p.verifyUnder(later, pdf.ChangeOptions{}); err != nil || !res.AllValid() {
+		t.Error("form:", err)
+	}
+
+	refs = refs[:0]
+	bodies = []string{"", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>"}
+	for i := range n {
+		refs = append(refs, fmt.Sprintf("%d 0 R", 4+i))
+		bodies = append(bodies, stream(filters, ascii85Flate("not a certificate")))
+	}
+	bodies[0] = "<< /Type /Catalog /Pages 2 0 R /DSS << /Certs [" + strings.Join(refs, " ") + "] >> >>"
+	if res, err := p.verifyUnder(p.sign(t, objects("", bodies...), ades.LevelB, nil), pdf.ChangeOptions{}); res == nil || errors.Is(err, onecrypto.ErrLimit) {
+		t.Error("store:", err)
 	}
 }

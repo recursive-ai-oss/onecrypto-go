@@ -600,7 +600,10 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		}
 		tree = append(tree, entry{state, ref.Number, it.parent, d.Has("V")})
 	}
-	// A widget inherits from the parent it names, listed among its kids or not.
+	// A widget inherits from the parent it names, listed among its kids or not,
+	// and so on up: the chain is followed to the first field of the tree, or to
+	// a value. walked keeps each step from being taken twice, circles included.
+	walked := map[onepdf.Ref]bool{}
 	for _, o := range annots {
 		if !a.step() {
 			return
@@ -611,10 +614,27 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 			}
 		}
 		d := dictOf(resolve(a.s, o))
-		if p, ok := raw(d, "Parent").(onepdf.Ref); ok && !d.Has("V") {
-			if i, ok := position[p.Number]; ok {
-				tree[i].state.blocked = true
+		if d == nil || d.Has("V") {
+			continue
+		}
+		for next := d.Raw("Parent"); next != nil && a.step(); {
+			if p, ok := next.(onepdf.Ref); ok {
+				if i, ok := position[p.Number]; ok {
+					tree[i].state.blocked = true
+					break
+				}
+				if walked[p] {
+					break
+				}
+				walked[p] = true
+				next = resolve(a.s, p)
+				continue
 			}
+			up := dictOf(next)
+			if up == nil || up.Has("V") {
+				break
+			}
+			next = up.Raw("Parent")
 		}
 	}
 	// ISO 32000-2 12.7.4.1: a field without a value of its own has that of its
