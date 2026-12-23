@@ -67,11 +67,26 @@ func (u unattempted) Unwrap() []error { return []error{u.err, ErrKeyUnavailable}
 // see there for what a caller promises by it.
 func Unattempted(err error) error { return unattempted{err} }
 
-// Attempted takes the mark of [Unattempted] off err again, for a step that
-// failed before it began but followed one that had already run.
+// Attempted returns err for a failure that follows an attempt, so that it no
+// longer matches ErrKeyUnavailable, however deep the mark is: an error of a
+// caller's hook may carry it too. It matches everything else err does.
 func Attempted(err error) error {
 	if u, ok := err.(unattempted); ok {
-		return u.err
+		err = u.err
+	}
+	if errors.Is(err, ErrKeyUnavailable) {
+		return attempted{err}
 	}
 	return err
 }
+
+// attempted has no Unwrap method, which would show errors.Is the mark.
+type attempted struct{ err error }
+
+func (a attempted) Error() string { return a.err.Error() }
+
+func (a attempted) Is(target error) bool {
+	return target != ErrKeyUnavailable && errors.Is(a.err, target)
+}
+
+func (a attempted) As(target any) bool { return errors.As(a.err, target) }
