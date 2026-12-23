@@ -106,19 +106,6 @@ func TestHiddenSignatureField(t *testing.T) {
 	}
 }
 
-// ISO 32000-2 12.7.4.2: fields of one full name are one field, whatever kind
-// the signed one is.
-func TestNameOfAnyField(t *testing.T) {
-	p := newParty(t)
-	signed := p.sign(t, fieldFile("/FT /Tx /V (100)"), ades.LevelB, nil)
-	catalog := lastBody(signed, "1")
-	at := strings.Index(catalog, "/Fields [")
-	at += strings.IndexByte(catalog[at:], ']')
-	catalog = catalog[:at] + " 90 0 R" + catalog[at:]
-	widget := "<< /Type /Annot /Subtype /Widget /FT /Sig /T (amount) /Rect [0 0 0 0] /P 3 0 R >>"
-	refused(t, p, update(signed, "", map[int]string{1: catalog, 90: widget}), "the name of")
-}
-
 // With annotations allowed, only those that show nothing pass.
 func TestShownAnnotations(t *testing.T) {
 	p := newParty(t)

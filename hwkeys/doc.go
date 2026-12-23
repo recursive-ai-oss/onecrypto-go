@@ -37,6 +37,8 @@
 // pick one from. A key is closed when done with. No window is allowed unless
 // [OSKeyOptions.AllowPrompt] is set; on macOS that covers the prompts of
 // keychain files, and a smartcard reached through the system may still ask.
+// Finding a key in the user's own macOS keychains, as opposed to a named
+// keychain file ([OSKeyOptions.Keychain]), has not been tested automatically.
 //
 //	key, err := hwkeys.FindOSKey(cert, nil)
 //	// ...

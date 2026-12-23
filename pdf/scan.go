@@ -194,8 +194,8 @@ func (s *scanner) objectDict(offset, number int) bool {
 }
 
 // entry, at the "<<" of a dictionary, returns where the value of key starts and
-// ends. The key must appear exactly once: readers disagree about which of two
-// wins.
+// ends. The key must appear exactly once: a key given twice has no one
+// meaning.
 func (s *scanner) entry(key string) (start, end int, ok bool) {
 	if !s.has("<<") {
 		return 0, 0, false

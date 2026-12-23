@@ -1,10 +1,10 @@
 package pdf
 
 // The comparison of later revisions that onepdf makes, which stands beside the
-// one in changes.go: a change is accepted only when both accept it. It reads
-// what that comparison does not: bytes and cross-reference data that readers
-// take differently, and what a page draws. Of onepdf's verdicts only the
-// coverage and the changes are used; signatures and trust are judged by
+// one in changes.go: a change is accepted only when both accept it. This file
+// also reads bytes and cross-reference data that can be read in more than one
+// way, and what a page draws. Of onepdf's verdicts only the coverage and the
+// changes are used; signatures and trust are judged by
 // package ades.
 
 import (

@@ -77,8 +77,8 @@ type Change struct {
 //
 // A visible signature of a trusted signer is accepted wherever on a page it
 // is, and no option restricts that: whoever the caller trusts can cover the
-// page, and the earlier signatures stay valid. A change must also pass the comparison of
-// onepdf, which refuses some that ISO 32000-2 permits; the options say which.
+// page, and the earlier signatures stay valid. Some changes that ISO 32000-2
+// permits are refused all the same; the options say which.
 type ChangeOptions struct {
 	// AllowFormFilling says that filling in a form is wanted, where the
 	// document's certification and field locks permit it (ISO 32000-2
@@ -616,8 +616,7 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		}
 		state := it.state
 		state.twice = state.twice || twice
-		// A viewer reads what a field inherits from the parent it names
-		// (12.7.4.1). Where that is not the field it is listed under, what
+		// A field inherits from the parent it names (12.7.4.1). Where that is not the field it is listed under, what
 		// it holds is not known here, and it may not be filled.
 		if d.Has("Parent") {
 			p, ok := d.Raw("Parent").(onepdf.Ref)
@@ -1101,8 +1100,8 @@ func analyse(b *budget, opts ChangeOptions, file []byte, s, n *onepdf.Document, 
 		inS: map[int]bool{}, referenced: map[int]bool{}, reached: map[int]bool{}, added: map[int]bool{},
 		names: map[string]bool{},
 	}
-	// What a reader could take differently from the parser used here is not
-	// compared, but refused.
+	// A damaged file, which can be read in more than one way, is refused
+	// rather than compared.
 	revisions := n.Revisions()
 	if slices.ContainsFunc(revisions, func(v onepdf.Revision) bool { return v.XRefOffset() < 0 }) {
 		a.refuse(0, ChangeOther, "the file is damaged, so later changes cannot be ruled out")
@@ -1735,7 +1734,7 @@ func (a *analysis) newWidget(parent int, x onepdf.Object, field bool) {
 	}
 	widget := nameOf(d, "Subtype") == "Widget"
 	signature := nameOf(d, "FT") == "Sig"
-	// Fields of one full name are one field to a viewer (ISO 32000-2 12.7.4.2).
+	// ISO 32000-2 12.7.4.2: fields of one full name are one field.
 	if t, ok := d.Text("T"); ok && widget && !d.Has("Parent") && a.charge(len(t)/64) {
 		name := t.Text()
 		if signed, taken := a.names[name]; taken || len(name) > maxName {
