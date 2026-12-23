@@ -43,6 +43,7 @@ type Subset struct {
 func (d *Document) Canonicalize(s Subset, m Method, budget *int64) ([]byte, error) {
 	c := &canon{set: s, method: m, budget: budget, scope: bindings{m: map[string]string{}}, rendered: bindings{m: map[string]string{}}}
 	if s.Apex == nil {
+		c.reserve(len(d.Source))
 		after := false
 		for _, n := range d.Top {
 			switch {
@@ -70,7 +71,7 @@ func (d *Document) Canonicalize(s Subset, m Method, budget *int64) ([]byte, erro
 				}
 			}
 		}
-		return c.out, nil
+		return c.result(nil), nil
 	}
 	for n := s.Apex; n != nil; n = n.Parent {
 		if s.Exclude[n] {
@@ -86,13 +87,32 @@ func (d *Document) Canonicalize(s Subset, m Method, budget *int64) ([]byte, erro
 			c.scope.set(ns.Prefix, ns.URI)
 		}
 	}
+	c.reserve(s.Apex.End - s.Apex.Start)
 	if err := c.tree(s.Apex); err != nil {
 		return nil, err
 	}
-	if c.out == nil {
-		c.out = []byte{}
+	return c.result([]byte{}), nil
+}
+
+// maxReserve bounds the room set aside for output before it is written.
+const maxReserve = 64 << 10
+
+// reserve makes room for about as many octets as the source has, which the
+// canonical form of a part seldom exceeds.
+func (c *canon) reserve(source int) {
+	c.out = make([]byte, 0, min(source+source/8+64, maxReserve))
+}
+
+// result is the output, or empty when there is none. A subset can be much
+// smaller than its source, and callers keep what they get.
+func (c *canon) result(empty []byte) []byte {
+	switch {
+	case len(c.out) == 0:
+		return empty
+	case cap(c.out) > 2*len(c.out)+512:
+		return slices.Clone(c.out)
 	}
-	return c.out, nil
+	return c.out
 }
 
 // bindings maps prefixes to namespace names, with a log to leave scopes.
@@ -128,6 +148,10 @@ type canon struct {
 	// scope holds the namespaces in scope; rendered those in scope at the
 	// nearest written ancestor, as far as they have been written.
 	scope, rendered bindings
+	// stack, prefixes and sorted are reused from one element to the next.
+	stack    []frame
+	prefixes []string
+	sorted   []*Attr
 }
 
 func (c *canon) charge() error {
@@ -149,7 +173,8 @@ type frame struct {
 
 // tree writes an element and what is below it.
 func (c *canon) tree(root *Node) error {
-	var stack []frame
+	stack := c.stack[:0]
+	defer func() { c.stack = stack }()
 	enter := func(n *Node, parentWritten bool) error {
 		f := frame{n: n, scopeMark: len(c.scope.log), renderedMark: len(c.rendered.log)}
 		for _, ns := range n.NS {
@@ -170,7 +195,7 @@ func (c *canon) tree(root *Node) error {
 		if f.next == len(f.n.Children) {
 			if f.written {
 				c.out = append(c.out, "</"...)
-				c.out = append(c.out, f.n.QName()...)
+				c.name(f.n.Prefix, f.n.Local)
 				c.out = append(c.out, '>')
 			}
 			c.scope.restore(f.scopeMark)
@@ -229,9 +254,9 @@ func (c *canon) leaf(n *Node) {
 // written.
 func (c *canon) startTag(n *Node, orphan bool) {
 	c.out = append(c.out, '<')
-	c.out = append(c.out, n.QName()...)
+	c.name(n.Prefix, n.Local)
 
-	var prefixes []string
+	prefixes := c.prefixes[:0]
 	switch {
 	case c.method.Algorithm == Exclusive:
 		// Exclusive section 3: the prefixes the element visibly utilizes, and
@@ -278,26 +303,28 @@ func (c *canon) startTag(n *Node, orphan bool) {
 		}
 		c.rendered.set(p, uri)
 		if p == "" {
-			c.attribute("xmlns", uri)
+			c.attribute("", "xmlns", uri)
 		} else {
-			c.attribute("xmlns:"+p, uri)
+			c.attribute("xmlns", p, uri)
 		}
 	}
+	c.prefixes = prefixes
 
 	attrs := n.Attrs
 	if orphan && n.Parent != nil && c.method.Algorithm != Exclusive {
 		attrs = c.inherit(n)
 	}
-	sorted := make([]*Attr, len(attrs))
+	sorted := c.sorted[:0]
 	for i := range attrs {
-		sorted[i] = &attrs[i]
+		sorted = append(sorted, &attrs[i])
 	}
+	c.sorted = sorted
 	// Canonical XML 1.0 section 2.2: by namespace name, then local name.
 	slices.SortFunc(sorted, func(a, b *Attr) int {
 		return cmp.Or(strings.Compare(a.Space, b.Space), strings.Compare(a.Local, b.Local))
 	})
 	for _, a := range sorted {
-		c.attribute(qname(a.Prefix, a.Local), a.Value)
+		c.attribute(a.Prefix, a.Local, a.Value)
 	}
 	c.out = append(c.out, '>')
 }
@@ -371,9 +398,17 @@ func xmlBase(n *Node) (string, bool) {
 	return "", false
 }
 
-func (c *canon) attribute(name, value string) {
+// name writes a qualified name.
+func (c *canon) name(prefix, local string) {
+	if prefix != "" {
+		c.out = append(append(c.out, prefix...), ':')
+	}
+	c.out = append(c.out, local...)
+}
+
+func (c *canon) attribute(prefix, local, value string) {
 	c.out = append(c.out, ' ')
-	c.out = append(c.out, name...)
+	c.name(prefix, local)
 	c.out = append(c.out, `="`...)
 	c.out = escapeAttr(c.out, value)
 	c.out = append(c.out, '"')
