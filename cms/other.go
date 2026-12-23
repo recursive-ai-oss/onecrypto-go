@@ -301,7 +301,7 @@ func digesting(content io.Reader, opts *DigestOptions) (*encapsulation, error) {
 	if !writableDigest(h) {
 		return nil, errs.New(errs.ErrPolicy, "cms: this digest is not written")
 	}
-	if err := o.Policy.Check(hashAlgorithm(h), policy.Sign, time.Time{}).Err(); err != nil {
+	if err := o.Policy.Check(hashAlgorithm(h), policy.UseSign, time.Time{}).Err(); err != nil {
 		return nil, err
 	}
 	c := &encapsulation{outer: OIDDigestedData, contentType: contentTypeOr(o.ContentType), detached: o.Detached}
@@ -393,7 +393,7 @@ func verifyDigest(w io.Writer, msg, detached io.Reader, p *policy.Policy) (*Dige
 	if !ok {
 		return nil, unsupported("digest algorithm " + r.algorithm.Algorithm.String())
 	}
-	decision := p.Check(hashAlgorithm(h), policy.Verify, time.Time{})
+	decision := p.Check(hashAlgorithm(h), policy.UseVerify, time.Time{})
 	if err := decision.Err(); err != nil {
 		return nil, err
 	}

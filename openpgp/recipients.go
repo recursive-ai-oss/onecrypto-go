@@ -63,7 +63,7 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 		}
 		pub, err := writableRecipient(k.Public)
 		if err == nil {
-			err = checkKey(o.Policy, pub, policy.Encrypt, o.Time).Err()
+			err = checkKey(o.Policy, pub, policy.UseEncrypt, o.Time).Err()
 		}
 		if err == nil && k.Public.Version == 5 && o.Format != FormatLibrePGP {
 			err = errLibrePGPKey
@@ -151,7 +151,7 @@ func cipherName(c packet.CipherAlgorithm, aead bool) policy.Algorithm {
 // every implementation reads (RFC 9580 9.3).
 func chooseCipher(list []*recipient, aead bool, o *EncryptOptions) (packet.CipherAlgorithm, packet.AEADAlgorithm, error) {
 	allowed := func(c packet.CipherAlgorithm) bool {
-		return o.Policy.Check(cipherName(c, aead), policy.Encrypt, o.Time).Err() == nil
+		return o.Policy.Check(cipherName(c, aead), policy.UseEncrypt, o.Time).Err() == nil
 	}
 	c, mode := o.Cipher, o.AEAD
 	if c != 0 && !isModern(c) {
@@ -188,7 +188,7 @@ func chooseCipher(list []*recipient, aead bool, o *EncryptOptions) (packet.Ciphe
 			return 0, 0, errs.New(errs.ErrPolicy, "openpgp: the policy allows no cipher that every recipient reads")
 		}
 	} else if !allowed(c) {
-		return 0, 0, o.Policy.Check(cipherName(c, aead), policy.Encrypt, o.Time).Err()
+		return 0, 0, o.Policy.Check(cipherName(c, aead), policy.UseEncrypt, o.Time).Err()
 	}
 	if aead && mode == 0 {
 		mode = packet.OCB // RFC 9580 9.6: the mode every reader has

@@ -161,8 +161,8 @@ func TestRIPEMD160(t *testing.T) {
 	}
 }
 
-// openssl runs the command line tool on input, skipping the test without it.
-func openssl(t *testing.T, input []byte, args ...string) []byte {
+// opensslPipe runs the command line tool on input, skipping the test without it.
+func opensslPipe(t *testing.T, input []byte, args ...string) []byte {
 	t.Helper()
 	if _, err := exec.LookPath("openssl"); err != nil {
 		t.Skip("openssl not found")
@@ -202,7 +202,7 @@ func TestOpenSSLCiphers(t *testing.T) {
 				block := must[legacy.Cipher](t)(c.new(key))
 				iv, plain := random(r, block.BlockSize()), random(r, 40*block.BlockSize())
 				for _, mode := range []string{"cbc", "cfb"} {
-					ct := openssl(t, plain, "enc", "-"+c.name+"-"+mode, "-nopad",
+					ct := opensslPipe(t, plain, "enc", "-"+c.name+"-"+mode, "-nopad",
 						"-K", hex.EncodeToString(key), "-iv", hex.EncodeToString(iv),
 						"-provider", "default", "-provider", "legacy")
 					got := make([]byte, len(ct))

@@ -27,18 +27,18 @@ func TestPolicyDecidesPKCS1v15(t *testing.T) {
 	// A policy that reads CBC and not PKCS #1 v1.5 refuses both messages for
 	// the key transport.
 	noV15 := policy.Standard()
-	noV15.Rules[policy.RSAPKCS1v15] = policy.Rule{Reason: "test"}
+	noV15.Rules[policy.RSAPKCS1v15Encryption] = policy.Rule{Reason: "test"}
 	noV15.FIPS = false
 	for _, name := range []string{"rsa-v15-aes-256-cbc", "rsa-v15-aes-256-gcm"} {
 		_, _, err := cms.DecryptBytes(read(t, "encrypted/"+name+".der"), []cms.RecipientKey{recipientKey(t, "rsa")}, &cms.DecryptOptions{AllowUnauthenticated: true, Policy: noV15})
 		var refused *policy.Error
-		if !errors.As(err, &refused) || refused.Decision.Algorithm != policy.RSAPKCS1v15 {
+		if !errors.As(err, &refused) || refused.Decision.Algorithm != policy.RSAPKCS1v15Encryption {
 			t.Error(name, err)
 		}
 	}
 
 	key := []cms.RecipientKey{recipientKey(t, "rsa")}
-	flagged := func(d policy.Decision) bool { return d.Algorithm == policy.RSAPKCS1v15 }
+	flagged := func(d policy.Decision) bool { return d.Algorithm == policy.RSAPKCS1v15Encryption }
 	for _, name := range []string{"rsa-v15-aes-256-cbc", "rsa-v15-aes-256-gcm"} {
 		_, res, err := cms.DecryptBytes(read(t, "encrypted/"+name+".der"), key, cbc)
 		if err != nil || !slices.ContainsFunc(res.Warnings, flagged) {
@@ -84,7 +84,7 @@ func refusesPKCS1v15(t *testing.T, name string, p *policy.Policy) {
 			continue
 		}
 		// Strict and CNSA2 refuse CBC content before they look at the recipient.
-		if (p.FIPS || msg == "rsa-v15-aes-256-gcm") && refused.Decision.Algorithm != policy.RSAPKCS1v15 {
+		if (p.FIPS || msg == "rsa-v15-aes-256-gcm") && refused.Decision.Algorithm != policy.RSAPKCS1v15Encryption {
 			t.Error(name, msg, err)
 		}
 	}

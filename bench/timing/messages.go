@@ -56,7 +56,7 @@ func cmsMessage(cipher policy.Algorithm) (msg []byte, at int) {
 func cmsTargets(name string, cipher, shorter policy.Algorithm, want outcome) []target {
 	open := func(msg []byte) error {
 		r := recipient()
-		_, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{Certificate: r.cert, Key: r.key}}, nil)
+		_, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{Certificate: r.cert, Key: r.key}}, &cms.DecryptOptions{AllowUnauthenticated: true})
 		return err
 	}
 	make2 := func(donor policy.Algorithm) func() func(int) sample {

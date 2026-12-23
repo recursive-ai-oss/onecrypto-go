@@ -62,15 +62,15 @@ func (c *Certificate) junkAmong(p *policy.Policy, now time.Time) map[*packet.Sig
 	}
 	switch k := pub.(type) {
 	case *dsa.PublicKey:
-		if p.Check(policy.DSA, policy.Verify, now).Err() != nil {
+		if p.Check(policy.DSA, policy.UseVerify, now).Err() != nil {
 			return nil
 		}
 	case *rsa.PublicKey:
-		if k.N.BitLen() > maxJudgedRSABits || k.E > maxMarkedRSAExponent || checkKey(p, pub, policy.Verify, now).Err() != nil {
+		if k.N.BitLen() > maxJudgedRSABits || k.E > maxMarkedRSAExponent || checkKey(p, pub, policy.UseVerify, now).Err() != nil {
 			return nil
 		}
 	default:
-		if checkKey(p, pub, policy.Verify, now).Err() != nil {
+		if checkKey(p, pub, policy.UseVerify, now).Err() != nil {
 			return nil
 		}
 	}

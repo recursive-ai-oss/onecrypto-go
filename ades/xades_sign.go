@@ -309,7 +309,7 @@ func prepare(data []byte, plan signingPlan) (*xmldsig.Prepared, error) {
 	if digestURI(hash) == "" || !hash.Available() {
 		return nil, unsupported("digest algorithm not supported")
 	}
-	if err := o.Policy.Check(policy.HashAlgorithm(hash), policy.Sign, time.Time{}).Err(); err != nil {
+	if err := o.Policy.Check(policy.HashAlgorithm(hash), policy.UseSign, time.Time{}).Err(); err != nil {
 		return nil, err
 	}
 

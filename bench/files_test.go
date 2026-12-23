@@ -102,7 +102,7 @@ func minisignLibs() []minisignLib {
 			ours,
 			func(m []byte) ([]byte, error) { return minisign.Sign(bytes.NewReader(m), key, nil) },
 			func(m, s []byte) error {
-				_, err := minisign.Verify(bytes.NewReader(m), s, public, nil)
+				_, err := minisign.Verify(s, bytes.NewReader(m), public, nil)
 				return err
 			},
 		},

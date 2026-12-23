@@ -154,7 +154,7 @@ func writableKey(k *packet.PublicKey, p *policy.Policy, at time.Time) (crypto.Pu
 	if err != nil {
 		return nil, err
 	}
-	return pub, checkKey(p, pub, policy.Sign, at).Err()
+	return pub, checkKey(p, pub, policy.UseSign, at).Err()
 }
 
 // minDigestSize is the shortest digest a new signature of the key may use
@@ -220,7 +220,7 @@ func signingKey(s Signer, at time.Time, p *policy.Policy, revokers Keyring) (*si
 	if err != nil {
 		return nil, err
 	}
-	if err := p.Check(name, policy.Sign, at).Err(); err != nil {
+	if err := p.Check(name, policy.UseSign, at).Err(); err != nil {
 		return nil, err
 	}
 	// RSA takes any of them; the others a digest of their strength.
@@ -242,7 +242,7 @@ func recipientDigest(s *signing, list []*recipient, p *policy.Policy, at time.Ti
 		switch a := packet.HashAlgorithm(id); a {
 		case packet.SHA256, packet.SHA384, packet.SHA512:
 			h, _ := hashFor(a)
-			if h.id.Size() >= minDigestSize(pub) && p.Check(h.name, policy.Sign, at).Err() == nil &&
+			if h.id.Size() >= minDigestSize(pub) && p.Check(h.name, policy.UseSign, at).Err() == nil &&
 				!slices.ContainsFunc(list, func(r *recipient) bool { return !slices.Contains(r.hashes, id) }) {
 				return h.id, a
 			}

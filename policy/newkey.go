@@ -33,7 +33,7 @@ func (p *Policy) NewSigningKey() (crypto.Signer, error) {
 		p = standard
 	}
 	alg := p.NewSignature
-	if err := p.newKey(alg, Sign); err != nil {
+	if err := p.newKey(alg, UseSign); err != nil {
 		return nil, err
 	}
 	switch alg {
@@ -65,7 +65,7 @@ func (p *Policy) NewDecryptionKey() (crypto.PrivateKey, error) {
 		p = standard
 	}
 	alg := p.NewKEM
-	if err := p.newKey(alg, Encrypt); err != nil {
+	if err := p.newKey(alg, UseEncrypt); err != nil {
 		return nil, err
 	}
 	switch alg {

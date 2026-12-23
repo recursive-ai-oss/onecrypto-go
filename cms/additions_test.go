@@ -67,7 +67,7 @@ func TestOAEPSHA1WhenAsked(t *testing.T) {
 	}
 	open(t, msg, []byte("old reader"), k)
 	opensslDecrypts(t, msg, []byte("old reader"), []string{"-inkey", "testdata/encrypted/rsa.key", "-keyform", "DER"})
-	if d := policy.Standard().Check(policy.RSAOAEPSHA1, policy.Encrypt, time.Time{}); d.Verdict != policy.Flagged {
+	if d := policy.Standard().Check(policy.RSAOAEPSHA1, policy.UseEncrypt, time.Time{}); d.Verdict != policy.Flagged {
 		t.Error(d)
 	}
 }

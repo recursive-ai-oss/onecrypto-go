@@ -87,7 +87,7 @@ func ExampleCheckSignatureAlgorithm() {
 		return
 	}
 	alg := pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 3, 101, 112}}
-	d, err := pkix.CheckSignatureAlgorithm(policy.CNSA2(), alg, key, policy.Verify, time.Time{})
+	d, err := pkix.CheckSignatureAlgorithm(policy.CNSA2(), alg, key, policy.UseVerify, time.Time{})
 	fmt.Println(d.Verdict, err)
 	// Output: flagged <nil>
 }

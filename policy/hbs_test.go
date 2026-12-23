@@ -21,10 +21,10 @@ func TestHashBasedKeys(t *testing.T) {
 	}
 	for _, key := range keys {
 		alg := policy.KeyAlgorithm(key)
-		if d := policy.Standard().CheckKey(key, policy.Verify, time.Time{}); d.Verdict != policy.Accepted {
+		if d := policy.Standard().CheckKey(key, policy.UseVerify, time.Time{}); d.Verdict != policy.Accepted {
 			t.Errorf("%T %q: %v", key, alg, d.Err())
 		}
-		if d := policy.CNSA2().CheckKey(key, policy.Sign, time.Time{}); d.Verdict != policy.Rejected {
+		if d := policy.CNSA2().CheckKey(key, policy.UseSign, time.Time{}); d.Verdict != policy.Rejected {
 			t.Errorf("CNSA2 signs with %q", alg)
 		}
 	}

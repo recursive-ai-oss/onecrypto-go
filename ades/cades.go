@@ -452,7 +452,7 @@ func (c *cadesExam) archiveStamp(token []byte, indexes map[*stamp]*atsIndex) *st
 		if err != nil {
 			return err
 		}
-		d := c.opts.Policy.Check(policy.HashAlgorithm(x.hash), policy.Verify, proof)
+		d := c.opts.Policy.Check(policy.HashAlgorithm(x.hash), policy.UseVerify, proof)
 		s.result.Warnings = nil
 		if d.Verdict == policy.Flagged {
 			s.result.Warnings = []policy.Decision{d}

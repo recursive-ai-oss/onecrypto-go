@@ -254,7 +254,7 @@ func (s *Signature) check(message io.Reader, namespace string, p *policy.Policy,
 		p = policy.Standard()
 	}
 	key := s.PublicKey.Key()
-	if err := p.CheckKey(key, policy.Verify, at).Err(); err != nil {
+	if err := p.CheckKey(key, policy.UseVerify, at).Err(); err != nil {
 		return err
 	}
 	data, err := signedData(message, s.Namespace, s.Reserved, s.HashAlgorithm)
@@ -349,7 +349,7 @@ func Sign(message io.Reader, signer crypto.Signer, namespace string, opts *SignO
 	if p == nil {
 		p = policy.Standard()
 	}
-	if err := p.CheckKey(public, policy.Sign, time.Now()).Err(); err != nil {
+	if err := p.CheckKey(public, policy.UseSign, time.Now()).Err(); err != nil {
 		return nil, err
 	}
 	keyBlob := pub.Blob

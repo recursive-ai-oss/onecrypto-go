@@ -214,7 +214,7 @@ type VerifyOptions struct {
 	// Time is when the algorithms are judged. Zero means now.
 	Time time.Time
 	// PKI judges the algorithms as those of a certificate authority
-	// (policy.VerifyPKI), for a signature on a certificate or on revocation
+	// (policy.UseVerifyPKI), for a signature on a certificate or on revocation
 	// data: policy.Standard then rejects SHA-1 from 2017 on. Without it, SHA-1
 	// is judged as on any existing data, which policy.Standard flags and still
 	// accepts.
@@ -249,9 +249,9 @@ func (p PublicKeyInfo) Verify(alg AlgorithmIdentifier, signed, signature []byte,
 	if opts != nil {
 		o = *opts
 	}
-	use := policy.Verify
+	use := policy.UseVerify
 	if o.PKI {
-		use = policy.VerifyPKI
+		use = policy.UseVerifyPKI
 	}
 	s, err := schemeOf(alg)
 	if err != nil {

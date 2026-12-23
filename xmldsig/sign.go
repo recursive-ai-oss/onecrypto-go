@@ -317,7 +317,7 @@ func (w *writer) reference(r SignReference, h crypto.Hash, p *policy.Policy) err
 	if uri == "" {
 		return unsupported("digest algorithm not supported")
 	}
-	if err := p.Check(policy.HashAlgorithm(h), policy.Sign, time.Time{}).Err(); err != nil {
+	if err := p.Check(policy.HashAlgorithm(h), policy.UseSign, time.Time{}).Err(); err != nil {
 		return err
 	}
 	w.b = append(w.b, "<"+w.prefix+"Reference"...)
@@ -375,11 +375,11 @@ func Prepare(d *Document, signer Signer, opts *SignOptions) (*Prepared, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := o.Policy.CheckKey(pub, policy.Sign, time.Time{}).Err(); err != nil {
+	if err := o.Policy.CheckKey(pub, policy.UseSign, time.Time{}).Err(); err != nil {
 		return nil, err
 	}
 	if !s.eddsa() {
-		if err := o.Policy.Check(policy.HashAlgorithm(s.hash), policy.Sign, time.Time{}).Err(); err != nil {
+		if err := o.Policy.Check(policy.HashAlgorithm(s.hash), policy.UseSign, time.Time{}).Err(); err != nil {
 			return nil, err
 		}
 	}

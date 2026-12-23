@@ -41,7 +41,7 @@ func signOurs(b *testing.B, name string, newKey func() crypto.Signer, msg []byte
 // copy of their unused key stands for theirs at its first leaf.
 func newLMS() *lms.PrivateKey {
 	params := lms.Params{Type: lms.SHA256_M32_H10, OTS: lms.SHA256_N32_W8}
-	return must(lms.NewPrivateKey(params, data(32), data(16), lms.NewMemoryStore(0)))
+	return must(lms.NewPrivateKey(params, data(32), data(16), lms.NewVolatileStore(0)))
 }
 
 func lmsSides() (mine *lms.PrivateKey, theirs tlms.LmsPrivateKey) {
@@ -104,7 +104,7 @@ func BenchmarkLMS(b *testing.B) {
 // held in a file, and records each use there; ours signs here with a store in
 // memory. The signing row is therefore not like for like by one durable write.
 func newXMSS() *xmss.PrivateKey {
-	return must(xmss.GenerateKey(nil, xmss.SHA2_10_256, lms.NewMemoryStore(0)))
+	return must(xmss.GenerateKey(nil, xmss.SHA2_10_256, lms.NewVolatileStore(0)))
 }
 
 func xmssSides(tb testing.TB) (mine *xmss.PrivateKey, theirs *xmssmt.PrivateKey, theirPublic *xmssmt.PublicKey) {

@@ -102,7 +102,7 @@ func (v *standardValidator) token(data []byte, covered stamped, at time.Time) (*
 	if t.signer == nil {
 		return nil, unsupported("certificate of the time-stamp not readable")
 	}
-	if err := v.opts.Policy.Check(policy.HashAlgorithm(hash), policy.Verify, at).Err(); err != nil {
+	if err := v.opts.Policy.Check(policy.HashAlgorithm(hash), policy.UseVerify, at).Err(); err != nil {
 		return t, err
 	}
 	if subtle.ConstantTimeCompare(sum, report.Info.Digest) != 1 {

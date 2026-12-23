@@ -149,11 +149,11 @@ func prepare(pub crypto.PublicKey, scheme SignatureScheme, input SigningInput, t
 	if err := scheme.writable(); err != nil {
 		return nil, err
 	}
-	if err := o.Policy.CheckKey(k, policy.Sign, time.Time{}).Err(); err != nil {
+	if err := o.Policy.CheckKey(k, policy.UseSign, time.Time{}).Err(); err != nil {
 		return nil, err
 	}
 	if scheme.Hash != 0 {
-		if err := o.Policy.Check(policy.HashAlgorithm(scheme.Hash), policy.Sign, time.Time{}).Err(); err != nil {
+		if err := o.Policy.Check(policy.HashAlgorithm(scheme.Hash), policy.UseSign, time.Time{}).Err(); err != nil {
 			return nil, err
 		}
 	}

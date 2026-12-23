@@ -251,9 +251,9 @@ func (a *Authority) template(r *IssueRequest) (*CertificateTemplate, error) {
 	if err != nil {
 		return nil, err
 	}
-	use := policy.Sign
+	use := policy.UseSign
 	if t := key.KeyType(); t == KeyX25519 || t == KeyX448 || t == KeyRSAOAEP {
-		use = policy.Encrypt
+		use = policy.UseEncrypt
 	}
 	if err := a.options.Signature.Policy.CheckKey(pub, use, timeZero).Err(); err != nil {
 		return nil, err

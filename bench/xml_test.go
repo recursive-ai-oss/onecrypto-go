@@ -53,7 +53,7 @@ func xmlLibs() []xmlLib {
 					&xmldsig.SignOptions{CanonicalizationMethod: "http://www.w3.org/2001/10/xml-exc-c14n#"})
 			},
 			func(signed []byte) error {
-				_, err := xmldsig.Verify(signed, &xmldsig.VerifyOptions{Roots: []*x509.Certificate{id.cert}})
+				_, err := xmldsig.Verify(signed, &xmldsig.VerifyOptions{Roots: []*x509.Certificate{id.cert}, AllowUnknownRevocation: true})
 				return err
 			},
 		},
@@ -144,7 +144,7 @@ func adesLibs(format dss.Format) []adesLib {
 			return ades.SignCAdES(context.Background(), content, cms.Signer{Key: id.key, Certificate: id.cert}, nil)
 		},
 		verify: func(signed []byte) error {
-			options := &ades.VerifyOptions{Roots: []*x509.Certificate{id.cert}}
+			options := &ades.VerifyOptions{Roots: []*x509.Certificate{id.cert}, AllowUnknownRevocation: true}
 			if format == dss.FormatXAdES {
 				_, err := ades.VerifyXAdES(signed, options)
 				return err

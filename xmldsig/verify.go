@@ -569,7 +569,7 @@ func (v *verifier) signature(index int, n *xmltree.Node) *Signature {
 		if e := v.checkReference(ref); e != nil {
 			return reject(i, e)
 		}
-		decision := v.policy.Check(policy.HashAlgorithm(ref.hash), policy.Verify, v.at)
+		decision := v.policy.Check(policy.HashAlgorithm(ref.hash), policy.UseVerify, v.at)
 		r.References[i].DigestAlgorithm = decision.Algorithm
 		if err := decision.Err(); err != nil {
 			return reject(i, &ruleError{"policy", "policy", err})
@@ -577,7 +577,7 @@ func (v *verifier) signature(index int, n *xmltree.Node) *Signature {
 		v.warn(r, decision)
 	}
 	if !s.scheme.eddsa() {
-		decision := v.policy.Check(policy.HashAlgorithm(s.scheme.hash), policy.Verify, v.at)
+		decision := v.policy.Check(policy.HashAlgorithm(s.scheme.hash), policy.UseVerify, v.at)
 		if err := decision.Err(); err != nil {
 			return reject(-1, &ruleError{"policy", "policy", err})
 		}
@@ -733,7 +733,7 @@ func (v *verifier) manifests(index int, r *Signature, sig *xmltree.Node) *ruleEr
 				pe = v.checkReference(ref)
 			}
 			if pe == nil {
-				decision := v.policy.Check(policy.HashAlgorithm(ref.hash), policy.Verify, v.at)
+				decision := v.policy.Check(policy.HashAlgorithm(ref.hash), policy.UseVerify, v.at)
 				entry.DigestAlgorithm = decision.Algorithm
 				if err := decision.Err(); err != nil {
 					pe = &ruleError{"policy", "policy", err}
@@ -777,7 +777,7 @@ func (v *verifier) checkValue(s scheme, signed, value []byte, key crypto.PublicK
 	if !fits {
 		return none, &ruleError{rule, clause, errs.New(errs.ErrWrongKey, "xmldsig: the key does not fit the signature algorithm")}
 	}
-	decision := v.policy.CheckKey(key, policy.Verify, v.at)
+	decision := v.policy.CheckKey(key, policy.UseVerify, v.at)
 	if err := decision.Err(); err != nil {
 		return none, &ruleError{"policy", "policy", err}
 	}

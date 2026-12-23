@@ -68,7 +68,7 @@ type Recipient struct {
 	// be made to decrypt the content key for an attacker (Bleichenbacher's
 	// attack), and RFC 8017 7.2 keeps it only for old applications. It is
 	// never used unless set here, the certificate must hold an RSA key, and
-	// OAEPHash must be zero. The policy judges it as policy.RSAPKCS1v15, which
+	// OAEPHash must be zero. The policy judges it as policy.RSAPKCS1v15Encryption, which
 	// policy.Strict rejects.
 	PKCS1v15 bool
 }
@@ -153,7 +153,7 @@ func (e *encryption) read(n int) ([]byte, error) {
 
 // allow judges an algorithm for new data.
 func (e *encryption) allow(a policy.Algorithm) error {
-	return e.policy.Check(a, policy.Encrypt, time.Time{}).Err()
+	return e.policy.Check(a, policy.UseEncrypt, time.Time{}).Err()
 }
 
 // setCipher chooses and judges the content cipher.
@@ -314,7 +314,7 @@ func (e *encryption) certificateRecipient(b *der.Builder, r *Recipient, key []by
 	if err != nil {
 		return 0, err
 	}
-	if err := e.policy.CheckKey(pub, policy.Encrypt, time.Time{}).Err(); err != nil {
+	if err := e.policy.CheckKey(pub, policy.UseEncrypt, time.Time{}).Err(); err != nil {
 		return 0, err
 	}
 	ski, hasSKI := c.SubjectKeyID()
@@ -445,7 +445,7 @@ func (e *encryption) pkcs1v15Recipient(b *der.Builder, r *Recipient, pub *rsa.Pu
 	if r.OAEPHash != 0 {
 		return 0, errs.New(errs.ErrFormat, "cms: OAEPHash does not apply to PKCS #1 v1.5 key transport")
 	}
-	if err := e.allow(policy.RSAPKCS1v15); err != nil {
+	if err := e.allow(policy.RSAPKCS1v15Encryption); err != nil {
 		return 0, err
 	}
 	encrypted, err := rsa.EncryptPKCS1v15(e.random, pub, key)
