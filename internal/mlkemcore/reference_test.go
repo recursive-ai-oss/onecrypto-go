@@ -3,6 +3,7 @@ package mlkemcore
 import (
 	"bytes"
 	"math/rand/v2"
+	"reflect"
 	"testing"
 )
 
@@ -179,6 +180,18 @@ func TestPackingAgainstReference(t *testing.T) {
 			if got != want || got != p {
 				t.Fatalf("d=%d: unpack of polynomial %d differs", d, i)
 			}
+		}
+	}
+}
+
+// The public half of a private key stands for the encapsulation key without
+// being parsed again, so the two must be the same.
+func TestPublicHalfEqualsParsedKey(t *testing.T) {
+	for _, p := range []Params{P512, P768, P1024} {
+		sk := NewPrivateKey(p, make([]byte, SeedSize))
+		parsed, ok := ParsePublicKey(p, sk.PublicKey().Bytes())
+		if !ok || !reflect.DeepEqual(parsed, sk.PublicKey()) {
+			t.Fatalf("k=%d: the parsed key differs", p.K)
 		}
 	}
 }

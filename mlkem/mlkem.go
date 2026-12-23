@@ -163,15 +163,11 @@ func NewDecapsulationKey(params *Parameters, seed []byte) (*DecapsulationKey, er
 	if err := params.check(); err != nil {
 		return nil, err
 	}
-	b, enc, ok := mlkembackend.NewDecapsulator(params.core, seed)
+	b, e, enc, ok := mlkembackend.NewDecapsulator(params.core, seed)
 	if !ok {
 		return nil, errSeed
 	}
-	ek, err := NewEncapsulationKey(params, enc)
-	if err != nil {
-		return nil, err
-	}
-	return &DecapsulationKey{ek, bytes.Clone(seed), b}, nil
+	return &DecapsulationKey{&EncapsulationKey{params, enc, e}, bytes.Clone(seed), b}, nil
 }
 
 // NewDecapsulationKeyFromExpanded parses the expanded decapsulation key
@@ -187,10 +183,7 @@ func NewDecapsulationKeyFromExpanded(params *Parameters, expanded []byte) (*Deca
 	if !ok {
 		return nil, errDecapsulationKey
 	}
-	ek, err := NewEncapsulationKey(params, k.PublicKey().Bytes())
-	if err != nil {
-		return nil, err
-	}
+	ek := &EncapsulationKey{params, k.PublicKey().Bytes(), mlkembackend.Public(k)}
 	return &DecapsulationKey{ek: ek, backend: mlkembackend.Expanded{Key: k}}, nil
 }
 
