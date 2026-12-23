@@ -116,10 +116,9 @@ func (v *verifier) validate(c *pkix.Certificate) *validate.Report {
 func (v *verifier) checkChain(r *SignerResult) {
 	r.Chain, r.Chains, r.ChainError = ChainNotChecked, nil, nil
 	r.Revocation, r.PathReport = RevocationUnknown, nil
-	if err := v.keyUsage(r.PKIXCertificate); err != nil {
-		r.Chain, r.ChainError = ChainUntrusted, err
-		return
-	}
+	// A certificate that may not sign is refused below, but its path is built
+	// all the same: a revocation must be reported whatever else is wrong.
+	unfit := v.keyUsage(r.PKIXCertificate)
 	report := v.validate(r.PKIXCertificate)
 	r.PathReport = report
 	switch report.Revocation {
@@ -127,6 +126,10 @@ func (v *verifier) checkChain(r *SignerResult) {
 		r.Revocation = RevocationGood
 	case validate.RevocationRevoked:
 		r.Revocation = RevocationRevoked
+	}
+	if unfit != nil {
+		r.Chain, r.ChainError = ChainUntrusted, unfit
+		return
 	}
 	if err := report.Err(); err != nil {
 		r.Chain = ChainUntrusted

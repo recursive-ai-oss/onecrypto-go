@@ -70,8 +70,8 @@ func Validate(c *pkix.Certificate, o *validate.Options, usages []x509.ExtKeyUsag
 		report, _ := validate.Validate(c, o)
 		return report
 	}
-	// No usage asked for is one known here: nothing can be trusted.
-	best, rank := &validate.Report{}, 0
+	var best *validate.Report
+	rank := 0
 	for _, u := range usages {
 		oid, ok := usageOIDs[u]
 		if !ok {
@@ -91,5 +91,21 @@ func Validate(c *pkix.Certificate, o *validate.Options, usages []x509.ExtKeyUsag
 			best, rank = report, next
 		}
 	}
+	if best == nil {
+		return noPurpose(c, o)
+	}
 	return best
+}
+
+// noPurpose is the report when no usage asked for is one known here: nothing
+// can be trusted, but the path is built so that a revocation is still reported.
+func noPurpose(c *pkix.Certificate, o *validate.Options) *validate.Report {
+	found, _ := validate.Validate(c, o)
+	return &validate.Report{
+		Chain: found.Chain, Revocation: found.Revocation, Time: found.Time,
+		Findings: []validate.Finding{{
+			Rule: validate.RuleExtKeyUsage, Outcome: validate.Failed,
+			Reason: "no purpose asked for is known", Reference: "RFC 5280 4.2.1.12",
+		}},
+	}
 }

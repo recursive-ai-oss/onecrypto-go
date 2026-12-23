@@ -562,6 +562,11 @@ func (a *attempt) better(b *attempt) bool {
 	if x, y := a.rank(), b.rank(); x != y {
 		return x > y
 	}
+	// Of two failing paths, one on which the target is known to be revoked
+	// must not give way to one that does not know.
+	if x, y := a.targetRevoked(), b.targetRevoked(); x != y && a.rank() < 3 {
+		return x
+	}
 	count := func(t *attempt) (n int) {
 		for _, f := range t.findings {
 			if f.Outcome != Warned {
@@ -572,6 +577,9 @@ func (a *attempt) better(b *attempt) bool {
 	}
 	return count(a) < count(b)
 }
+
+// targetRevoked reports whether the target is revoked on this path.
+func (a *attempt) targetRevoked() bool { return a.revocation[0].Status == RevocationRevoked }
 
 func (a *attempt) fill(r *Report) {
 	r.Findings = a.findings
