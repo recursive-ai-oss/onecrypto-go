@@ -108,7 +108,7 @@ func build(messageType string, data []byte, t *Transaction, nonce []byte, to *pk
 		}
 		attributes = append(attributes, x)
 	}
-	return cms.SignBytes(content, []cms.Signer{{PKIXCertificate: t.signer, Key: t.key, Digest: crypto.SHA256,
+	return cms.SignBytes(content, []cms.Signer{{PKIXCertificate: t.signer, Key: t.key, Hash: crypto.SHA256,
 		SignedAttributes: attributes}}, nil)
 }
 
@@ -223,11 +223,11 @@ func (c *Client) reply(data []byte, ca *trustSet, t *Transaction, nonce []byte) 
 		return nil, enroll.Malformed("scep: success without content")
 	}
 	plain, opened, err := cms.DecryptBytes(p.sd.Content, []cms.RecipientKey{{PKIXCertificate: t.signer, Key: t.key}},
-		&cms.DecryptOptions{LegacyCiphers: c.AllowTripleDES})
+		&cms.DecryptOptions{AllowLegacyCiphers: c.AllowTripleDES, AllowUnauthenticated: true})
 	if err != nil {
 		return nil, err
 	}
-	// DecryptOptions.LegacyCiphers reads RC2 as well, which was not asked for.
+	// DecryptOptions.AllowLegacyCiphers reads RC2 as well, which was not asked for.
 	if opened.Cipher == policy.RC2CBC {
 		return nil, enroll.Refused("scep: the reply is encrypted with RC2")
 	}

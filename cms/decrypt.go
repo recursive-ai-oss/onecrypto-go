@@ -67,8 +67,8 @@ type RecipientKey struct {
 	// onecrypto.ErrKeyUnavailable. After any other, a stand-in key derived from
 	// StandInSecret is used. A decrypter that returns random bytes of its
 	// own, or whose timing depends on the padding, is a padding oracle that
-	// this package cannot close; DecryptOptions.RefusePKCS1v15 or
-	// RequireAuthentication does.
+	// this package cannot close; DecryptOptions.RefusePKCS1v15, or leaving
+	// AllowUnauthenticated unset, does.
 	Key crypto.PrivateKey
 	// StandInSecret is for an RSA key held elsewhere (a Decrypter that is not an
 	// *rsa.PrivateKey) whose Decrypt returns an error on bad padding. It keys
@@ -99,12 +99,16 @@ func (v RecipientKey) GoString() string { return v.String() }
 
 // DecryptOptions controls decryption. A nil *DecryptOptions is the zero value.
 type DecryptOptions struct {
-	// LegacyCiphers allows reading Triple DES and RC2, as content ciphers and
-	// as key-wrapping ciphers.
-	LegacyCiphers bool
-	// RequireAuthentication refuses CBC content, which cannot show that it was
-	// not altered.
-	RequireAuthentication bool
+	// AllowLegacyCiphers allows reading Triple DES and RC2, as content ciphers
+	// and as key-wrapping ciphers.
+	AllowLegacyCiphers bool
+	// AllowUnauthenticated allows reading CBC content, which cannot show that
+	// it was not altered and is what most S/MIME mail and every EncryptedData
+	// use. DecryptResult.Authenticated is false for it. Without this option it
+	// is refused, before any key is used, with an error matching
+	// onecrypto.ErrPolicy. Read the padding oracle warning at [Decrypt] before
+	// setting it.
+	AllowUnauthenticated bool
 	// RefusePKCS1v15 refuses RSA PKCS #1 v1.5 key transport, the padding of
 	// Bleichenbacher's attack, whatever Policy says of it.
 	RefusePKCS1v15 bool
@@ -143,7 +147,8 @@ type DecryptResult struct {
 // Decrypt reads an EnvelopedData or AuthEnvelopedData from msg and writes the
 // plaintext to w.
 //
-// CBC content is streamed, so what has been written to w is UNVERIFIED until
+// CBC content is read only with DecryptOptions.AllowUnauthenticated. It is
+// streamed, so what has been written to w is UNVERIFIED until
 // Decrypt returns a nil error: on any error, discard it. Its padding, the only
 // check it has, comes last, and even success does not show it was not altered
 // (see DecryptResult.Authenticated). CCM content is held in memory, up to
@@ -163,14 +168,15 @@ type DecryptResult struct {
 // With CBC content, letting whoever sent a message learn whether this call
 // failed, or see what it returned, lets them decrypt other CBC data under the
 // same content key byte by byte (the padding oracle of Vaudenay, and EFAIL).
-// Set DecryptOptions.RequireAuthentication where that cannot be ruled out.
+// Leave DecryptOptions.AllowUnauthenticated unset where that cannot be ruled
+// out.
 //
 // The content of an AuthEnvelopedData is authenticated only as a whole: its
 // content type is covered by the tag when it is not id-data, and a message that
 // says otherwise is refused (RFC 5083 2.1). The tag length is not covered, so a
 // tag can be shortened to 12 octets (RFC 5084), and nothing stops the
 // recipients of a GCM message from being moved to a CBC one under the same
-// content key, which RequireAuthentication refuses.
+// content key, which is refused unless AllowUnauthenticated is set.
 func Decrypt(w io.Writer, msg io.Reader, keys []RecipientKey, opts *DecryptOptions) (*DecryptResult, error) {
 	d := newDecryption(opts)
 	d.release = d.opts.ReleaseUnverified
@@ -178,8 +184,9 @@ func Decrypt(w io.Writer, msg io.Reader, keys []RecipientKey, opts *DecryptOptio
 }
 
 // DecryptBytes decrypts a whole message and returns the plaintext only when
-// the error is nil. The content is limited to MaxContentSize. CBC plaintext is
-// returned unauthenticated; check DecryptResult.Authenticated. See [Decrypt].
+// the error is nil. The content is limited to MaxContentSize. CBC plaintext,
+// read only with DecryptOptions.AllowUnauthenticated, is returned
+// unauthenticated; check DecryptResult.Authenticated. See [Decrypt].
 func DecryptBytes(msg []byte, keys []RecipientKey, opts *DecryptOptions) ([]byte, *DecryptResult, error) {
 	d := newDecryption(opts)
 	d.capped = true
@@ -231,8 +238,8 @@ func (d *decryption) allow(a policy.Algorithm) error {
 }
 
 func (d *decryption) allowLegacy(a policy.Algorithm) error {
-	if !d.opts.LegacyCiphers {
-		return errs.New(errs.ErrPolicy, "cms: "+string(a)+" is read only with DecryptOptions.LegacyCiphers")
+	if !d.opts.AllowLegacyCiphers {
+		return errs.New(errs.ErrPolicy, "cms: "+string(a)+" is read only with DecryptOptions.AllowLegacyCiphers")
 	}
 	return d.allow(a)
 }
@@ -248,8 +255,8 @@ func (d *decryption) cipher(a pkix.AlgorithmIdentifier) (contentAlgorithm, error
 	} else {
 		err = d.allow(c.name)
 	}
-	if err == nil && !c.aead && d.opts.RequireAuthentication {
-		err = errs.New(errs.ErrPolicy, "cms: unauthenticated content refused")
+	if err == nil && !c.aead && !d.opts.AllowUnauthenticated {
+		err = errs.New(errs.ErrPolicy, "cms: unauthenticated content (CBC) is refused: set DecryptOptions.AllowUnauthenticated to read it")
 	}
 	return c, err
 }

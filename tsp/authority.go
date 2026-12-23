@@ -25,13 +25,18 @@ type Authority struct {
 	// Certificate must carry a critical extended key usage naming
 	// time-stamping alone (RFC 3161 2.3).
 	Certificate *x509.Certificate
-	Signer      crypto.Signer
+	// PKIXCertificate is Certificate in the form that also holds keys
+	// crypto/x509 cannot; set one of the two.
+	PKIXCertificate *pkix.Certificate
+	Key             crypto.Signer
 	// Chain travels with the authority's certificate when a request asks for
 	// certificates.
 	Chain []*x509.Certificate
-	// Policy is the TSA policy stamped under, required. AcceptedPolicies are
+	// PKIXChain is Chain in the other form; set one of them.
+	PKIXChain []*pkix.Certificate
+	// TSAPolicy is the TSA policy stamped under, required. AcceptedPolicies are
 	// others a request may ask for.
-	Policy           asn1.ObjectIdentifier
+	TSAPolicy        asn1.ObjectIdentifier
 	AcceptedPolicies []asn1.ObjectIdentifier
 	// AcceptedHashes of requests. Nil means SHA-256, SHA-384 and SHA-512.
 	AcceptedHashes []crypto.Hash
@@ -46,8 +51,8 @@ type Authority struct {
 	Serial func() (*big.Int, error)
 	// PSS signs RSA with RSASSA-PSS.
 	PSS bool
-	// AlgorithmPolicy judges the key and hash. Nil means policy.Standard.
-	AlgorithmPolicy *policy.Policy
+	// Policy judges the key and hash. Nil means policy.Standard.
+	Policy *policy.Policy
 }
 
 // String does not show the key, so that printing or logging does not leak it.
@@ -64,7 +69,7 @@ func (a *Authority) Respond(request []byte, now time.Time) ([]byte, error) {
 	if refusal != 0 {
 		return rejection(refusal), err
 	}
-	token, err := cms.SignBytes(info, []cms.Signer{a.signer(q, a.Signer)}, a.signOptions(q))
+	token, err := cms.SignBytes(info, []cms.Signer{a.signer(q, a.Key)}, a.signOptions(q))
 	if err != nil {
 		return rejection(SystemFailure), err
 	}
@@ -77,7 +82,7 @@ func (a *Authority) info(request []byte, now time.Time) (info []byte, q *Request
 		now = time.Now()
 	}
 	now = now.UTC()
-	q, err = ParseRequest(request)
+	q, err = ParseRequest(request, policy.Limits{})
 	if err != nil {
 		return nil, nil, BadDataFormat, nil
 	}
@@ -91,12 +96,15 @@ func (a *Authority) info(request []byte, now time.Time) (info []byte, q *Request
 		return nil, q, BadAlg, nil
 	case len(q.Digest) != h.Size():
 		return nil, q, BadDataFormat, nil
-	case q.Policy != nil && !q.Policy.Equal(a.Policy) && !slices.ContainsFunc(a.AcceptedPolicies, q.Policy.Equal):
+	case q.TSAPolicy != nil && !q.TSAPolicy.Equal(a.TSAPolicy) && !slices.ContainsFunc(a.AcceptedPolicies, q.TSAPolicy.Equal):
 		return nil, q, UnacceptedPolicy, nil
 	case slices.ContainsFunc(q.Extensions, func(x pkix.Extension) bool { return x.Critical }):
 		return nil, q, UnacceptedExtension, nil
 	}
-	c := a.Certificate
+	c, err := a.certificate()
+	if err != nil {
+		return nil, q, SystemFailure, err
+	}
 	if err := usableAuthority(c); err != nil {
 		return nil, q, SystemFailure, err
 	}
@@ -119,9 +127,9 @@ func (a *Authority) info(request []byte, now time.Time) (info []byte, q *Request
 		}
 		return nil, q, SystemFailure, err
 	}
-	under := a.Policy
-	if q.Policy != nil {
-		under = q.Policy
+	under := a.TSAPolicy
+	if q.TSAPolicy != nil {
+		under = q.TSAPolicy
 	}
 	var b der.Builder
 	b.Sequence(func(b *der.Builder) {
@@ -152,7 +160,7 @@ func (a *Authority) info(request []byte, now time.Time) (info []byte, q *Request
 		}
 		if a.IncludeName {
 			b.Explicit(0, func(b *der.Builder) {
-				b.Explicit(4, func(b *der.Builder) { b.Raw(c.RawSubject) })
+				b.Explicit(4, func(b *der.Builder) { b.Raw(c.Subject.Raw) })
 			})
 		}
 	})
@@ -162,7 +170,7 @@ func (a *Authority) info(request []byte, now time.Time) (info []byte, q *Request
 	}
 	// Settings out of range, such as an accuracy of 1000 milliseconds, do
 	// not leave here.
-	if _, err := ParseInfo(info); err != nil {
+	if _, err := ParseInfo(info, policy.Limits{}); err != nil {
 		return nil, q, SystemFailure, errs.Wrap(errs.ErrFormat, "tsp: the authority's settings give an unreadable TSTInfo", err)
 	}
 	return info, q, 0, nil
@@ -177,20 +185,31 @@ func unsigned(n int) []byte {
 	return b
 }
 
-func usableAuthority(c *x509.Certificate) error {
+func (a *Authority) certificate() (*pkix.Certificate, error) {
+	switch {
+	case a.Certificate != nil && a.PKIXCertificate != nil:
+		return nil, errs.New(errs.ErrFormat, "tsp: set Certificate or PKIXCertificate, not both")
+	case a.Certificate != nil:
+		return pkix.FromX509(a.Certificate)
+	case a.PKIXCertificate != nil && len(a.PKIXCertificate.Raw) > 0:
+		return pkix.ParseCertificate(a.PKIXCertificate.Raw)
+	}
+	return nil, nil
+}
+
+func usableAuthority(c *pkix.Certificate) error {
 	bad := errs.New(errs.ErrPolicy, "tsp: the certificate is not for time-stamping alone (RFC 3161 2.3)")
 	if c == nil {
 		return bad
 	}
-	if len(c.ExtKeyUsage) != 1 || c.ExtKeyUsage[0] != x509.ExtKeyUsageTimeStamping || len(c.UnknownExtKeyUsage) != 0 {
+	usages, err := c.Extensions.ExtendedKeyUsage()
+	if err != nil || len(usages) != 1 || !usages[0].Equal(oidTimeStamping) {
 		return bad
 	}
-	for _, x := range c.Extensions {
-		if x.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 37}) && x.Critical {
-			return nil
-		}
+	if x, ok := c.Extension(asn1.ObjectIdentifier{2, 5, 29, 37}); !ok || !x.Critical {
+		return bad
 	}
-	return bad
+	return nil
 }
 
 func genTime(t time.Time, digits int) string {
@@ -205,16 +224,16 @@ func genTime(t time.Time, digits int) string {
 }
 
 func (a *Authority) signer(q *Request, key crypto.Signer) cms.Signer {
-	s := cms.Signer{Certificate: a.Certificate, Key: key, PSS: a.PSS}
+	s := cms.Signer{Certificate: a.Certificate, PKIXCertificate: a.PKIXCertificate, Key: key, PSS: a.PSS}
 	if q.CertReq {
-		s.Chain = a.Chain
+		s.Chain, s.PKIXChain = a.Chain, a.PKIXChain
 	}
 	return s
 }
 
 func (a *Authority) signOptions(q *Request) *cms.SignOptions {
 	return &cms.SignOptions{
-		ContentType: OIDTSTInfo, NoSigningTime: true, NoCertificates: !q.CertReq, Policy: a.AlgorithmPolicy,
+		ContentType: OIDTSTInfo, NoSigningTime: true, NoCertificates: !q.CertReq, Policy: a.Policy,
 	}
 }
 
@@ -320,10 +339,11 @@ func (p *Prepared) MarshalBinary() ([]byte, error) {
 }
 
 // ParsePrepared reads a state written by MarshalBinary. Whoever can change a
-// state can change what gets signed, so keep it from others.
-func ParsePrepared(data []byte) (*Prepared, error) {
+// state can change what gets signed, so keep it from others. A zero field of
+// limits means its default.
+func ParsePrepared(data []byte, limits policy.Limits) (*Prepared, error) {
 	const what = "prepared state"
-	e, err := decode(data, maxResponseSize, what)
+	e, err := decode(data, maxResponseSize, limits, what)
 	if err != nil {
 		return nil, err
 	}
@@ -340,11 +360,12 @@ func ParsePrepared(data []byte) (*Prepared, error) {
 	if err1 != nil || err2 != nil {
 		return nil, malformed(what)
 	}
-	p := &Prepared{state: new(cms.Prepared), info: info}
-	if err := p.state.UnmarshalBinary(state); err != nil {
+	prepared, err := cms.ParsePrepared(state, limits)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := ParseInfo(info); err != nil || len(p.state.ToBeSigned()) != 1 {
+	p := &Prepared{state: prepared, info: info}
+	if _, err := ParseInfo(info, limits); err != nil || len(p.state.ToBeSigned()) != 1 {
 		return nil, malformed(what)
 	}
 	return p, nil

@@ -65,7 +65,7 @@ func Augment(ctx context.Context, file []byte, level ades.Level, opts *AugmentOp
 		return nil, fmt.Errorf("%w: signatures are raised to B-T, B-LT or B-LTA", ErrArgument)
 	case level == ades.LevelLTA && o.Timestamper == nil:
 		return nil, ErrNoTimestamper
-	case level > ades.LevelT && len(o.Validation.Roots) == 0 && o.Validation.TrustedLists == nil:
+	case level > ades.LevelT && len(o.Validation.Roots) == 0 && len(o.Validation.PKIXRoots) == 0 && o.Validation.TrustedLists == nil:
 		return nil, ErrValidationData
 	}
 	return augment(ctx, file, level, &o, "")
@@ -118,7 +118,7 @@ func augment(ctx context.Context, file []byte, level ades.Level, o *AugmentOptio
 	}
 	for _, s := range after.result.Signatures {
 		if s.Field == field && !s.Valid() {
-			return nil, fmt.Errorf("%w: the document time-stamp does not verify: %w", ErrTimestamp, s.Error)
+			return nil, fmt.Errorf("%w: the document time-stamp does not verify: %w", ErrTimestamp, s.Err)
 		}
 	}
 	return out, nil

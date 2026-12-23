@@ -39,9 +39,9 @@ type Signer struct {
 	// PKIXChain is Chain in the form of PKIXCertificate. Setting both gives an
 	// error matching onecrypto.ErrFormat.
 	PKIXChain []*pkix.Certificate
-	// Digest is the digest algorithm. Zero means [DefaultDigest] of the key.
+	// Hash is the digest algorithm. Zero means [DefaultDigest] of the key.
 	// SHA-1 and MD5 are never written.
-	Digest crypto.Hash
+	Hash crypto.Hash
 	// PSS selects RSASSA-PSS, with a salt as long as the digest, instead of
 	// PKCS #1 v1.5 for an RSA key. A certificate with an id-RSASSA-PSS key
 	// gets RSASSA-PSS without it, within the parameters of the key.
@@ -222,16 +222,16 @@ func (s Signer) scheme() (signerKey, scheme, error) {
 	if key.restriction != nil {
 		digest = key.restriction.hash
 	}
-	if s.Digest != 0 {
-		digest = s.Digest
+	if s.Hash != 0 {
+		digest = s.Hash
 	}
 	_, ed := key.pub.(ed25519.PublicKey)
 	_, long := key.pub.(ed448.PublicKey)
-	if long && s.Digest == 0 {
+	if long && s.Hash == 0 {
 		digest = hashSHAKE256
 	}
 	switch {
-	case long && s.Digest != 0:
+	case long && s.Hash != 0:
 		return key, none, unsupported("a digest other than SHAKE256 with Ed448: leave Signer.Digest zero")
 	case ed && digest != crypto.SHA512:
 		return key, none, unsupported("a digest other than SHA-512 with Ed25519")
@@ -277,13 +277,13 @@ func (s Signer) pqScheme(a *pqkey.Algorithm, pub crypto.PublicKey) (scheme, erro
 	switch {
 	case s.PSS:
 		return scheme{}, unsupported("RSASSA-PSS with a key that is not RSA")
-	case s.Digest == 0 || s.Digest == digest:
+	case s.Hash == 0 || s.Hash == digest:
 	case only:
 		return scheme{}, unsupported("another digest than the pre-hash of the composite algorithm")
-	case !writableDigest(s.Digest) || s.Digest.Size() < least:
+	case !writableDigest(s.Hash) || s.Hash.Size() < least:
 		return scheme{}, errs.New(errs.ErrPolicy, "cms: digest algorithm not allowed for this key")
 	default:
-		digest = s.Digest
+		digest = s.Hash
 	}
 	return scheme{kind: kindPQ, hash: digest, oid: a.OID}, nil
 }
@@ -367,6 +367,9 @@ type SignOptions struct {
 	ContentType asn1.ObjectIdentifier
 	// Certificates are carried in addition to the signers' own and chains.
 	Certificates []*x509.Certificate
+	// PKIXCertificates is Certificates in the form that also holds keys
+	// crypto/x509 cannot; set one of the two.
+	PKIXCertificates []*pkix.Certificate
 	// CRLs are encoded certificate lists to carry.
 	CRLs [][]byte
 	// NoCertificates carries no certificate at all. A reader then needs the

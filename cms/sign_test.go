@@ -180,11 +180,11 @@ func TestSign(t *testing.T) {
 	for _, h := range []crypto.Hash{crypto.SHA224, crypto.SHA384, crypto.SHA512, crypto.SHA3_256, crypto.SHA3_384, crypto.SHA3_512} {
 		for _, key := range []string{"rsa", "p256"} {
 			variants = append(variants,
-				variant{key + " " + h.String(), key, func(s *cms.Signer) { s.Digest = h }, true},
-				variant{key + " without attributes " + h.String(), key, func(s *cms.Signer) { s.Digest, s.NoSignedAttributes = h, true }, true})
+				variant{key + " " + h.String(), key, func(s *cms.Signer) { s.Hash = h }, true},
+				variant{key + " without attributes " + h.String(), key, func(s *cms.Signer) { s.Hash, s.NoSignedAttributes = h, true }, true})
 		}
 		// OpenSSL does not write or read RSASSA-PSS with SHA-3.
-		variants = append(variants, variant{"rsa pss " + h.String(), "rsa", func(s *cms.Signer) { s.Digest, s.PSS = h, true },
+		variants = append(variants, variant{"rsa pss " + h.String(), "rsa", func(s *cms.Signer) { s.Hash, s.PSS = h, true },
 			!strings.HasPrefix(h.String(), "SHA3")})
 	}
 	variants = append(variants, variant{"rsa pss", "rsa", func(s *cms.Signer) { s.PSS = true }, true})
@@ -378,10 +378,10 @@ func TestSignRefuses(t *testing.T) {
 		"no key":          {func(s *cms.Signer) { s.Key = nil }, onecrypto.ErrWrongKey},
 		"no certificate":  {func(s *cms.Signer) { s.Certificate = nil }, onecrypto.ErrWrongKey},
 		"other key":       {func(s *cms.Signer) { s.Key = ids["p256"].key }, onecrypto.ErrWrongKey},
-		"SHA-1":           {func(s *cms.Signer) { s.Digest = crypto.SHA1 }, onecrypto.ErrPolicy},
-		"MD5":             {func(s *cms.Signer) { s.Digest = crypto.MD5 }, onecrypto.ErrPolicy},
+		"SHA-1":           {func(s *cms.Signer) { s.Hash = crypto.SHA1 }, onecrypto.ErrPolicy},
+		"MD5":             {func(s *cms.Signer) { s.Hash = crypto.MD5 }, onecrypto.ErrPolicy},
 		"PSS with EC":     {func(s *cms.Signer) { *s = ids["p256"].signer(); s.PSS = true }, onecrypto.ErrUnsupported},
-		"Ed25519 SHA-256": {func(s *cms.Signer) { *s = ids["ed25519"].signer(); s.Digest = crypto.SHA256 }, onecrypto.ErrUnsupported},
+		"Ed25519 SHA-256": {func(s *cms.Signer) { *s = ids["ed25519"].signer(); s.Hash = crypto.SHA256 }, onecrypto.ErrUnsupported},
 		"attribute not DER": {func(s *cms.Signer) {
 			s.SignedAttributes = []cms.Attribute{{Type: cms.OIDAttributeSMIMECapabilities, Values: [][]byte{{0x30, 0x80, 0, 0}}}}
 		}, onecrypto.ErrFormat},
@@ -460,14 +460,14 @@ func TestTwoPhase(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var restored cms.Prepared
-		if err := restored.UnmarshalBinary(state); err != nil {
+		restored, err := cms.ParsePrepared(state, policy.Limits{})
+		if err != nil {
 			t.Fatal(err)
 		}
 		if again, err := restored.MarshalBinary(); err != nil || !bytes.Equal(again, state) {
 			t.Fatal("state does not survive", err)
 		}
-		signatures := sign(&restored)
+		signatures := sign(restored)
 		var in io.Reader
 		if !detached {
 			in = bytes.NewReader(content)
@@ -508,11 +508,10 @@ func TestTwoPhase(t *testing.T) {
 		for i := range state {
 			changed := bytes.Clone(state)
 			changed[i] ^= 1 << (i % 8)
-			var damaged cms.Prepared
-			if damaged.UnmarshalBinary(changed) == nil {
+			if damaged, err := cms.ParsePrepared(changed, policy.Limits{}); err == nil {
 				damaged.ToBeSigned()
 			}
-			if err := damaged.UnmarshalBinary(state[:i]); !errors.Is(err, onecrypto.ErrFormat) {
+			if _, err := cms.ParsePrepared(state[:i], policy.Limits{}); !errors.Is(err, onecrypto.ErrFormat) {
 				t.Fatal("truncated state:", i, err)
 			}
 		}
@@ -622,7 +621,7 @@ func TestSignerFromPSSCertificate(t *testing.T) {
 			t.Error(name, got, err)
 		}
 	}
-	s := cms.Signer{Certificate: load("pss-key-restricted"), Digest: crypto.SHA256}
+	s := cms.Signer{Certificate: load("pss-key-restricted"), Hash: crypto.SHA256}
 	if _, err := s.DigestAlgorithm(); !errors.Is(err, onecrypto.ErrWrongKey) {
 		t.Error("digest the key does not allow:", err)
 	}
@@ -641,16 +640,16 @@ func FuzzUnmarshalPrepared(f *testing.F) {
 	f.Add(state)
 	f.Add([]byte{0x30, 0})
 	f.Fuzz(func(t *testing.T, data []byte) {
-		var p cms.Prepared
-		if p.UnmarshalBinary(data) != nil {
+		p, err := cms.ParsePrepared(data, policy.Limits{})
+		if err != nil {
 			return
 		}
 		again, err := p.MarshalBinary()
 		if err != nil {
 			t.Fatal(err)
 		}
-		var q cms.Prepared
-		if err := q.UnmarshalBinary(again); err != nil {
+		q, err := cms.ParsePrepared(again, policy.Limits{})
+		if err != nil {
 			t.Fatal("does not re-read:", err)
 		}
 		if third, err := q.MarshalBinary(); err != nil || !bytes.Equal(third, again) {

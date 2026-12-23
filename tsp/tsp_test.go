@@ -14,6 +14,7 @@ import (
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
+	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/tsp"
 )
 
@@ -33,7 +34,7 @@ func setup(t testing.TB) (*pkix.Identity, *tsp.Authority) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ca, &tsp.Authority{Certificate: c, Signer: id.PrivateKey, Policy: policyID}
+	return ca, &tsp.Authority{Certificate: c, Key: id.PrivateKey, TSAPolicy: policyID}
 }
 
 func TestVerify(t *testing.T) {
@@ -47,7 +48,7 @@ func TestVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate)}}
+	o := &tsp.VerifyOptions{Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate), AllowUnknownRevocation: true}}
 	r, err := tsp.Verify(response, q, o)
 	if err != nil || r.Trust != tsp.TrustedUnrevokedUnknown {
 		t.Fatal(err, r.Findings)
@@ -82,7 +83,7 @@ func TestVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := tsp.ParseResponse(refused)
+	parsed, err := tsp.ParseResponse(refused, policy.Limits{})
 	if err != nil || parsed.Status != tsp.Rejection || parsed.Failures != tsp.BadDataFormat {
 		t.Fatal(parsed, err)
 	}
@@ -114,7 +115,7 @@ func FuzzParse(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	parsed, err := tsp.ParseResponse(response)
+	parsed, err := tsp.ParseResponse(response, policy.Limits{})
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -131,14 +132,14 @@ func FuzzParse(f *testing.F) {
 	}
 	f.Add(state)
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if r, err := tsp.ParseRequest(data); err == nil {
-			if _, err := tsp.ParseRequest(r.Raw); err != nil {
+		if r, err := tsp.ParseRequest(data, policy.Limits{}); err == nil {
+			if _, err := tsp.ParseRequest(r.Raw, policy.Limits{}); err != nil {
 				t.Fatal(err)
 			}
 		}
-		tsp.ParseResponse(data)
-		tsp.ParseInfo(data)
-		tsp.ParsePrepared(data)
+		tsp.ParseResponse(data, policy.Limits{})
+		tsp.ParseInfo(data, policy.Limits{})
+		tsp.ParsePrepared(data, policy.Limits{})
 	})
 }
 
@@ -155,7 +156,7 @@ func Example() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	authority := &tsp.Authority{Certificate: certificate, Signer: id.PrivateKey, Policy: policyID}
+	authority := &tsp.Authority{Certificate: certificate, Key: id.PrivateKey, TSAPolicy: policyID}
 
 	digest := sha256.Sum256([]byte("a contract"))
 	request, err := tsp.NewRequest(crypto.SHA256, digest[:], nil)
@@ -167,7 +168,7 @@ func Example() {
 		log.Fatal(err)
 	}
 	report, err := tsp.Verify(response, request, &tsp.VerifyOptions{
-		Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate)},
+		Validate: validate.Options{Anchors: validate.Anchors(ca.Certificate), AllowUnknownRevocation: true},
 	})
 	// Without revocation data the authority is trusted with a warning.
 	fmt.Println(report.Trust, err)

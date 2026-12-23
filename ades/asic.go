@@ -612,8 +612,8 @@ func entryURI(name string) string {
 
 // ParseASiCManifest reads an ASiCManifest. A reference that is not to an entry
 // of the container, such as a URL, is an error. Nothing is fetched.
-func ParseASiCManifest(data []byte) (*ASiCManifest, error) {
-	d, err := xmldsig.Parse(data, xmldsig.Limits{})
+func ParseASiCManifest(data []byte, limits xmldsig.Limits) (*ASiCManifest, error) {
+	d, err := xmldsig.Parse(data, limits)
 	if err != nil {
 		return nil, err
 	}

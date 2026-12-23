@@ -16,6 +16,7 @@ import (
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -43,6 +44,9 @@ type CAdESOptions struct {
 	SignaturePolicy *SignaturePolicy
 	// Certificates are carried besides the signer's and its chain.
 	Certificates []*x509.Certificate
+	// PKIXCertificates is Certificates in the form that also holds keys
+	// crypto/x509 cannot; set one of the two.
+	PKIXCertificates []*pkix.Certificate
 	// Policy judges the algorithms and the key. Nil means policy.Standard.
 	Policy *policy.Policy
 
@@ -183,7 +187,7 @@ func (o *CAdESOptions) prepareSigner(signer cms.Signer) ([]cms.Signer, *cms.Sign
 	}
 	signer.SignedAttributes = slices.Concat(signer.SignedAttributes, attributes)
 	return []cms.Signer{signer}, &cms.SignOptions{
-		Detached: o.Detached, ContentType: o.ContentType, Certificates: o.Certificates,
+		Detached: o.Detached, ContentType: o.ContentType, Certificates: o.Certificates, PKIXCertificates: o.PKIXCertificates,
 		SigningTime: o.SigningTime, Policy: o.Policy,
 	}, nil
 }
@@ -196,7 +200,7 @@ func (o *CAdESOptions) check() error {
 		return unsupported("unknown level")
 	case o.Level > LevelB && o.Timestamper == nil:
 		return ErrValidationData
-	case o.Level > LevelT && (o.Validation == nil || len(o.Validation.Roots) == 0 && o.Validation.TrustedLists == nil):
+	case o.Level > LevelT && (o.Validation == nil || !o.Validation.hasRoots() && o.Validation.TrustedLists == nil):
 		return ErrValidationData
 	}
 	return nil

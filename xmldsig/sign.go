@@ -41,6 +41,9 @@ type Signer struct {
 	PKIXCertificate *pkix.Certificate
 	// Chain holds further certificates for KeyInfo.
 	Chain []*x509.Certificate
+	// PKIXChain is Chain in the form that also holds keys crypto/x509 cannot;
+	// set one of the two.
+	PKIXChain []*pkix.Certificate
 	// Hash is the hash of the signature and of the references that name none.
 	// Zero means [cms.DefaultDigest] of the key.
 	Hash crypto.Hash
@@ -425,6 +428,9 @@ func Prepare(d *Document, signer Signer, opts *SignOptions) (*Prepared, error) {
 		for _, c := range signer.Chain {
 			list = append(list, c.Raw)
 		}
+		for _, c := range signer.PKIXChain {
+			list = append(list, c.Raw)
+		}
 		for _, c := range list {
 			w.open("X509Certificate")
 			w.b = base64.StdEncoding.AppendEncode(w.b, c)
@@ -638,15 +644,19 @@ func (b *builder) digests(refs []SignReference) error {
 	return nil
 }
 
-// SignedInfo returns the octets to sign.
-func (p *Prepared) SignedInfo() []byte { return append([]byte(nil), p.signedInfo...) }
+// ToSign returns the octets to sign.
+func (p *Prepared) ToSign() []byte { return append([]byte(nil), p.signedInfo...) }
 
-// Hash is the hash of the signature scheme: sign the digest of SignedInfo
-// under it, with PSS and a salt of the hash's length for an RSASSA-PSS method.
-// It is zero for Ed25519 and Ed448, which sign SignedInfo itself.
-func (p *Prepared) Hash() crypto.Hash {
-	if p.scheme.eddsa() {
-		return 0
+// SignerOpts is what to pass to a crypto.Signer: sign the digest of ToSign
+// under its HashFunc, with PSS and a salt of the hash's length when it is an
+// *rsa.PSSOptions. The hash is zero for Ed25519 and Ed448, which sign ToSign
+// itself.
+func (p *Prepared) SignerOpts() crypto.SignerOpts {
+	switch {
+	case p.scheme.eddsa():
+		return crypto.Hash(0)
+	case p.scheme.kind == kindPSS:
+		return &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: p.scheme.hash}
 	}
 	return p.scheme.hash
 }

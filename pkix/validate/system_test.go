@@ -31,7 +31,7 @@ func TestSystemAnchors(t *testing.T) {
 	t.Setenv("SSL_CERT_FILE", file)
 	t.Setenv("SSL_CERT_DIR", t.TempDir())
 
-	o := &validate.Options{Time: time.Now()}
+	o := &validate.Options{Time: time.Now(), AllowUnknownRevocation: true}
 	found, err := validate.SystemAnchors(system.leaf.Certificate, o)
 	if err != nil || len(found) != 1 {
 		t.Fatalf("system chain: %d anchors, %v", len(found), err)
@@ -74,7 +74,7 @@ func ExampleSystemAnchors() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	options := &validate.Options{Anchors: validate.Anchors(ca.Certificate), ServerName: "intranet.example"}
+	options := &validate.Options{Anchors: validate.Anchors(ca.Certificate), ServerName: "intranet.example", AllowUnknownRevocation: true}
 	// The private root, and whatever roots of the system fit: none here.
 	system, err := validate.SystemAnchors(server.Certificate, options)
 	if err != nil {
@@ -134,13 +134,13 @@ func TestSignersDoNotVouchForEachOther(t *testing.T) {
 	o.Intermediates, o.Revocation = []*pkix.Certificate{a, b}, validate.RequireAll
 	for _, lists := range [][]*pkix.CRL{{fromA, fromB}, {fromB, fromA}} {
 		o.CRLs = lists
-		if r, _ := validate.Validate(c.leaf.Certificate, o); r.Revocation != validate.Unknown || r.Verdict == validate.Valid {
+		if r, _ := validate.Validate(c.leaf.Certificate, o); r.Revocation != validate.RevocationUnknown || r.Verdict == validate.Valid {
 			t.Error("without the CA's list:", r.Revocation, r.Verdict)
 		}
 	}
 	// With it, the other signers may speak.
 	o.CRLs = []*pkix.CRL{fromA, own}
-	if r, err := validate.Validate(c.leaf.Certificate, o); err != nil || r.Revocation != validate.Good {
+	if r, err := validate.Validate(c.leaf.Certificate, o); err != nil || r.Revocation != validate.RevocationGood {
 		t.Error("with the CA's list:", r.Revocation, err)
 	}
 }
@@ -158,28 +158,28 @@ func TestFreshnessAndLaterRevocation(t *testing.T) {
 	now := time.Now()
 	o := c.options()
 	o.Revocation, o.CRLs, o.DataTime = validate.RequireAll, []*pkix.CRL{list}, now.AddDate(0, 2, 0)
-	check := func(name string, want validate.Status) {
+	check := func(name string, want validate.RevocationStatus) {
 		t.Helper()
 		if r, _ := validate.Validate(c.leaf.Certificate, o); r.Revocation != want {
 			t.Errorf("%s: %v, want %v", name, r.Revocation, want)
 		}
 	}
 	// The list has lapsed by the data time.
-	check("current", validate.Unknown)
+	check("current", validate.RevocationUnknown)
 	o.Freshness = validate.FreshnessSinceTime
 	o.Time = list.ThisUpdate.Add(-time.Second)
-	check("issued since the time", validate.Good)
+	check("issued since the time", validate.RevocationGood)
 	o.Time = list.ThisUpdate.Add(time.Second)
-	check("issued before the time", validate.Unknown)
+	check("issued before the time", validate.RevocationUnknown)
 	o.Freshness = validate.FreshnessAny
-	check("any age", validate.Good)
+	check("any age", validate.RevocationGood)
 
 	o.CRLs, o.Time, o.DataTime, o.Freshness = []*pkix.CRL{revoked}, now.Add(-time.Minute), now, validate.FreshnessCurrent
 	o.PastTime = true
-	check("a compromise reaches back", validate.Revoked)
+	check("a compromise reaches back", validate.RevocationRevoked)
 	o.PastTimeAllReasons = true
 	o.Freshness = validate.FreshnessSinceTime
-	check("proven older than the revocation", validate.Good)
+	check("proven older than the revocation", validate.RevocationGood)
 	o.Time = now.Add(time.Minute)
-	check("after the revocation", validate.Revoked)
+	check("after the revocation", validate.RevocationRevoked)
 }

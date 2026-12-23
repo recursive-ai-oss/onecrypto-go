@@ -45,7 +45,7 @@ func AugmentCAdES(ctx context.Context, message []byte, level Level, opts *Augmen
 	if level < LevelT || level > LevelLTA {
 		return nil, unsupported("signatures are raised to B-T, B-LT or B-LTA")
 	}
-	if level > LevelT && len(a.verify.Roots) == 0 && a.verify.TrustedLists == nil {
+	if level > LevelT && !a.verify.hasRoots() && a.verify.TrustedLists == nil {
 		return nil, ErrValidationData
 	}
 	if _, err := hashOID(a.opts.TimestampHash); err != nil {
@@ -272,7 +272,7 @@ func (a *cadesAugmenter) stamp(kind TimestampKind, level Level, value []byte) er
 	if err != nil {
 		return err
 	}
-	if len(c.opts.Roots) > 0 || c.opts.TrustedLists != nil {
+	if c.opts.hasRoots() || c.opts.TrustedLists != nil {
 		p := c.val.path(t.signer, pathQuery{at: c.opts.Time, purpose: forTimestamping})
 		switch {
 		case p.status != ChainTrusted || p.revocation == RevocationRevoked:

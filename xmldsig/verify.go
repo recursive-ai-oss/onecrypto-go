@@ -17,8 +17,10 @@ import (
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/ed448"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/trust"
 	"recursiveai.org/go/onecrypto/internal/xmltree"
 	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -32,13 +34,15 @@ const (
 	ChainUntrusted  = cms.ChainUntrusted
 	ChainUnknown    = cms.ChainUnknown
 	ChainTrusted    = cms.ChainTrusted
+	// ChainRevocationUnknown is a chain that holds in all but a required
+	// revocation status.
+	ChainRevocationUnknown = cms.ChainRevocationUnknown
 )
 
 // RevocationStatus says what is known about revocation.
 type RevocationStatus = cms.RevocationStatus
 
-// The revocation statuses. Revocation is not yet checked, so results carry
-// RevocationUnknown.
+// The revocation statuses.
 const (
 	RevocationUnknown = cms.RevocationUnknown
 	RevocationGood    = cms.RevocationGood
@@ -53,12 +57,37 @@ type VerifyOptions struct {
 	Keys []crypto.PublicKey
 	// Roots are the trust anchors for signer certificates.
 	Roots []*x509.Certificate
+	// PKIXRoots is Roots in the form that also holds keys crypto/x509 cannot.
+	// Setting both gives an error matching onecrypto.ErrFormat.
+	PKIXRoots []*pkix.Certificate
 	// Intermediates are untrusted certificates that may complete a chain, in
 	// addition to those in KeyInfo.
 	Intermediates []*x509.Certificate
+	// PKIXIntermediates is Intermediates in the other form; set one of them.
+	PKIXIntermediates []*pkix.Certificate
 	// Certificates are candidates for the signer certificate, besides those in
 	// KeyInfo. Naming one does not trust it.
 	Certificates []*x509.Certificate
+	// PKIXCertificates is Certificates in the other form; set one of them.
+	PKIXCertificates []*pkix.Certificate
+	// CRLs and OCSP are revocation data for the chains. Nothing is fetched,
+	// and what the document itself carries is not read: package ades does.
+	// A revoked certificate is never trusted.
+	CRLs []*pkix.CRL
+	OCSP []*pkix.OCSPBasicResponse
+	// Revocation says which certificates must have a known status to be
+	// trusted. The zero value, validate.RequireAll, asks it of every
+	// certificate below the root. A signature for which nothing but that is
+	// missing has Chain ChainRevocationUnknown, and the error matches
+	// validate.ErrRevocationUnknown.
+	Revocation validate.Scope
+	// AllowUnknownRevocation trusts a chain although there is no data to
+	// settle a status that Revocation requires. It does not cover data that
+	// was supplied and could not be read.
+	AllowUnknownRevocation bool
+	// PathLimits bounds path validation; zero fields mean the defaults of
+	// validate.Limits.
+	PathLimits validate.Limits
 	// SignatureOnly checks the signatures and decides no trust. Success then
 	// says nothing about who signed: anyone can put a key in KeyInfo.
 	SignatureOnly bool
@@ -74,6 +103,12 @@ type VerifyOptions struct {
 	// MustCover lists elements of the verified document that every signature
 	// must sign, as [Signature.Covers] defines it.
 	MustCover []Element
+	// MustCoverRoot requires every signature to sign the root element of the
+	// document with all its content, apart from Signature elements the
+	// transforms leave out. Set it when the whole document is what is signed: a
+	// nil error alone does not say which content is. Unlike MustCover it also
+	// serves the package function [Verify].
+	MustCoverRoot bool
 	// AllowBrokenManifests accepts a signature whose Manifest lists a
 	// reference that does not check out. XML Signature leaves that judgement
 	// to the application (section 5.1): the outcome of each entry is in
@@ -147,9 +182,9 @@ type Reference struct {
 	doc   *Document
 
 	Valid bool
-	// Error says why Valid is false. It is nil when the reference was not
+	// Err says why Valid is false. It is nil when the reference was not
 	// looked at because something before it failed.
-	Error error
+	Err error
 }
 
 // Octets returns what the transforms of a valid reference yield, with a node-set
@@ -206,8 +241,8 @@ type Signature struct {
 	// check out under the policy, and every Manifest entry unless
 	// AllowBrokenManifests.
 	Valid bool
-	// Error is an *Error saying why Valid is false.
-	Error error
+	// Err is an *Err saying why Valid is false.
+	Err error
 	// References has one entry per reference of SignedInfo, in order.
 	References []*Reference
 	Manifests  []*Manifest
@@ -220,19 +255,23 @@ type Signature struct {
 	// crypto/x509 cannot read the certificate, as with Brainpool keys.
 	Certificate *x509.Certificate
 	// PKIXCertificate is the same certificate as received, nil for a bare key.
-	// Paths cannot be built for one that Certificate cannot hold: Chain is then
-	// ChainUnknown, and only VerifyOptions.Keys can make the signature trusted.
 	PKIXCertificate *pkix.Certificate
 
 	// Warnings lists weak or deprecated algorithms that were accepted.
 	Warnings []policy.Decision
 
 	Chain ChainStatus
-	// ChainError says why Chain is ChainUntrusted.
+	// ChainError says why Chain is not ChainTrusted.
 	ChainError error
-	// Chains are the verified paths, leaf first.
-	Chains     [][]*x509.Certificate
+	// Chains holds the verified path, leaf first. It is empty when the chain is
+	// not trusted, or when crypto/x509 cannot represent one of its
+	// certificates: PathReport has it then.
+	Chains [][]*x509.Certificate
+	// Revocation is the worst status of the certificates below the anchor.
 	Revocation RevocationStatus
+	// PathReport is the path validator's account of the chain, nil when no
+	// trust was decided.
+	PathReport *validate.Report
 }
 
 // Trusted reports whether the signature is valid and was made with a key the
@@ -304,10 +343,10 @@ var (
 	// ErrNoSignatures is returned for a document without a Signature element.
 	// Nothing was verified. It matches onecrypto.ErrFormat.
 	ErrNoSignatures = errs.New(errs.ErrFormat, "xmldsig: the document has no signature, nothing was verified")
-	// ErrNoTrust is returned when no key can be tried because the options name
-	// no Keys and no Roots and do not set SignatureOnly. It matches
-	// onecrypto.ErrWrongKey.
-	ErrNoTrust = errs.New(errs.ErrWrongKey, "xmldsig: nothing to trust: set Keys or Roots, or SignatureOnly")
+	// ErrNoTrustAnchors is returned when no key can be tried because the
+	// options name no Keys and no Roots and do not set SignatureOnly. It is
+	// validate.ErrNoTrustAnchors and matches onecrypto.ErrPolicy.
+	ErrNoTrustAnchors = validate.ErrNoTrustAnchors
 	// ErrNotCovered is returned when an element of VerifyOptions.MustCover is
 	// not signed. It matches onecrypto.ErrTampered.
 	ErrNotCovered = errs.New(errs.ErrTampered, "xmldsig: an element that must be signed is not")
@@ -325,7 +364,8 @@ func Verify(data []byte, opts *VerifyOptions) (*Result, error) {
 
 // Verify checks every signature that [Document.Signatures] lists. The error is
 // nil only when there is at least one, each is valid and, unless
-// SignatureOnly, trusted, and each covers every element of MustCover. The
+// SignatureOnly, trusted, and each covers every element of MustCover, and the
+// root with MustCoverRoot. The
 // result is returned with the error whenever the signatures were looked at.
 func (d *Document) Verify(opts *VerifyOptions) (*Result, error) {
 	nodes := d.signatures(false)
@@ -352,8 +392,11 @@ type verifier struct {
 	p      processor
 	// entries counts the Manifest references of all signatures.
 	entries int
-	roots   *x509.CertPool
-	budget  *Budget
+	// roots, intermediates and extra are the caller's certificates, read once.
+	roots, intermediates, extra []*pkix.Certificate
+	// paths is what path validations share, over all signatures.
+	paths  *validate.Budget
+	budget *Budget
 }
 
 func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, error) {
@@ -370,8 +413,18 @@ func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, 
 		v.at = time.Now()
 	}
 	res := &Result{Document: d}
-	if len(v.opts.Keys) == 0 && len(v.opts.Roots) == 0 && !v.opts.SignatureOnly {
-		return res, ErrNoTrust
+	var err error
+	if v.roots, err = trust.Certificates("Roots", v.opts.Roots, v.opts.PKIXRoots); err != nil {
+		return res, err
+	}
+	if v.intermediates, err = trust.Certificates("Intermediates", v.opts.Intermediates, v.opts.PKIXIntermediates); err != nil {
+		return res, err
+	}
+	if v.extra, err = trust.Certificates("Certificates", v.opts.Certificates, v.opts.PKIXCertificates); err != nil {
+		return res, err
+	}
+	if len(v.opts.Keys) == 0 && len(v.roots) == 0 && !v.opts.SignatureOnly {
+		return res, ErrNoTrustAnchors
 	}
 	if len(nodes) > v.limits.MaxSignatures {
 		return res, limited("signature count")
@@ -381,34 +434,42 @@ func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, 
 		v.budget = NewBudget(d.limits)
 	}
 	v.p = processor{doc: d, resolve: v.opts.Resolver, transforms: v.opts.Transforms, budget: v.budget.digested}
-	if len(v.opts.Roots) > 0 {
-		v.roots = x509.NewCertPool()
-		for _, c := range v.opts.Roots {
-			v.roots.AddCert(c)
-		}
-	}
+	v.paths = validate.NewBudget(v.opts.PathLimits.MaxSignatures, v.opts.PathLimits.MaxSearchSteps)
 	for i, n := range nodes {
 		res.Signatures = append(res.Signatures, v.signature(i, n))
 		v.budget.digested = v.p.budget
 	}
 	for _, s := range res.Signatures {
 		if !s.Valid {
-			return res, s.Error
+			return res, s.Err
 		}
 	}
+	// Trust is judged before coverage, and coverage before a revocation status
+	// that is merely unknown, which must be all that is wrong when reported.
+	var unchecked error
 	for i, s := range res.Signatures {
 		if !v.opts.SignatureOnly && !s.Trusted() {
-			return res, &Error{i, -1, "chain", "RFC 5280 section 6", errs.Wrap(errs.ErrPolicy, "certificate is "+s.Chain.String(), s.ChainError)}
+			err := &Error{i, -1, "chain", "RFC 5280 section 6", errs.Wrap(errs.ErrPolicy, "certificate is "+s.Chain.String(), s.ChainError)}
+			if s.Chain != ChainRevocationUnknown {
+				return res, err
+			}
+			if unchecked == nil {
+				unchecked = err
+			}
 		}
 	}
 	for i, s := range res.Signatures {
-		for _, e := range v.opts.MustCover {
+		must := v.opts.MustCover
+		if v.opts.MustCoverRoot {
+			must = append(slices.Clip(must), d.Root())
+		}
+		for _, e := range must {
 			if !s.Covers(e) {
 				return res, &Error{i, -1, "coverage", "XML Signature 1.1 section 8.1", ErrNotCovered}
 			}
 		}
 	}
-	return res, nil
+	return res, unchecked
 }
 
 type candidate struct {
@@ -446,16 +507,17 @@ func readCertificate(der []byte) *candidate {
 // maxCandidates bounds the certificates taken from one KeyInfo.
 const maxCandidates = 8
 
-func (v *verifier) candidates(s *signature) (out []candidate, intermediates []*x509.Certificate) {
+// candidates returns the keys to try and the certificates of KeyInfo, which
+// may complete a path.
+func (v *verifier) candidates(s *signature) (out []candidate, fromKeyInfo []*pkix.Certificate) {
 	for _, k := range v.opts.Keys {
 		out = append(out, candidate{key: k, caller: true})
 	}
-	if v.roots == nil && !v.opts.SignatureOnly {
+	if len(v.roots) == 0 && !v.opts.SignatureOnly {
 		return out, nil
 	}
-	for _, c := range v.opts.Certificates {
+	for _, c := range v.extra {
 		if read := readCertificate(c.Raw); read != nil {
-			read.cert = c
 			out = append(out, *read)
 		}
 	}
@@ -465,11 +527,11 @@ func (v *verifier) candidates(s *signature) (out []candidate, intermediates []*x
 			continue
 		}
 		out = append(out, *read)
-		if read.cert != nil {
-			intermediates = append(intermediates, read.cert)
+		if read.full != nil {
+			fromKeyInfo = append(fromKeyInfo, read.full)
 		}
 	}
-	return out, intermediates
+	return out, fromKeyInfo
 }
 
 func (v *verifier) warn(r *Signature, d policy.Decision) {
@@ -492,9 +554,9 @@ func (v *verifier) signature(index int, n *xmltree.Node) *Signature {
 		r.References = append(r.References, out)
 	}
 	reject := func(reference int, e *ruleError) *Signature {
-		r.Error = &Error{index, reference, e.rule, e.clause, e.err}
+		r.Err = &Error{index, reference, e.rule, e.clause, e.err}
 		if reference >= 0 {
-			r.References[reference].Error = r.Error
+			r.References[reference].Err = r.Err
 		}
 		return r
 	}
@@ -537,6 +599,8 @@ func (v *verifier) signature(index int, n *xmltree.Node) *Signature {
 	}
 	var first *ruleError
 	warnings := slices.Clip(r.Warnings)
+	// kept is the result under the certificate reported so far.
+	var kept *Signature
 	for _, c := range candidates {
 		decision, e := v.checkValue(s.scheme, signed, s.value, c.key)
 		if e != nil {
@@ -549,8 +613,17 @@ func (v *verifier) signature(index int, n *xmltree.Node) *Signature {
 		r.PKIXCertificate = c.full
 		r.KeyAlgorithm, r.Warnings = decision.Algorithm, warnings
 		v.warn(r, decision)
-		if !c.caller && v.roots != nil {
+		if !c.caller && len(v.roots) > 0 {
 			v.checkChain(r, fromKeyInfo)
+			// Anyone can add a certificate with the same key. Only one that
+			// tells more may take the place of the one before.
+			if kept != nil && !replaces(r, kept) {
+				r.Key, r.Certificate, r.PKIXCertificate, r.CallerKey = kept.Key, kept.Certificate, kept.PKIXCertificate, kept.CallerKey
+				r.KeyAlgorithm, r.Warnings = kept.KeyAlgorithm, kept.Warnings
+				r.Chain, r.ChainError, r.Chains, r.Revocation, r.PathReport = kept.Chain, kept.ChainError, kept.Chains, kept.Revocation, kept.PathReport
+			}
+			snapshot := *r
+			kept = &snapshot
 		}
 		// Another candidate may be the trusted one.
 		if v.opts.SignatureOnly || r.CallerKey || r.Chain == ChainTrusted {
@@ -676,7 +749,7 @@ func (v *verifier) manifests(index int, r *Signature, sig *xmltree.Node) *ruleEr
 				}
 			}
 			if pe != nil {
-				entry.Error = &Error{index, -1, pe.rule, pe.clause, pe.err}
+				entry.Err = &Error{index, -1, pe.rule, pe.clause, pe.err}
 				r := 1
 				if errors.Is(pe.err, errs.ErrTampered) {
 					r = 2
@@ -755,37 +828,65 @@ func checkSignature(s scheme, signed, value []byte, key crypto.PublicKey) (fits,
 	return false, false
 }
 
+// replaces reports whether what was found under another certificate says more
+// than what was found before, as in package cms.
+func replaces(next, kept *Signature) bool {
+	if kept.Revocation == RevocationRevoked {
+		return next.Chain == ChainTrusted && next.Revocation == RevocationGood
+	}
+	return next.Chain == ChainTrusted || next.Revocation == RevocationRevoked ||
+		next.Chain == ChainRevocationUnknown && kept.Chain != ChainTrusted
+}
+
 // checkChain fills in the trust part of r.
-func (v *verifier) checkChain(r *Signature, fromKeyInfo []*x509.Certificate) {
+func (v *verifier) checkChain(r *Signature, fromKeyInfo []*pkix.Certificate) {
 	r.Chain, r.Chains, r.ChainError = ChainUntrusted, nil, nil
-	c := r.Certificate
+	r.Revocation, r.PathReport = RevocationUnknown, nil
+	c := r.PKIXCertificate
 	if c == nil {
-		if r.PKIXCertificate != nil {
-			r.Chain = ChainUnknown
-			_, r.ChainError = r.PKIXCertificate.X509()
-		}
+		r.Chain, r.ChainError = ChainUnknown, errs.New(errs.ErrUnsupported, "xmldsig: the certificate cannot be read for path building")
 		return
 	}
 	// RFC 5280 section 4.2.1.3: a key usage extension must allow signing.
-	if c.KeyUsage != 0 && c.KeyUsage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
+	if usage, present, err := c.KeyUsage(); err != nil || present && usage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
 		r.ChainError = errs.New(errs.ErrPolicy, "xmldsig: the key usage of the certificate does not allow signing")
 		return
 	}
-	intermediates := x509.NewCertPool()
-	for _, i := range v.opts.Intermediates {
-		intermediates.AddCert(i)
-	}
-	for _, i := range fromKeyInfo {
-		intermediates.AddCert(i)
-	}
-	usages := v.opts.KeyUsages
-	if len(usages) == 0 {
-		usages = []x509.ExtKeyUsage{x509.ExtKeyUsageAny}
-	}
-	chains, err := c.Verify(x509.VerifyOptions{Roots: v.roots, Intermediates: intermediates, CurrentTime: v.at, KeyUsages: usages})
-	if err != nil {
+	report := trust.Validate(c, &validate.Options{
+		Anchors:       validate.Anchors(v.roots...),
+		Intermediates: slices.Concat(v.intermediates, fromKeyInfo),
+		Time:          v.at,
+		CRLs:          v.opts.CRLs,
+		OCSP:          v.opts.OCSP,
+		Revocation:    v.opts.Revocation,
+
+		AllowUnknownRevocation: v.opts.AllowUnknownRevocation,
+		Policy:                 v.policy,
+		Limits:                 v.opts.PathLimits,
+		Budget:                 v.paths,
+	}, v.opts.KeyUsages)
+	r.PathReport, r.Revocation = report, report.Revocation
+	if err := report.Err(); err != nil {
+		switch {
+		case errors.Is(err, validate.ErrRevocationUnknown):
+			r.Chain = ChainRevocationUnknown
+		case report.Verdict == validate.Indeterminate:
+			r.Chain = ChainUnknown
+		}
 		r.ChainError = errs.Wrap(errs.ErrPolicy, "xmldsig: certificate not trusted", err)
 		return
 	}
-	r.Chain, r.Chains = ChainTrusted, chains
+	r.Chain = ChainTrusted
+	path := make([]*x509.Certificate, 0, len(report.Chain))
+	for _, member := range report.Chain {
+		if member.Certificate == nil {
+			return
+		}
+		x, err := member.Certificate.X509()
+		if err != nil {
+			return
+		}
+		path = append(path, x)
+	}
+	r.Chains = [][]*x509.Certificate{path}
 }

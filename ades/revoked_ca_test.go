@@ -81,7 +81,7 @@ func newRevokedCA(t *testing.T) *revokedCA {
 
 func (r *revokedCA) options(allow bool) *ades.VerifyOptions {
 	return &ades.VerifyOptions{
-		Roots: []*x509.Certificate{r.root}, CRLs: r.crls, Time: r.at, AllowUnknownRevocation: allow,
+		Roots: []*x509.Certificate{r.root}, CRLs: crls(r.crls...), Time: r.at, AllowUnknownRevocation: allow,
 	}
 }
 
@@ -263,7 +263,7 @@ func TestUncheckedListIsNotAccepted(t *testing.T) {
 	if _, err := one(t, doc, o); err != nil {
 		t.Fatal(err)
 	}
-	o.CRLs = append(o.CRLs, unknown)
+	o.CRLs = append(o.CRLs, crls(unknown)...)
 	s, err := one(t, doc, o)
 	if err == nil || s.Indication != ades.Indeterminate || s.Revocation != ades.RevocationUnknown {
 		t.Error(err, s.Indication, s.SubIndication, s.Revocation)

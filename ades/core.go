@@ -7,12 +7,14 @@ package ades
 import (
 	"cmp"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"recursiveai.org/go/onecrypto/ades/trustlist"
 	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -20,8 +22,8 @@ import (
 type Outcome struct {
 	Indication    Indication
 	SubIndication SubIndication
-	// Error is a *VerifyError when Indication is not TotalPassed.
-	Error error
+	// Err is a *VerifyError when Indication is not TotalPassed.
+	Err error
 	// Level is the level the signature reaches: LevelNone without the signed
 	// certificate reference and what else the format asks of a baseline
 	// signature, and above LevelB only with time-stamps that passed.
@@ -37,8 +39,10 @@ type Outcome struct {
 	Certificate     *x509.Certificate
 	PKIXCertificate *pkix.Certificate
 	Chain           ChainStatus
-	// Chains holds the verified path, leaf first.
+	// Chains holds the verified path, leaf first, when crypto/x509 can read
+	// all of it. PKIXChain holds it whatever its keys.
 	Chains     [][]*x509.Certificate
+	PKIXChain  []*pkix.Certificate
 	Revocation RevocationStatus
 	Timestamps []*Timestamp
 	// BestSignatureTime is the earliest time the signature is proven to have
@@ -139,7 +143,35 @@ func newExamination(o *VerifyOptions, given *evidence, out *Outcome) *examinatio
 func (c *examination) fail(i Indication, sub SubIndication, err error) {
 	if c.out.SubIndication == "" || i == TotalFailed && c.out.Indication != TotalFailed {
 		c.out.Indication, c.out.SubIndication, c.err = i, sub, err
+	} else if unchecked(c.err) && err != nil && !unchecked(err) {
+		// The indication stays, but the error must not say that the
+		// revocation status is all that is wrong.
+		c.err = err
 	}
+}
+
+// unchecked reports whether err says that a revocation status is all that is
+// missing.
+func unchecked(err error) bool { return errors.Is(err, validate.ErrRevocationUnknown) }
+
+// noSignatures is the error for a file or container without a signature, which
+// still says what failed besides. A status that was merely not checked is not
+// added: something else is wrong.
+func noSignatures(other error) error {
+	if unchecked(other) {
+		return ErrNoSignatures
+	}
+	return errors.Join(ErrNoSignatures, other)
+}
+
+// first keeps the error of a verification of several signatures: the first one,
+// except that one which only misses a revocation status gives way to any
+// other.
+func first(kept, next error) error {
+	if kept == nil || unchecked(kept) && next != nil && !unchecked(next) {
+		return next
+	}
+	return kept
 }
 
 // finish settles the indication once everything has been looked at.
@@ -157,7 +189,7 @@ func (c *examination) verdict(i int) error {
 		return nil
 	}
 	e := &VerifyError{i, c.out.Indication, c.out.SubIndication, c.err}
-	c.out.Error = e
+	c.out.Err = e
 	return e
 }
 
@@ -274,7 +306,7 @@ func (c *examination) readStamp(s *stamp, proof time.Time) error {
 func (c *examination) readToken(s *stamp, a alternative, proof time.Time) error {
 	token, err := c.val.token(a.der, a.input, proof)
 	if token != nil {
-		s.result.Time, s.result.Certificate = token.time, token.signer.x
+		s.result.Time, s.result.Certificate, s.result.PKIXCertificate = token.time, token.signer.x, token.signer.full
 	}
 	if err != nil {
 		return err
@@ -302,7 +334,7 @@ func (c *examination) trusted(t *token, proof time.Time) error {
 // accepts reports whether the revocation status of a path will do.
 func (c *examination) accepts(p pathResult) bool {
 	return p.revocation == RevocationGood ||
-		p.revocation == RevocationUnknown && c.opts.AllowUnknownRevocation && !p.curtailed
+		p.revocation == RevocationUnknown && (c.opts.AllowUnknownRevocation || !p.lacking) && !p.curtailed
 }
 
 // shortOfData is ErrValidationData, with what was there and not taken in.
@@ -340,7 +372,7 @@ func (c *examination) timestamps() {
 				continue
 			}
 			if err := c.readStamp(s, c.proofFor(s)); err != nil {
-				s.result.Status, s.result.Error = Failed, err
+				s.result.Status, s.result.Err = Failed, err
 				continue
 			}
 			s.result.Status = Passed
@@ -383,7 +415,11 @@ func (c *examination) certificate() {
 	if p.x509Chain != nil {
 		c.out.Chains = [][]*x509.Certificate{p.x509Chain}
 	}
+	c.out.PKIXChain = p.pkixChain()
 	if !c.accepts(p) {
+		if p.revocation == RevocationUnknown {
+			c.out.Chain, c.out.Chains, c.out.PKIXChain = ChainRevocationUnknown, nil, nil
+		}
 		c.fail(Indeterminate, p.sub, p.err)
 	}
 }

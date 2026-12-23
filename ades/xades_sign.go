@@ -197,7 +197,7 @@ func SignXAdES(ctx context.Context, data []byte, signer xmldsig.Signer, opts *XA
 	if o.Level > LevelB && o.Timestamper == nil {
 		return nil, ErrValidationData
 	}
-	if o.Level > LevelT && (o.Validation == nil || len(o.Validation.Roots) == 0) {
+	if o.Level > LevelT && (o.Validation == nil || !o.Validation.hasRoots()) {
 		return nil, ErrValidationData
 	}
 	if o.ID == "" {

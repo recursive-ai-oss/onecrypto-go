@@ -43,8 +43,11 @@
 // only when every signature is sound and every signer chains to one of
 // [VerifyOptions].Roots. Set [VerifyOptions].SignatureOnly to ask the first
 // question alone. Revocation is
-// judged from the lists and responses given or carried; without them it is
-// reported as unknown.
+// judged from the lists and responses given or carried, and by default a signer
+// whose status they do not settle is not trusted. The error then matches
+// validate.ErrRevocationUnknown, which it never does when something else is
+// wrong, so the result can be shown as signed but not checked;
+// [VerifyOptions].AllowUnknownRevocation accepts such a signer.
 //
 // Signatures with MD5 are refused unless the policy allows them
 // ([policy.Policy.AllowExistingMD5]); SHA-1 is accepted and flagged. A
@@ -60,6 +63,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -113,8 +117,9 @@ var (
 	// matches onecrypto.ErrFormat: the message is not one that can be verified.
 	ErrNoSigners = errs.New(errs.ErrFormat, "cms: the message has no signers, nothing was verified")
 	// ErrNoTrustAnchors is returned when verification was given no Roots and
-	// SignatureOnly was not set. It matches onecrypto.ErrPolicy.
-	ErrNoTrustAnchors = errs.New(errs.ErrPolicy, "cms: no trust anchors: set Roots, or SignatureOnly to check signatures without trust")
+	// SignatureOnly was not set. It is validate.ErrNoTrustAnchors and matches
+	// onecrypto.ErrPolicy.
+	ErrNoTrustAnchors = validate.ErrNoTrustAnchors
 )
 
 func malformed(what string) error { return errs.New(errs.ErrFormat, "cms: malformed "+what) }

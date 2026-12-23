@@ -51,9 +51,9 @@ type RequestOptions struct {
 	// Nonce ties the answer to this request. Pass NewNonce() and give it to
 	// Verify to refuse a replayed answer.
 	Nonce []byte
-	// Signer and SignerCertificate sign the request, and Chain travels with
+	// Key and SignerCertificate sign the request, and Chain travels with
 	// it.
-	Signer            crypto.Signer
+	Key               crypto.Signer
 	SignerCertificate *pkix.Certificate
 	Chain             []*pkix.Certificate
 	// Signature adjusts how the request is signed.
@@ -73,7 +73,7 @@ func CreateRequest(issuer *pkix.Certificate, certificates []*pkix.Certificate, o
 	if o != nil {
 		opts = *o
 	}
-	if opts.Signer == nil {
+	if opts.Key == nil {
 		if opts.SignerCertificate != nil {
 			return nil, errs.New(errs.ErrWrongKey, "ocsp: a signer certificate without a signer")
 		}
@@ -89,7 +89,7 @@ func CreateRequest(issuer *pkix.Certificate, certificates []*pkix.Certificate, o
 	if err != nil {
 		return nil, err
 	}
-	return p.signWith(opts.Signer)
+	return p.signWith(opts.Key)
 }
 
 // PrepareRequest is the first half of a signed request whose key is elsewhere.
@@ -179,11 +179,13 @@ type VerifyOptions struct {
 // which the caller vouches for: no path is built. The error is nil only when
 // an authorised responder's current answer is that the certificate is good.
 // Otherwise the returned status is revoked or unknown and the error says why;
-// an unknown status must never be taken for good.
+// an unknown status must never be taken for good. The error for an unknown
+// status matches validate.ErrRevocationUnknown.
 //
 // A good answer with Revocation.ResponderUnchecked set comes from a delegated
-// responder whose own revocation status nothing showed. Set
-// VerifyOptions.Validate.Revocation to require it.
+// responder whose own revocation status nothing showed. It is given only when
+// VerifyOptions.Validate.Revocation is validate.RequireNone; by default such an
+// answer is unknown.
 func Verify(response []byte, cert, issuer *pkix.Certificate, o *VerifyOptions) (validate.Revocation, error) {
 	var none validate.Revocation
 	var v VerifyOptions
@@ -225,12 +227,12 @@ func Verify(response []byte, cert, issuer *pkix.Certificate, o *VerifyOptions) (
 		return none, err
 	}
 	switch result.Status {
-	case validate.Good:
+	case validate.RevocationGood:
 		return result, nil
-	case validate.Revoked:
+	case validate.RevocationRevoked:
 		return result, errs.New(errs.ErrPolicy, "ocsp: the certificate is revoked")
 	}
-	return result, errs.New(errs.ErrPolicy, "ocsp: the status of the certificate is not established")
+	return result, errs.New(validate.ErrRevocationUnknown, "ocsp: the status of the certificate is not established")
 }
 
 func keyHash(c *pkix.Certificate) []byte {

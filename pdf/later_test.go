@@ -40,7 +40,7 @@ func refused(t *testing.T, p party, file []byte, why string, changes ...pdf.Chan
 		t.Fatalf("%s: %v", why, err)
 	}
 	s := res.Signatures[0]
-	if err == nil || s.Valid() || !s.DisallowedChanges || !errors.Is(s.Error, pdf.ErrModified) {
+	if err == nil || s.Valid() || !s.DisallowedChanges || !errors.Is(s.Err, pdf.ErrModified) {
 		t.Fatalf("%s: let through: %v, %+v", why, err, s.Changes)
 	}
 	for _, c := range s.Changes {
@@ -59,7 +59,7 @@ func accepted(t *testing.T, p party, file []byte, changes pdf.ChangeOptions) {
 	if err != nil {
 		if res != nil {
 			for _, s := range res.Signatures {
-				t.Log(s.Field, s.Error, s.Changes)
+				t.Log(s.Field, s.Err, s.Changes)
 			}
 		}
 		t.Fatal(err)

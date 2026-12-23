@@ -30,7 +30,7 @@ func TestAnchorTargetWithoutBudget(t *testing.T) {
 		CRLs: []*pkix.CRL{revoking(root, pinned.c)}, Budget: validate.NewBudget(1, 0)}
 	// Another signer of the same message is validated first.
 	validate.Validate(other.c, &o)
-	r := expect(t, "spent budget", pinned.c, o, validate.Indeterminate, validate.Unknown)
+	r := expect(t, "spent budget", pinned.c, o, validate.Indeterminate, validate.RevocationUnknown)
 	if !r.LimitReached {
 		t.Error("the limit is not reported")
 	}
@@ -42,21 +42,21 @@ func TestAnchorTargetWithoutIssuer(t *testing.T) {
 	pinned := endEntity(root)
 	o := validate.Options{Anchors: validate.Anchors(pinned.c), Time: now, Revocation: validate.RequireAll}
 	o.CRLs = []*pkix.CRL{clean(root)}
-	expect(t, "a list without it", pinned.c, o, validate.Valid, validate.Unknown)
+	expect(t, "a list without it", pinned.c, o, validate.Valid, validate.RevocationUnknown)
 	o.CRLs = []*pkix.CRL{revoking(root, pinned.c)}
-	expect(t, "a list with it", pinned.c, o, validate.Indeterminate, validate.Unknown)
+	expect(t, "a list with it", pinned.c, o, validate.Indeterminate, validate.RevocationUnknown)
 	o.CRLs, o.EmbeddedCRLs = nil, o.CRLs
-	expect(t, "an embedded list", pinned.c, o, validate.Indeterminate, validate.Unknown)
+	expect(t, "an embedded list", pinned.c, o, validate.Indeterminate, validate.RevocationUnknown)
 	o.EmbeddedCRLs = nil
 	o.OCSP = []*pkix.OCSPBasicResponse{answer(root, root, pinned.c, pkix.OCSPRevoked, now, now, now.Add(day))}
-	expect(t, "a response", pinned.c, o, validate.Indeterminate, validate.Unknown)
+	expect(t, "a response", pinned.c, o, validate.Indeterminate, validate.RevocationUnknown)
 	o.OCSP = []*pkix.OCSPBasicResponse{answer(root, root, endEntity(root).c, pkix.OCSPRevoked, now, now, now.Add(day))}
-	expect(t, "a response about another", pinned.c, o, validate.Valid, validate.Unknown)
+	expect(t, "a response about another", pinned.c, o, validate.Valid, validate.RevocationUnknown)
 	// A revocation no key can read leaves the status open, whoever wrote
 	// it, even with the issuer's key at hand.
 	o.OCSP, o.CRLs = nil, []*pkix.CRL{revoking(stranger(x509.KeyUsageCRLSign), pinned.c)}
 	o.Intermediates = []*pkix.Certificate{root.c}
-	expect(t, "a stranger's list beside the issuer", pinned.c, o, validate.Indeterminate, validate.Unknown)
+	expect(t, "a stranger's list beside the issuer", pinned.c, o, validate.Indeterminate, validate.RevocationUnknown)
 }
 
 // A list of an indirect issuer that revokes, signed with a refused algorithm,
@@ -90,11 +90,11 @@ func TestRefusedIndirectRevocation(t *testing.T) {
 			Intermediates: []*pkix.Certificate{mid.c, sub.c, aside.c, signer.c},
 			CRLs:          []*pkix.CRL{clean(root), clean(mid), clean(sub), clean(aside), indirect}}
 		name := by.c.Subject.String()
-		expect(t, name+" control", leaf.c, o, validate.Invalid, validate.Revoked)
+		expect(t, name+" control", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 		o.Policy = refusing(policy.SHA384)
-		expect(t, name+" supplied", leaf.c, o, validate.Indeterminate, validate.Unknown)
+		expect(t, name+" supplied", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
 		o.CRLs, o.EmbeddedCRLs = o.CRLs[:4], o.CRLs[4:]
-		expect(t, name+" embedded", leaf.c, o, validate.Indeterminate, validate.Unknown)
+		expect(t, name+" embedded", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
 	}
 }
 
@@ -112,7 +112,7 @@ func TestRefusedResponderRevocation(t *testing.T) {
 			OCSP: []*pkix.OCSPBasicResponse{must(pkix.ParseOCSPResponse(raw, nil)).Basic,
 				said(root, resp, leaf.c, pkix.OCSPGood, now, now.Add(day), resp.c)}}
 		o.Policy = refusing(policy.SHA384)
-		expect(t, "refused answer about the responder", leaf.c, o, validate.Indeterminate, validate.Unknown)
+		expect(t, "refused answer about the responder", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
 	}
 }
 
@@ -142,7 +142,7 @@ func TestResponderNamesReadOnce(t *testing.T) {
 	leaf, o := crowd(60, 60)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	expect(t, "crowded", leaf.c, o, validate.Valid, validate.Good)
+	expect(t, "crowded", leaf.c, o, validate.Valid, validate.RevocationGood)
 	runtime.ReadMemStats(&after)
 	// Reading the long name for each of the 3600 pairs takes over 30 MB.
 	if n := after.TotalAlloc - before.TotalAlloc; n > 12<<20 {
@@ -154,13 +154,13 @@ func TestResponderNamesReadOnce(t *testing.T) {
 func TestResponderPairsBounded(t *testing.T) {
 	leaf, o := crowd(4, 60)
 	o.Limits.MaxSearchSteps = 2
-	r := expect(t, "over the bound", leaf.c, o, validate.Indeterminate, validate.Unknown)
+	r := expect(t, "over the bound", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
 	if !r.LimitReached {
 		t.Error("the limit is not reported")
 	}
 	o.Limits.MaxSearchSteps = 0
 	o.Budget = validate.NewBudget(0, 2)
-	expect(t, "over the shared bound", leaf.c, o, validate.Indeterminate, validate.Unknown)
+	expect(t, "over the shared bound", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
 }
 
 // madeUp is a certificate anyone can make: the authority's name, a key of
@@ -199,18 +199,18 @@ func TestAnchorTargetBesideMadeUpIssuers(t *testing.T) {
 			o.Intermediates = []*pkix.Certificate{junk}
 			// The authority's own key reads a response whoever wraps it.
 			if name == "authority's key, no lists" && len(o.OCSP) > 0 {
-				expect(t, name, pinned.c, o, validate.Invalid, validate.Revoked)
+				expect(t, name, pinned.c, o, validate.Invalid, validate.RevocationRevoked)
 				continue
 			}
-			expect(t, name, pinned.c, o, validate.Indeterminate, validate.Unknown)
+			expect(t, name, pinned.c, o, validate.Indeterminate, validate.RevocationUnknown)
 		}
 		// Beside the issuer's certificate the made up one changes nothing.
 		o := base
 		o.Anchors = validate.Anchors(root.c, pinned.c)
 		o.Intermediates, o.CRLs = []*pkix.Certificate{junk}, []*pkix.CRL{clean(root)}
-		expect(t, name+", sound", pinned.c, o, validate.Valid, validate.Good)
+		expect(t, name+", sound", pinned.c, o, validate.Valid, validate.RevocationGood)
 		o.Anchors, o.Intermediates = base.Anchors, []*pkix.Certificate{junk, root.c}
-		expect(t, name+", sound, issuer supplied", pinned.c, o, validate.Valid, validate.Unknown)
+		expect(t, name+", sound, issuer supplied", pinned.c, o, validate.Valid, validate.RevocationUnknown)
 	}
 }
 
@@ -259,12 +259,12 @@ func TestAnchorTargetBesideRewrittenKeys(t *testing.T) {
 		byList, byResponse := o, o
 		byList.CRLs = []*pkix.CRL{revoking(ca, pinned)}
 		byResponse.OCSP = []*pkix.OCSPBasicResponse{answer(ca, ca, pinned, pkix.OCSPRevoked, now, now, now.Add(day))}
-		expect(t, name+", a list", pinned, byList, validate.Indeterminate, validate.Unknown)
-		expect(t, name+", a response", pinned, byResponse, validate.Indeterminate, validate.Unknown)
+		expect(t, name+", a list", pinned, byList, validate.Indeterminate, validate.RevocationUnknown)
+		expect(t, name+", a response", pinned, byResponse, validate.Indeterminate, validate.RevocationUnknown)
 		// With the authority's certificate the revocation is read.
 		byResponse.Intermediates = append(byResponse.Intermediates, ca.c)
-		expect(t, name+", the issuer supplied", pinned, byResponse, validate.Invalid, validate.Revoked)
+		expect(t, name+", the issuer supplied", pinned, byResponse, validate.Invalid, validate.RevocationRevoked)
 		byResponse.OCSP = []*pkix.OCSPBasicResponse{answer(ca, ca, pinned, pkix.OCSPGood, now, now, now.Add(day))}
-		expect(t, name+", sound", pinned, byResponse, validate.Valid, validate.Unknown)
+		expect(t, name+", sound", pinned, byResponse, validate.Valid, validate.RevocationUnknown)
 	}
 }

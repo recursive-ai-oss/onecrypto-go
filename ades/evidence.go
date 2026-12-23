@@ -142,28 +142,65 @@ func (e *evidence) clone() *evidence {
 	return &c
 }
 
+// hasRoots reports whether trust anchors were named.
+func (o *VerifyOptions) hasRoots() bool { return len(o.Roots) > 0 || len(o.PKIXRoots) > 0 }
+
+// bothForms returns the encodings of the certificates of whichever list is set.
+func bothForms(field string, std []*x509.Certificate, model []*pkix.Certificate) ([][]byte, error) {
+	if len(std) > 0 && len(model) > 0 {
+		return nil, formatError("set " + field + " or PKIX" + field + ", not both")
+	}
+	var out [][]byte
+	for _, c := range std {
+		if c == nil {
+			return nil, formatError("a nil certificate in the options")
+		}
+		out = append(out, c.Raw)
+	}
+	for _, c := range model {
+		if c == nil {
+			return nil, formatError("a nil certificate in the options")
+		}
+		out = append(out, c.Raw)
+	}
+	return out, nil
+}
+
 // callerEvidence reads what the options bring. Anything that cannot be taken
 // in is an error: a verdict must not be reached as if it had not been given.
 func callerEvidence(o *VerifyOptions) (*evidence, error) {
 	e := &evidence{}
-	for _, list := range [][]*x509.Certificate{o.Certificates, o.Roots} {
-		for _, c := range list {
-			if c == nil {
-				return nil, formatError("a nil certificate in the options")
-			}
-			if _, err := e.addCertificate(c.Raw, false); err != nil {
-				return nil, fmt.Errorf("ades: a certificate of the options: %w", err)
-			}
+	certificates, err := bothForms("Certificates", o.Certificates, o.PKIXCertificates)
+	if err != nil {
+		return nil, err
+	}
+	roots, err := bothForms("Roots", o.Roots, o.PKIXRoots)
+	if err != nil {
+		return nil, err
+	}
+	for _, der := range slices.Concat(certificates, roots) {
+		if _, err := e.addCertificate(der, false); err != nil {
+			return nil, fmt.Errorf("ades: a certificate of the options: %w", err)
 		}
 	}
-	for i, der := range o.CRLs {
-		if err := e.addCRL(der, false); err != nil {
+	for i, list := range o.CRLs {
+		if list == nil {
+			return nil, formatError("a nil revocation list in the options")
+		}
+		if err := e.addCRL(list.Raw, false); err != nil {
 			return nil, fmt.Errorf("ades: VerifyOptions.CRLs[%d]: %w", i, err)
 		}
 	}
-	for i, der := range o.OCSPResponses {
-		if err := e.addOCSP(der, false); err != nil {
-			return nil, fmt.Errorf("ades: VerifyOptions.OCSPResponses[%d]: %w", i, err)
+	for i, answer := range o.OCSP {
+		if answer == nil {
+			return nil, formatError("a nil OCSP response in the options")
+		}
+		response, err := ocspResponse(answer.Raw)
+		if err == nil {
+			err = e.addOCSP(response, false)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("ades: VerifyOptions.OCSP[%d]: %w", i, err)
 		}
 	}
 	return e, nil
@@ -294,10 +331,25 @@ type pathResult struct {
 	// curtailed is set when supplied revocation data was not read, for a work
 	// limit or any other reason, which no option allows.
 	curtailed bool
+	// lacking is set when a certificate that the options require a status for
+	// has none.
+	lacking bool
 	// crls, ocsps and signers are what settled the status of the path.
 	crls    []*crlItem
 	ocsps   []*ocspItem
 	signers []*certificate
+}
+
+// pkixChain is the path, leaf first, when it was accepted.
+func (p pathResult) pkixChain() []*pkix.Certificate {
+	if p.status != ChainTrusted {
+		return nil
+	}
+	var out []*pkix.Certificate
+	for _, c := range p.chain {
+		out = append(out, c.full)
+	}
+	return out
 }
 
 type standardValidator struct {
@@ -309,8 +361,10 @@ type standardValidator struct {
 func newValidator(opts *VerifyOptions, ev *evidence) *standardValidator {
 	v := &standardValidator{opts: opts, ev: ev}
 	if opts.TrustedLists == nil {
-		for _, c := range opts.Roots {
-			if p, err := pkix.FromX509(c); err == nil {
+		// callerEvidence has refused both forms at once.
+		roots, _ := bothForms("Roots", opts.Roots, opts.PKIXRoots)
+		for _, der := range roots {
+			if p, err := pkix.ParseCertificate(der); err == nil {
 				v.anchors = append(v.anchors, validate.Anchor{Certificate: p})
 			}
 		}
@@ -333,8 +387,8 @@ const ocspMaxAge = 24 * time.Hour
 
 func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 	r := pathResult{status: ChainUnknown, sub: NoCertificateChainFound}
-	if v.opts.TrustedLists == nil && len(v.opts.Roots) == 0 {
-		r.status, r.err = ChainNotChecked, refused("no trust anchors")
+	if v.opts.TrustedLists == nil && !v.opts.hasRoots() {
+		r.status, r.err = ChainNotChecked, errs.New(validate.ErrNoTrustAnchors, "ades: no trust anchors: set Roots or TrustedLists")
 		return r
 	}
 	// RFC 5280 section 4.2.1.3: a key usage extension must allow signing.
@@ -425,7 +479,7 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 		unread = cmp.Or(unread, s.Unread)
 		limit = limit || s.LimitReached
 		switch {
-		case s.Status == validate.Revoked:
+		case s.Status == validate.RevocationRevoked:
 			if r.revocation != RevocationRevoked {
 				r.revocation, r.revokedAt = RevocationRevoked, s.At
 				if r.status == ChainTrusted {
@@ -436,10 +490,14 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 					r.err = refused("a certificate of the path is revoked")
 				}
 			}
-		case !m.Anchor && s.Status == validate.Unknown && r.revocation == RevocationGood:
-			r.revocation = RevocationUnknown
-			if r.status == ChainTrusted {
-				r.sub, r.err = RevocationDataNotYetObtained, refused("no usable revocation data for a certificate of the path")
+		case !m.Anchor && s.Status == validate.RevocationUnknown:
+			required := v.opts.Revocation == validate.RequireAll || v.opts.Revocation == validate.RequireEndEntity && i == 0
+			r.lacking = r.lacking || required
+			if r.revocation == RevocationGood {
+				r.revocation = RevocationUnknown
+				if r.status == ChainTrusted {
+					r.sub, r.err = RevocationDataNotYetObtained, errs.New(validate.ErrRevocationUnknown, "ades: no usable revocation data for a certificate of the path")
+				}
 			}
 		}
 		for _, l := range s.CRLs {
@@ -461,16 +519,19 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 	if (limit || unread != "") && r.revocation != RevocationRevoked {
 		r.curtailed, r.revocation = true, RevocationUnknown
 		if r.status == ChainTrusted {
-			r.sub, r.err = RevocationDataNotYetObtained, unsupported("revocation data was not read: "+unread)
+			cause := unsupported("revocation data was not read: " + unread)
 			if limit {
-				r.err = limited("work on revocation data")
+				cause = limited("work on revocation data")
 			}
+			r.sub, r.err = RevocationDataNotYetObtained, errs.Tag(cause, validate.ErrRevocationUnknown)
 		}
 	}
 	if v.ev.unread != nil && r.revocation != RevocationRevoked {
+		// Whatever the scope, data passed over may have revoked anything.
+		r.lacking = true
 		r.revocation = RevocationUnknown
 		if r.status == ChainTrusted {
-			r.sub, r.err = RevocationDataNotYetObtained, v.ev.unread
+			r.sub, r.err = RevocationDataNotYetObtained, errs.Tag(v.ev.unread, validate.ErrRevocationUnknown)
 		}
 	}
 	return r

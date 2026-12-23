@@ -35,7 +35,7 @@ func cert(t testing.TB, name string) *x509.Certificate {
 }
 
 func roots(t testing.TB) *cms.VerifyOptions {
-	return &cms.VerifyOptions{Roots: []*x509.Certificate{cert(t, "openssl/root.cer")}}
+	return &cms.VerifyOptions{Roots: []*x509.Certificate{cert(t, "openssl/root.cer")}, AllowUnknownRevocation: true}
 }
 
 // md5Policy is the standard policy with old MD5 signatures allowed.
@@ -307,7 +307,7 @@ func TestLimitsAndPolicy(t *testing.T) {
 
 func TestDigestAlgorithmAndAttributes(t *testing.T) {
 	signer := func(name string, h crypto.Hash) cms.Signer {
-		return cms.Signer{Certificate: cert(t, "openssl/"+name+".cer"), Digest: h}
+		return cms.Signer{Certificate: cert(t, "openssl/"+name+".cer"), Hash: h}
 	}
 	alg, err := cms.MICAlg(signer("rsa", 0), signer("p256", crypto.SHA512), signer("rsa", 0))
 	if err != nil || alg != "sha-256,sha-512" {

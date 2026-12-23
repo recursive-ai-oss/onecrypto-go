@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"time"
 
-	"recursiveai.org/go/onecrypto/certstatus"
 	"recursiveai.org/go/onecrypto/der"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -44,9 +43,16 @@ type VerifyOptions struct {
 	CRLs []*pkix.CRL
 	OCSP []*pkix.OCSPBasicResponse
 	// Revocation says which certificates must have a known status to be
-	// trusted. The zero value, validate.RequireNone, trusts a chain with an
-	// unknown status and says so in the result.
+	// trusted. The zero value, validate.RequireAll, asks it of every
+	// certificate below the root. A signer for which nothing but that is
+	// missing has Chain ChainRevocationUnknown, and the error matches
+	// validate.ErrRevocationUnknown.
 	Revocation validate.Scope
+	// AllowUnknownRevocation trusts a chain although there is no data to
+	// settle a status that Revocation requires. The result still says
+	// RevocationUnknown. It does not cover revocation data that was supplied,
+	// by the caller or the message, and could not be read.
+	AllowUnknownRevocation bool
 	// PathLimits bounds the work of path validation; zero fields mean the
 	// defaults of validate.Limits. MaxSignatures and MaxSearchSteps are also
 	// totals for the whole message, over all signers and countersigners,
@@ -69,8 +75,10 @@ type VerifyOptions struct {
 	// Zero means now. The signing-time attribute is never used for this.
 	Time time.Time
 	// KeyUsages lists the extended key usages of which a signer's chain must
-	// allow one. Empty means any; S/MIME callers should set
-	// x509.ExtKeyUsageEmailProtection.
+	// allow one. Empty means x509.ExtKeyUsageEmailProtection: a certificate
+	// passes when it names that purpose or any purpose, or has no extended key
+	// usage at all. Name the purposes of other uses, or x509.ExtKeyUsageAny to
+	// accept every one.
 	KeyUsages []x509.ExtKeyUsage
 	// SignerKeyUsage lists the key usage bits of which a signer certificate
 	// with that extension must have one. Nil means digitalSignature or
@@ -84,24 +92,25 @@ type VerifyOptions struct {
 }
 
 // ChainStatus says whether a signer's certificate is trusted.
-type ChainStatus = certstatus.ChainStatus
+type ChainStatus = validate.ChainStatus
 
-// The chain statuses, those of package certstatus.
+// The chain statuses, those of package pkix/validate.
 const (
-	ChainNotChecked = certstatus.ChainNotChecked
-	ChainUntrusted  = certstatus.ChainUntrusted
-	ChainUnknown    = certstatus.ChainUnknown
-	ChainTrusted    = certstatus.ChainTrusted
+	ChainNotChecked        = validate.ChainNotChecked
+	ChainUntrusted         = validate.ChainUntrusted
+	ChainUnknown           = validate.ChainUnknown
+	ChainTrusted           = validate.ChainTrusted
+	ChainRevocationUnknown = validate.ChainRevocationUnknown
 )
 
 // RevocationStatus says what is known about revocation.
-type RevocationStatus = certstatus.RevocationStatus
+type RevocationStatus = validate.RevocationStatus
 
-// The revocation statuses, those of package certstatus.
+// The revocation statuses, those of package pkix/validate.
 const (
-	RevocationUnknown = certstatus.RevocationUnknown
-	RevocationGood    = certstatus.RevocationGood
-	RevocationRevoked = certstatus.RevocationRevoked
+	RevocationUnknown = validate.RevocationUnknown
+	RevocationGood    = validate.RevocationGood
+	RevocationRevoked = validate.RevocationRevoked
 )
 
 // SignerResult is what was found out about one signer. The signature and the
@@ -168,6 +177,18 @@ type SignerResult struct {
 // one of the given roots.
 func (r *SignerResult) Trusted() bool {
 	return r != nil && r.SignatureValid && r.Chain == ChainTrusted
+}
+
+// EmailAddresses returns the addresses of the signer certificate: the
+// rfc822Name entries of its subject alternative name and the emailAddress
+// attributes of its subject (RFC 8550 section 3). Compare them with the sender
+// of a message before showing the signature as theirs: trust in the chain does
+// not say the signer is that sender. They mean nothing unless Trusted.
+func (r *SignerResult) EmailAddresses() []string {
+	if r == nil || r.PKIXCertificate == nil {
+		return nil
+	}
+	return emailAddresses(r.PKIXCertificate)
 }
 
 // Result is the outcome of verifying a SignedData.
@@ -350,9 +371,13 @@ func (v *verifier) run(sd *SignedData, d *digests) (*Result, error) {
 	if !trust {
 		return res, ErrNoTrustAnchors
 	}
-	for i, r := range res.Signers {
-		if r.Chain != ChainTrusted {
-			return res, &SignerError{i, false, "chain", "RFC 5280 6", errs.Wrap(errs.ErrPolicy, "certificate is "+r.Chain.String(), r.ChainError)}
+	// A signer with something else wrong is reported before one whose
+	// revocation status is all that is missing.
+	for _, unchecked := range []bool{false, true} {
+		for i, r := range res.Signers {
+			if r.Chain != ChainTrusted && (r.Chain == ChainRevocationUnknown) == unchecked {
+				return res, &SignerError{i, false, "chain", "RFC 5280 6", errs.Wrap(errs.ErrPolicy, "certificate is not trusted: "+r.Chain.String(), r.ChainError)}
+			}
 		}
 	}
 	return res, nil
@@ -377,6 +402,8 @@ func noteOutcomes(signers []*SignerResult, trust, signatureOnly bool) {
 				r.note("chain", "RFC 5280 6", status, nil)
 			case ChainUnknown:
 				r.note("chain", "RFC 5280 6", CheckUnsupported, r.ChainError)
+			case ChainRevocationUnknown:
+				r.note("chain", "RFC 5280 6", CheckRevocationUnknown, r.ChainError)
 			default:
 				r.note("chain", "RFC 5280 6", CheckFailed, r.ChainError)
 			}
@@ -389,6 +416,9 @@ func noteOutcomes(signers []*SignerResult, trust, signatureOnly bool) {
 					err = c.ChainError
 				}
 				status = CheckFailed
+				if c.SignatureValid && c.Chain == ChainRevocationUnknown {
+					status = CheckRevocationUnknown
+				}
 			}
 			r.note("countersignatures", "RFC 5652 11.4", status, err)
 		}
@@ -577,7 +607,8 @@ func replaces(next, kept *SignerResult) bool {
 	if kept.Revocation == RevocationRevoked {
 		return next.Chain == ChainTrusted && next.Revocation == RevocationGood
 	}
-	return next.Chain == ChainTrusted || next.Revocation == RevocationRevoked
+	return next.Chain == ChainTrusted || next.Revocation == RevocationRevoked ||
+		next.Chain == ChainRevocationUnknown && kept.Chain != ChainTrusted
 }
 
 // noteVerified records the checks on the certificate that verified.
@@ -630,7 +661,7 @@ func (v *verifier) keyUsage(c *pkix.Certificate) error {
 // VerifyOptions.KeyUsages to the whole chain. c is nil for a certificate
 // crypto/x509 cannot represent, whose extension is then not judged.
 func (v *verifier) extendedKeyUsage(c *x509.Certificate, p *pkix.Certificate) error {
-	if len(v.opts.KeyUsages) == 0 || slices.Contains(v.opts.KeyUsages, x509.ExtKeyUsageAny) {
+	if slices.Contains(v.opts.KeyUsages, x509.ExtKeyUsageAny) {
 		return nil
 	}
 	if c == nil {
@@ -642,12 +673,20 @@ func (v *verifier) extendedKeyUsage(c *x509.Certificate, p *pkix.Certificate) er
 	if len(c.ExtKeyUsage)+len(c.UnknownExtKeyUsage) == 0 {
 		return nil
 	}
-	for _, want := range v.opts.KeyUsages {
+	for _, want := range v.usages() {
 		if slices.Contains(c.ExtKeyUsage, want) || slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageAny) {
 			return nil
 		}
 	}
 	return errs.New(errs.ErrPolicy, "cms: the extended key usage of the certificate does not allow this use")
+}
+
+// usages is VerifyOptions.KeyUsages with its default.
+func (v *verifier) usages() []x509.ExtKeyUsage {
+	if len(v.opts.KeyUsages) == 0 {
+		return []x509.ExtKeyUsage{x509.ExtKeyUsageEmailProtection}
+	}
+	return v.opts.KeyUsages
 }
 
 func (r *SignerResult) setCertificate(c *pkix.Certificate) {

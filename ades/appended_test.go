@@ -26,7 +26,7 @@ func TestTimestampAppendedAfterArchive(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	forged, signerRevoked, archived, tsaRevoked, verified := now.Add(1*time.Hour), now.Add(2*time.Hour), now.Add(3*time.Hour), now.Add(4*time.Hour), now.Add(5*time.Hour)
 	clock := archived
-	build := &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: [][]byte{p.crl}, Time: archived.Add(time.Minute)}
+	build := &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: crls(p.crl), Time: archived.Add(time.Minute)}
 	doc, err := ades.SignXAdES(context.Background(), []byte(invoice), p.signer, &ades.XAdESOptions{Level: ades.LevelLTA, Timestamper: timestamperAt(t, p.tsaID, &clock), Validation: build})
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +43,7 @@ func TestTimestampAppendedAfterArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verify := &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: [][]byte{crl.Raw}, Time: verified}
+	verify := &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: []*pkix.CRL{crl}, Time: verified}
 	check := func(what string, data []byte) *ades.XAdESSignature {
 		s, err := one(t, data, verify)
 		if s.Indication != ades.Indeterminate || s.SubIndication != ades.RevokedNoProof {

@@ -52,7 +52,7 @@ func (s *Signature) Valid() bool { return s.Indication == ades.TotalPassed }
 
 // CoversDocument reports whether the signature covers the file to its end.
 func (s *Signature) CoversDocument() bool {
-	return s.RevisionEnd > 0 && !s.LaterRevisions && !errors.Is(s.Error, ErrByteRange)
+	return s.RevisionEnd > 0 && !s.LaterRevisions && !errors.Is(s.Err, ErrByteRange)
 }
 
 // Store counts the entries of the document security store.
@@ -130,7 +130,7 @@ func (v *verification) verdict() error {
 	}
 	for _, s := range v.result.Signatures {
 		if !s.Valid() {
-			return s.Error
+			return s.Err
 		}
 	}
 	return nil
@@ -180,7 +180,7 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 		v.inner = inner
 		for j, s := range inner.Signatures {
 			var reason *ades.VerifyError
-			if errors.As(s.Error, &reason) {
+			if errors.As(s.Err, &reason) {
 				reason.Signature = at[j]
 			}
 			v.result.Signatures[at[j]] = &Signature{PAdESSignature: *s}
@@ -237,7 +237,7 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 // fail records that the signature did not pass. A verdict already against it is
 // kept.
 func (s *Signature) fail(i int, indication ades.Indication, sub ades.SubIndication, err error) {
-	if s.Error != nil {
+	if s.Err != nil {
 		return
 	}
 	// The qualification was for a signature that passed.
@@ -245,7 +245,7 @@ func (s *Signature) fail(i int, indication ades.Indication, sub ades.SubIndicati
 		s.Qualification = ades.QualificationIndeterminate
 	}
 	s.Indication, s.SubIndication = indication, sub
-	s.Error = &ades.VerifyError{Signature: i, Indication: indication, SubIndication: sub, Err: err}
+	s.Err = &ades.VerifyError{Signature: i, Indication: indication, SubIndication: sub, Err: err}
 }
 
 func blank(b []byte) bool {

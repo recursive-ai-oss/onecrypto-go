@@ -30,7 +30,7 @@ func TestPolicyDecidesPKCS1v15(t *testing.T) {
 	noV15.Rules[policy.RSAPKCS1v15] = policy.Rule{Reason: "test"}
 	noV15.FIPS = false
 	for _, name := range []string{"rsa-v15-aes-256-cbc", "rsa-v15-aes-256-gcm"} {
-		_, _, err := cms.DecryptBytes(read(t, "encrypted/"+name+".der"), []cms.RecipientKey{recipientKey(t, "rsa")}, &cms.DecryptOptions{Policy: noV15})
+		_, _, err := cms.DecryptBytes(read(t, "encrypted/"+name+".der"), []cms.RecipientKey{recipientKey(t, "rsa")}, &cms.DecryptOptions{AllowUnauthenticated: true, Policy: noV15})
 		var refused *policy.Error
 		if !errors.As(err, &refused) || refused.Decision.Algorithm != policy.RSAPKCS1v15 {
 			t.Error(name, err)
@@ -40,12 +40,12 @@ func TestPolicyDecidesPKCS1v15(t *testing.T) {
 	key := []cms.RecipientKey{recipientKey(t, "rsa")}
 	flagged := func(d policy.Decision) bool { return d.Algorithm == policy.RSAPKCS1v15 }
 	for _, name := range []string{"rsa-v15-aes-256-cbc", "rsa-v15-aes-256-gcm"} {
-		_, res, err := cms.DecryptBytes(read(t, "encrypted/"+name+".der"), key, nil)
+		_, res, err := cms.DecryptBytes(read(t, "encrypted/"+name+".der"), key, cbc)
 		if err != nil || !slices.ContainsFunc(res.Warnings, flagged) {
 			t.Error(name, "under Standard:", err)
 		}
 	}
-	_, res, err := cms.DecryptBytes(read(t, "encrypted/rsa-oaep-sha256.der"), key, nil)
+	_, res, err := cms.DecryptBytes(read(t, "encrypted/rsa-oaep-sha256.der"), key, cbc)
 	if err != nil || slices.ContainsFunc(res.Warnings, flagged) {
 		t.Error("OAEP:", err)
 	}
@@ -60,7 +60,7 @@ func TestPolicyDecidesPKCS1v15(t *testing.T) {
 	if err != nil || !slices.ContainsFunc(checked.Warnings, flagged) {
 		t.Error("authenticated under Standard:", err)
 	}
-	_, err = cms.VerifyAuthenticated(nil, bytes.NewReader(sealed), key, &cms.DecryptOptions{Policy: policy.Strict()})
+	_, err = cms.VerifyAuthenticated(nil, bytes.NewReader(sealed), key, &cms.DecryptOptions{AllowUnauthenticated: true, Policy: policy.Strict()})
 	if !errors.Is(err, onecrypto.ErrPolicy) {
 		t.Error("authenticated under Strict:", err)
 	}
@@ -77,7 +77,7 @@ func refusesPKCS1v15(t *testing.T, name string, p *policy.Policy) {
 	t.Helper()
 	key := []cms.RecipientKey{recipientKey(t, "rsa")}
 	for _, msg := range []string{"rsa-v15-aes-256-cbc", "rsa-v15-aes-256-gcm"} {
-		plain, _, err := cms.DecryptBytes(read(t, "encrypted/"+msg+".der"), key, &cms.DecryptOptions{Policy: p})
+		plain, _, err := cms.DecryptBytes(read(t, "encrypted/"+msg+".der"), key, &cms.DecryptOptions{AllowUnauthenticated: true, Policy: p})
 		var refused *policy.Error
 		if !errors.Is(err, onecrypto.ErrPolicy) || !errors.As(err, &refused) || plain != nil {
 			t.Error(name, msg, err)

@@ -116,7 +116,7 @@ func (f *fixer) reencryptCMS(data []byte) error {
 	}
 	// Nothing is returned unless the message's own check passes.
 	plain, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{Certificate: cert, Key: key}},
-		&cms.DecryptOptions{LegacyCiphers: true, Time: f.q.Time, Policy: f.policy})
+		&cms.DecryptOptions{AllowLegacyCiphers: true, AllowUnauthenticated: true, Time: f.q.Time, Policy: f.policy})
 	if err != nil {
 		return failed(IntegrityFailure, err)
 	}

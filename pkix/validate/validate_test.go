@@ -29,7 +29,7 @@ func newChain(t testing.TB) chain {
 }
 
 func (c chain) options() *validate.Options {
-	return &validate.Options{Anchors: validate.Anchors(c.ca.Certificate), Time: time.Now()}
+	return &validate.Options{Anchors: validate.Anchors(c.ca.Certificate), Time: time.Now(), Revocation: validate.RequireNone}
 }
 
 func TestValidate(t *testing.T) {
@@ -54,22 +54,22 @@ func TestValidate(t *testing.T) {
 		change     func(*validate.Options)
 		verdict    validate.Verdict
 		rule       validate.Rule
-		revocation validate.Status
+		revocation validate.RevocationStatus
 	}{
 		{name: "good", change: func(o *validate.Options) { o.CRLs = []*pkix.CRL{list}; o.Revocation = validate.RequireAll },
-			verdict: validate.Valid, revocation: validate.Good},
-		{name: "no revocation data is unknown", verdict: validate.Valid, revocation: validate.Unknown},
+			verdict: validate.Valid, revocation: validate.RevocationGood},
+		{name: "no revocation data is unknown", verdict: validate.Valid, revocation: validate.RevocationUnknown},
 		{name: "required and missing", change: func(o *validate.Options) { o.Revocation = validate.RequireAll },
-			verdict: validate.Indeterminate, rule: validate.RuleRevocation, revocation: validate.Unknown},
+			verdict: validate.Indeterminate, rule: validate.RuleRevocation, revocation: validate.RevocationUnknown},
 		{name: "stale", change: func(o *validate.Options) {
 			o.CRLs, o.Revocation, o.DataTime = []*pkix.CRL{list}, validate.RequireAll, o.Time.Add(30*24*time.Hour)
-		}, verdict: validate.Indeterminate, rule: validate.RuleRevocation, revocation: validate.Unknown},
+		}, verdict: validate.Indeterminate, rule: validate.RuleRevocation, revocation: validate.RevocationUnknown},
 		{name: "another CA's list", change: func(o *validate.Options) {
 			l, _ := other.ca.Revoke(pkix.ReasonUnspecified)
 			o.CRLs, o.Revocation = []*pkix.CRL{l}, validate.RequireAll
-		}, verdict: validate.Indeterminate, rule: validate.RuleRevocation, revocation: validate.Unknown},
+		}, verdict: validate.Indeterminate, rule: validate.RuleRevocation, revocation: validate.RevocationUnknown},
 		{name: "revoked", change: func(o *validate.Options) { o.CRLs = []*pkix.CRL{list, revoked} },
-			verdict: validate.Invalid, rule: validate.RuleRevocation, revocation: validate.Revoked},
+			verdict: validate.Invalid, rule: validate.RuleRevocation, revocation: validate.RevocationRevoked},
 		{name: "no anchor", change: func(o *validate.Options) { o.Anchors = nil },
 			verdict: validate.Invalid, rule: validate.RulePathBuilding},
 		{name: "wrong anchor", change: func(o *validate.Options) { o.Anchors = validate.Anchors(other.ca.Certificate) },

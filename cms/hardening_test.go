@@ -101,12 +101,12 @@ func TestPKCS1v15ShortenedCiphertext(t *testing.T) {
 	remote.Key = failingDecrypter{priv}
 	for _, k := range []cms.RecipientKey{key, remote} {
 		if _, isLocal := k.Key.(*rsa.PrivateKey); isLocal {
-			got, _, err := cms.DecryptBytes(transportedCBC(t, k, encrypted, iv, ct), []cms.RecipientKey{k}, nil)
+			got, _, err := cms.DecryptBytes(transportedCBC(t, k, encrypted, iv, ct), []cms.RecipientKey{k}, cbc)
 			if err != nil || !bytes.Equal(got, plain) {
 				t.Fatal("full length:", err)
 			}
 		}
-		got, _, err := cms.DecryptBytes(transportedCBC(t, k, encrypted[1:], iv, ct), []cms.RecipientKey{k}, nil)
+		got, _, err := cms.DecryptBytes(transportedCBC(t, k, encrypted[1:], iv, ct), []cms.RecipientKey{k}, cbc)
 		if bytes.Equal(got, plain) || err != nil && !errors.Is(err, onecrypto.ErrDecryption) {
 			t.Error("shortened ciphertext:", err)
 		}
@@ -127,7 +127,7 @@ func TestPKCS1v15StandInSecret(t *testing.T) {
 	for i := 0; i < 8000 && msg == nil; i++ {
 		rand.Read(ct)
 		m := transportedCBC(t, key, bad, iv, ct)
-		if got, _, err := cms.DecryptBytes(m, []cms.RecipientKey{key}, nil); err == nil {
+		if got, _, err := cms.DecryptBytes(m, []cms.RecipientKey{key}, cbc); err == nil {
 			msg, plain = m, got
 		}
 	}
@@ -136,21 +136,21 @@ func TestPKCS1v15StandInSecret(t *testing.T) {
 	}
 	again := key
 	again.StandInSecret = bytes.Clone(key.StandInSecret)
-	if got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{again}, nil); err != nil || !bytes.Equal(got, plain) {
+	if got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{again}, cbc); err != nil || !bytes.Equal(got, plain) {
 		t.Error("the same secret:", err)
 	}
 	again.StandInSecret = bytes.Repeat([]byte{2}, 32)
-	if got, _, _ := cms.DecryptBytes(msg, []cms.RecipientKey{again}, nil); bytes.Equal(got, plain) {
+	if got, _, _ := cms.DecryptBytes(msg, []cms.RecipientKey{again}, cbc); bytes.Equal(got, plain) {
 		t.Error("the stand-in does not depend on the secret")
 	}
 	again.StandInSecret = []byte("short")
 	// An *rsa.PrivateKey has a secret of its own: the field is ignored.
 	local := again
 	local.Key = priv
-	if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{local}, nil); errors.Is(err, onecrypto.ErrFormat) {
+	if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{local}, cbc); errors.Is(err, onecrypto.ErrFormat) {
 		t.Error("short secret with a local key:", err)
 	}
-	if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{again}, nil); !errors.Is(err, onecrypto.ErrFormat) {
+	if _, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{again}, cbc); !errors.Is(err, onecrypto.ErrFormat) {
 		t.Error("short secret:", err)
 	}
 }
@@ -233,7 +233,7 @@ func TestPKCS1v15StandInIsStable(t *testing.T) {
 		var msg, plain []byte
 		for i := 0; i < 8000 && msg == nil; i++ {
 			m := build(c.encrypted)
-			if got, _, err := cms.DecryptBytes(m, keys, nil); err == nil {
+			if got, _, err := cms.DecryptBytes(m, keys, cbc); err == nil {
 				msg, plain = m, got
 			}
 		}
@@ -241,7 +241,7 @@ func TestPKCS1v15StandInIsStable(t *testing.T) {
 			t.Fatal(c.name, ": no message ever decrypted")
 		}
 		for range 4 {
-			got, _, err := cms.DecryptBytes(msg, keys, nil)
+			got, _, err := cms.DecryptBytes(msg, keys, cbc)
 			if err != nil || !bytes.Equal(got, plain) {
 				t.Fatal(c.name, ": the same message behaved differently:", err)
 			}
@@ -411,7 +411,7 @@ func TestRelabelledContentType(t *testing.T) {
 		data := oidValue(cms.OIDData)
 		i := bytes.Index(msg, data)
 		msg[i+len(data)-1] = 2 // id-signedData
-		got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{KEK: kek}}, nil)
+		got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{KEK: kek}}, cbc)
 		if got != nil || err != onecrypto.ErrDecryption {
 			t.Error(cipher, ":", err)
 		}
@@ -466,7 +466,7 @@ func TestEncryptPKCS1v15(t *testing.T) {
 		if errors.Is(err, onecrypto.ErrPolicy) != asked {
 			t.Error("asked", asked, err)
 		}
-		if got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{key}, nil); err != nil || string(got) != "x" {
+		if got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{key}, cbc); err != nil || string(got) != "x" {
 			t.Error("asked", asked, err)
 		}
 	}

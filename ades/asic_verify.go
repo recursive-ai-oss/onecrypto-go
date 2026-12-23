@@ -32,8 +32,8 @@ type ASiCSignature struct {
 	CAdES     []*CAdESSignature
 	XAdES     []*XAdESSignature
 	Timestamp *Timestamp
-	// Error says why Indication is not TotalPassed.
-	Error error
+	// Err says why Indication is not TotalPassed.
+	Err error
 }
 
 // ASiCResult is the outcome of verifying a container.
@@ -193,6 +193,8 @@ func (w *containerWork) verdict() error {
 	lower := func(i Indication, err error) {
 		if r.Indication == TotalPassed || i == TotalFailed && r.Indication != TotalFailed {
 			r.Indication, reason = i, err
+		} else if i != TotalPassed {
+			reason = first(reason, err)
 		}
 	}
 	for _, f := range r.Findings {
@@ -220,7 +222,7 @@ func (w *containerWork) verdict() error {
 	}
 	for _, s := range r.Signatures {
 		if s.Indication != TotalPassed {
-			lower(s.Indication, s.Error)
+			lower(s.Indication, s.Err)
 		}
 	}
 	// Stripping the signatures from a time-stamped container leaves this.
@@ -228,7 +230,7 @@ func (w *containerWork) verdict() error {
 		lower(Indeterminate, ErrNoSignatures)
 		if !errors.Is(reason, ErrNoSignatures) {
 			// A time-stamp that failed still says so to errors.Is.
-			reason = errors.Join(ErrNoSignatures, reason)
+			reason = noSignatures(reason)
 		}
 	}
 	if r.Indication == TotalPassed {
@@ -248,7 +250,7 @@ func (w *containerWork) manifests() (map[string]*containerManifest, error) {
 		if count++; count > 2*maxTimestamps+128 {
 			return nil, limited("manifest count")
 		}
-		m, err := ParseASiCManifest(f.Data)
+		m, err := ParseASiCManifest(f.Data, xmldsig.Limits{})
 		if errors.Is(err, errs.ErrLimit) {
 			return nil, err
 		}
@@ -314,7 +316,7 @@ func (w *containerWork) judgeToken(token, data []byte, proof time.Time) (t *Time
 		return data, w.budget.Charge(int64(len(data)))
 	}))
 	if err := c.readStamp(s, proof); err != nil {
-		s.result.Status, s.result.Error = Failed, err
+		s.result.Status, s.result.Err = Failed, err
 	} else {
 		s.result.Status = Passed
 	}
@@ -326,7 +328,7 @@ func tokenIndication(t *Timestamp) Indication {
 	switch {
 	case t.Status == Passed:
 		return TotalPassed
-	case errors.Is(t.Error, errs.ErrTampered), errors.Is(t.Error, errs.ErrFormat):
+	case errors.Is(t.Err, errs.ErrTampered), errors.Is(t.Err, errs.ErrFormat):
 		return TotalFailed
 	}
 	return Indeterminate
@@ -353,7 +355,7 @@ func (w *containerWork) archives() error {
 		if len(w.res.ArchiveTimestamps) >= maxTimestamps {
 			return limited("archive time-stamp count")
 		}
-		m, err := ParseASiCManifest(data)
+		m, err := ParseASiCManifest(data, xmldsig.Limits{})
 		if errors.Is(err, errs.ErrLimit) {
 			return err
 		}
@@ -385,7 +387,7 @@ func (w *containerWork) archives() error {
 			return e
 		}
 		if problem != "" {
-			t.Status, t.Error = Failed, err
+			t.Status, t.Err = Failed, err
 		}
 		w.res.ArchiveTimestamps = append(w.res.ArchiveTimestamps, t)
 		if t.Status == Passed && w.opts.Process != ProcessBasic && w.opts.Process != ProcessWithTime {
@@ -414,7 +416,7 @@ func (w *containerWork) evidence(e ASiCEvidence, manifests map[string]*container
 	w.res.Signatures = append(w.res.Signatures, s)
 	lower := func(i Indication, err error) {
 		if s.Indication == TotalPassed || i == TotalFailed && s.Indication != TotalFailed {
-			s.Indication, s.Error = i, err
+			s.Indication, s.Err = i, err
 		}
 	}
 	data, _ := w.file(e.File)
@@ -465,7 +467,7 @@ func (w *containerWork) evidence(e ASiCEvidence, manifests map[string]*container
 			return err
 		}
 		s.Timestamp = t
-		lower(tokenIndication(t), t.Error)
+		lower(tokenIndication(t), t.Err)
 		// Unknown trust does not change what the token is over.
 		sound = intact
 	} else {
@@ -502,7 +504,7 @@ func (w *containerWork) evidence(e ASiCEvidence, manifests map[string]*container
 			if i == 0 {
 				s.Level = x.Level
 			}
-			lower(x.Indication, x.Error)
+			lower(x.Indication, x.Err)
 			if x.Indication == TotalPassed {
 				continue
 			}
@@ -592,7 +594,7 @@ func (w *containerWork) xades(s *ASiCSignature, data []byte, lower func(Indicati
 			s.Level = x.Level
 		}
 		if x.Integrity != Passed || x.Indication == TotalFailed || x.Signature == nil {
-			lower(x.Indication, x.Error)
+			lower(x.Indication, x.Err)
 			continue
 		}
 		files := signedFiles(x.Signature)
@@ -602,12 +604,12 @@ func (w *containerWork) xades(s *ASiCSignature, data []byte, lower func(Indicati
 			// here, is no signature of them.
 			w.find(FindingNoDataObject)
 			x.Indication, x.SubIndication = TotalFailed, FormatFailure
-			x.Error = &VerifyError{i, x.Indication, x.SubIndication, formatError("the signature signs no data file of the container")}
+			x.Err = &VerifyError{i, x.Indication, x.SubIndication, formatError("the signature signs no data file of the container")}
 			if w.opts.TrustedLists != nil {
 				x.Qualification = QualificationNotValid
 			}
 		}
-		lower(x.Indication, x.Error)
+		lower(x.Indication, x.Err)
 		for _, name := range files {
 			covered[name] = true
 		}

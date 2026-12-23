@@ -40,7 +40,7 @@ func ExampleSignXAdES() {
 		log.Fatal(err)
 	}
 
-	res, err := ades.VerifyXAdES(signed, &ades.VerifyOptions{Roots: []*x509.Certificate{root}, CRLs: [][]byte{crl.Raw}})
+	res, err := ades.VerifyXAdES(signed, &ades.VerifyOptions{Roots: []*x509.Certificate{root}, CRLs: []*pkix.CRL{crl}})
 	if err != nil {
 		log.Fatal(err)
 	}

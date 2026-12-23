@@ -113,7 +113,7 @@ func TestCompressedData(t *testing.T) {
 	} {
 		p := policy.Standard()
 		set(&p.Limits)
-		if _, err := cms.Decompress(io.Discard, bytes.NewReader(bomb), p); !errors.Is(err, onecrypto.ErrLimit) {
+		if _, err := cms.Decompress(io.Discard, bytes.NewReader(bomb), &cms.DecompressOptions{Policy: p}); !errors.Is(err, onecrypto.ErrLimit) {
 			t.Error(name, err)
 		}
 	}
@@ -153,7 +153,7 @@ func TestDigestedData(t *testing.T) {
 		return out.Bytes(), err
 	}
 	for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
-		o := &cms.DigestOptions{Digest: h}
+		o := &cms.DigestOptions{Hash: h}
 		var streamed bytes.Buffer
 		if err := cms.Digest(&streamed, bytes.NewReader(content), o); err != nil {
 			t.Fatal(err)
@@ -176,7 +176,7 @@ func TestDigestedData(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res, err := cms.VerifyDigestDetached(bytes.NewReader(detached), bytes.NewReader(content), nil); err != nil || res.Digest != h {
+		if res, err := cms.VerifyDigestDetached(bytes.NewReader(detached), bytes.NewReader(content), nil); err != nil || res.Hash != h {
 			t.Error("detached:", err)
 		}
 		if _, err := cms.VerifyDigestDetached(bytes.NewReader(detached), bytes.NewReader(content[1:]), nil); !errors.Is(err, onecrypto.ErrTampered) {
@@ -186,7 +186,7 @@ func TestDigestedData(t *testing.T) {
 			t.Error("detached without content:", err)
 		}
 	}
-	if _, err := cms.DigestBytes(nil, &cms.DigestOptions{Digest: crypto.SHA1}); !errors.Is(err, onecrypto.ErrPolicy) {
+	if _, err := cms.DigestBytes(nil, &cms.DigestOptions{Hash: crypto.SHA1}); !errors.Is(err, onecrypto.ErrPolicy) {
 		t.Error("SHA-1:", err)
 	}
 }
@@ -269,7 +269,7 @@ func TestEncryptedData(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, msg := range [][]byte{streamed.Bytes(), whole} {
-			got, res, err := cms.DecryptDataBytes(msg, key, nil)
+			got, res, err := cms.DecryptDataBytes(msg, key, cbc)
 			if err != nil || !bytes.Equal(got, content) || res.Authenticated {
 				t.Fatal(n, err)
 			}
@@ -278,11 +278,11 @@ func TestEncryptedData(t *testing.T) {
 			}
 		}
 		if theirs := opensslCMS(t, content, "-EncryptedData_encrypt", "-outform", "DER", fmt.Sprintf("-aes-%d-cbc", n*8), "-secretkey", hex.EncodeToString(key)); theirs != nil {
-			if got, _, err := cms.DecryptDataBytes(theirs, key, nil); err != nil || !bytes.Equal(got, content) {
+			if got, _, err := cms.DecryptDataBytes(theirs, key, cbc); err != nil || !bytes.Equal(got, content) {
 				t.Error("from openssl:", err)
 			}
 		}
-		if _, _, err := cms.DecryptDataBytes(whole, key[:n-1], nil); err != onecrypto.ErrDecryption {
+		if _, _, err := cms.DecryptDataBytes(whole, key[:n-1], cbc); err != onecrypto.ErrDecryption {
 			t.Error("key length:", err)
 		}
 	}
@@ -305,11 +305,11 @@ func FuzzClearContent(f *testing.F) {
 	}
 	p := policy.Standard()
 	p.Limits = policy.Limits{MaxContentSize: 1 << 20, MaxMessageOverhead: 1 << 20, MaxElements: 4096, MaxDecompressedSize: 1 << 20, MaxPBKDF2Iterations: 4096}
-	o := &cms.DecryptOptions{Policy: p}
+	o := &cms.DecryptOptions{AllowUnauthenticated: true, Policy: p}
 	keys := []cms.RecipientKey{{KEK: testKEK}}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		cms.Decompress(io.Discard, bytes.NewReader(data), p)
-		cms.VerifyDigest(io.Discard, bytes.NewReader(data), p)
+		cms.Decompress(io.Discard, bytes.NewReader(data), &cms.DecompressOptions{Policy: p})
+		cms.VerifyDigest(io.Discard, bytes.NewReader(data), &cms.VerifyDigestOptions{Policy: p})
 		cms.VerifyAuthenticated(io.Discard, bytes.NewReader(data), keys, o)
 		cms.DecryptDataBytes(data, testKEK, o)
 	})
@@ -331,7 +331,7 @@ func ExampleDigest() {
 		panic(err)
 	}
 	res, err := cms.VerifyDigest(&content, &msg, nil)
-	fmt.Println(content.String(), res.Digest, err)
+	fmt.Println(content.String(), res.Hash, err)
 	// Output: Hello SHA-256 <nil>
 }
 
@@ -353,7 +353,8 @@ func ExampleEncryptData() {
 	if err := cms.EncryptData(&msg, bytes.NewReader([]byte("Hello")), key, nil); err != nil {
 		panic(err)
 	}
-	_, err := cms.DecryptData(&content, &msg, key, nil)
+	// EncryptedData is CBC, which carries no authentication tag.
+	_, err := cms.DecryptData(&content, &msg, key, &cms.DecryptOptions{AllowUnauthenticated: true})
 	fmt.Println(content.String(), err)
 	// Output: Hello <nil>
 }

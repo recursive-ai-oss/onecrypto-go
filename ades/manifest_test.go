@@ -43,7 +43,7 @@ func TestManifestEntriesMustHold(t *testing.T) {
 		if s.Indication != c.indication || s.SubIndication != c.sub || !errors.Is(err, c.category) || s.Integrity != ades.Failed || s.Level != ades.LevelNone {
 			t.Error(name, s.Indication, s.SubIndication, s.Integrity, err)
 		}
-		if c.category != onecrypto.ErrTampered && errors.Is(s.Signature.Manifests[0].References[0].Error, onecrypto.ErrTampered) {
+		if c.category != onecrypto.ErrTampered && errors.Is(s.Signature.Manifests[0].References[0].Err, onecrypto.ErrTampered) {
 			t.Error(name, "reported as tampering")
 		}
 		v.AllowBrokenManifests = true

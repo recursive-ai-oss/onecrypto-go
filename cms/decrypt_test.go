@@ -71,7 +71,10 @@ func encryptedMessages(t testing.TB) []string {
 	return names
 }
 
-var legacyOptions = &cms.DecryptOptions{LegacyCiphers: true}
+// cbc reads content that carries no authentication tag.
+var cbc = &cms.DecryptOptions{AllowUnauthenticated: true}
+
+var legacyOptions = &cms.DecryptOptions{AllowLegacyCiphers: true, AllowUnauthenticated: true}
 
 func TestDecryptOpenSSL(t *testing.T) {
 	want := read(t, "encrypted/content.txt")
@@ -89,14 +92,14 @@ func TestDecryptOpenSSL(t *testing.T) {
 				t.Errorf("%s key %d, stream: %v", name, i, err)
 			}
 			out.Reset()
-			o := &cms.DecryptOptions{LegacyCiphers: true, ReleaseUnverified: true}
+			o := &cms.DecryptOptions{AllowLegacyCiphers: true, AllowUnauthenticated: true, ReleaseUnverified: true}
 			if _, err := cms.Decrypt(&out, bytes.NewReader(msg), keys, o); err != nil || !bytes.Equal(out.Bytes(), want) {
 				t.Errorf("%s key %d, unverified stream: %v", name, i, err)
 			}
 		}
 		legacy := strings.HasPrefix(name, "legacy-") || name == "ecdh-des3"
-		if _, _, err := cms.DecryptBytes(msg, keysFor(t, name), nil); legacy != errors.Is(err, onecrypto.ErrPolicy) {
-			t.Error(name, "without LegacyCiphers:", err)
+		if _, _, err := cms.DecryptBytes(msg, keysFor(t, name), cbc); legacy != errors.Is(err, onecrypto.ErrPolicy) {
+			t.Error(name, "without AllowLegacyCiphers:", err)
 		}
 	}
 }
@@ -138,18 +141,18 @@ func TestDecryptRefusals(t *testing.T) {
 		msg := read(t, "encrypted/"+name+".der")
 		keys := keysFor(t, name)
 		t.Run(name, func(t *testing.T) {
-			got, res, err := cms.DecryptBytes(msg, wrongKeys(t, keys), nil)
+			got, res, err := cms.DecryptBytes(msg, wrongKeys(t, keys), cbc)
 			// CBC padding can be right by chance, but not after a failed
 			// unwrap.
 			if got != nil || res != nil || err != onecrypto.ErrDecryption {
 				t.Error("wrong key:", err)
 			}
 			for n := range len(msg) {
-				if _, _, err := cms.DecryptBytes(msg[:n], keys, nil); !errors.Is(err, onecrypto.ErrFormat) {
+				if _, _, err := cms.DecryptBytes(msg[:n], keys, cbc); !errors.Is(err, onecrypto.ErrFormat) {
 					t.Fatalf("%d of %d bytes: %v", n, len(msg), err)
 				}
 			}
-			if _, _, err := cms.DecryptBytes(append(bytes.Clone(msg), 0), keys, nil); !errors.Is(err, onecrypto.ErrFormat) {
+			if _, _, err := cms.DecryptBytes(append(bytes.Clone(msg), 0), keys, cbc); !errors.Is(err, onecrypto.ErrFormat) {
 				t.Error("trailing data:", err)
 			}
 			plain := read(t, "encrypted/content.txt")
@@ -158,7 +161,7 @@ func TestDecryptRefusals(t *testing.T) {
 			for i := 0; i < len(msg)*8; i += 9 {
 				damaged := bytes.Clone(msg)
 				damaged[i/8] ^= 1 << (i % 8)
-				got, _, err := cms.DecryptBytes(damaged, keys, nil)
+				got, _, err := cms.DecryptBytes(damaged, keys, cbc)
 				if err != nil && got != nil {
 					t.Fatalf("bit %d: content with an error", i)
 				}
@@ -169,7 +172,7 @@ func TestDecryptRefusals(t *testing.T) {
 					continue
 				}
 				var out bytes.Buffer
-				if _, err := cms.Decrypt(&out, bytes.NewReader(damaged), keys, nil); err != nil && out.Len() != 0 {
+				if _, err := cms.Decrypt(&out, bytes.NewReader(damaged), keys, cbc); err != nil && out.Len() != 0 {
 					t.Fatalf("bit %d: released %d bytes before %v", i, out.Len(), err)
 				}
 			}
@@ -188,7 +191,7 @@ func TestDecrypterErrorsAreHidden(t *testing.T) {
 	for _, name := range []string{"rsa-v15-aes-256-gcm", "rsa-oaep-sha256", "rsa-v15-aes-256-cbc"} {
 		key := recipientKey(t, "rsa")
 		key.Key = failingDecrypter{key.Key.(*rsa.PrivateKey)}
-		_, _, err := cms.DecryptBytes(read(t, "encrypted/"+name+".der"), []cms.RecipientKey{key}, nil)
+		_, _, err := cms.DecryptBytes(read(t, "encrypted/"+name+".der"), []cms.RecipientKey{key}, cbc)
 		// The CBC message goes on with a random key, so it may, rarely, unpad.
 		if err != onecrypto.ErrDecryption && !strings.HasSuffix(name, "cbc") {
 			t.Error(name, err)
@@ -201,6 +204,7 @@ func TestDecryptOptions(t *testing.T) {
 	rsaKey := []cms.RecipientKey{recipientKey(t, "rsa")}
 	check := func(name string, msg []byte, keys []cms.RecipientKey, o cms.DecryptOptions, want error) {
 		t.Helper()
+		o.AllowUnauthenticated = name != "CBC refused"
 		var out bytes.Buffer
 		_, err := cms.Decrypt(&out, bytes.NewReader(msg), keys, &o)
 		if !errors.Is(err, want) || out.Len() != 0 {
@@ -211,7 +215,7 @@ func TestDecryptOptions(t *testing.T) {
 		}
 	}
 	check("v1.5 refused", v15, rsaKey, cms.DecryptOptions{RefusePKCS1v15: true}, onecrypto.ErrPolicy)
-	check("CBC refused", v15, rsaKey, cms.DecryptOptions{RequireAuthentication: true}, onecrypto.ErrPolicy)
+	check("CBC refused", v15, rsaKey, cms.DecryptOptions{}, onecrypto.ErrPolicy)
 	check("strict", v15, rsaKey, cms.DecryptOptions{Policy: policy.Strict()}, onecrypto.ErrPolicy)
 	check("no keys", v15, nil, cms.DecryptOptions{}, onecrypto.ErrWrongKey)
 	check("another kind of key", v15, []cms.RecipientKey{{Password: []byte("x")}}, cms.DecryptOptions{}, onecrypto.ErrWrongKey)
@@ -229,6 +233,7 @@ func TestDecryptOptions(t *testing.T) {
 	check("overhead", several, rsaKey, limited(func(l *policy.Limits) { l.MaxMessageOverhead = 100 }), onecrypto.ErrLimit)
 	check("GCM content", read(t, "encrypted/rsa-oaep-sha256.der"), rsaKey, limited(func(l *policy.Limits) { l.MaxContentSize = 16 }), onecrypto.ErrLimit)
 	o := limited(func(l *policy.Limits) { l.MaxContentSize = 16 })
+	o.AllowUnauthenticated = true
 	if _, _, err := cms.DecryptBytes(v15, rsaKey, &o); !errors.Is(err, onecrypto.ErrLimit) {
 		t.Error("CBC content:", err)
 	}
@@ -286,7 +291,7 @@ func FuzzDecrypt(f *testing.F) {
 	keys := []cms.RecipientKey{recipientKey(f, "rsa"), recipientKey(f, "p256"), {KEK: testKEK}, {Password: []byte("secret")}}
 	p := policy.Standard()
 	p.Limits = policy.Limits{MaxContentSize: 1 << 20, MaxMessageOverhead: 1 << 20, MaxElements: 4096, MaxPBKDF2Iterations: 4096}
-	o := &cms.DecryptOptions{Policy: p, LegacyCiphers: true}
+	o := &cms.DecryptOptions{AllowUnauthenticated: true, Policy: p, AllowLegacyCiphers: true}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		got, _, err := cms.DecryptBytes(data, keys, o)
 		if err != nil && got != nil {

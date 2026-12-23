@@ -61,7 +61,7 @@ func exampleSetup() (cms.Signer, *ades.VerifyOptions, ades.Timestamper) {
 		return cms.SignBytes(info, []cms.Signer{{Key: tsa.PrivateKey, Certificate: authority}},
 			&cms.SignOptions{ContentType: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 1, 4}})
 	})
-	verify := &ades.VerifyOptions{Roots: []*x509.Certificate{root}, CRLs: [][]byte{crl.Raw}}
+	verify := &ades.VerifyOptions{Roots: []*x509.Certificate{root}, CRLs: []*pkix.CRL{crl}}
 	return cms.Signer{Key: id.PrivateKey, Certificate: certificate}, verify, stamper
 }
 
@@ -270,7 +270,7 @@ func ExampleNewASiCManifest() {
 	files := []ades.ASiCFile{{Name: "invoice.txt", Data: []byte("an invoice")}}
 	manifest, err := ades.NewASiCManifest("META-INF/signature001.p7s", "application/pkcs7-signature", files, 0, "")
 	check(err)
-	m, err := ades.ParseASiCManifest(manifest)
+	m, err := ades.ParseASiCManifest(manifest, xmldsig.Limits{})
 	check(err)
 	fmt.Println(m.Signature, m.Objects[0].Name)
 	// Output:

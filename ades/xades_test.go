@@ -98,8 +98,21 @@ func timestamperAt(t testing.TB, id *pkix.Identity, at *time.Time) ades.Timestam
 	})
 }
 
+// crls parses the revocation lists of the encodings.
+func crls(encoded ...[]byte) []*pkix.CRL {
+	var out []*pkix.CRL
+	for _, der := range encoded {
+		list, err := pkix.ParseCRL(der)
+		if err != nil {
+			panic(err)
+		}
+		out = append(out, list)
+	}
+	return out
+}
+
 func (p *pki) trust() *ades.VerifyOptions {
-	return &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: [][]byte{p.crl}}
+	return &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: crls(p.crl)}
 }
 
 const invoice = `<?xml version="1.0"?><invoice><total Id="total">100.00</total></invoice>`
@@ -232,7 +245,7 @@ func TestSeveralSigners(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.Signatures[0].Indication != ades.TotalPassed || res.Signatures[1].Indication != ades.Indeterminate || err == nil {
-		t.Error(res.Signatures[0].Error, res.Signatures[1].Error)
+		t.Error(res.Signatures[0].Err, res.Signatures[1].Err)
 	}
 	// A signature that only leaves itself out would be broken by another.
 	plain, err := xmldsig.Sign([]byte(invoice), p.signer, nil)
@@ -308,7 +321,7 @@ func TestNegative(t *testing.T) {
 		t.Fatal(err)
 	}
 	revoked := p.trust()
-	revoked.CRLs = append(revoked.CRLs, list.Raw)
+	revoked.CRLs = append(revoked.CRLs, list)
 	revoked.AllowUnknownRevocation = true
 	s, _ = one(t, plain, revoked)
 	if s.SubIndication != ades.RevokedNoProof || s.Revocation != ades.RevocationRevoked {
@@ -361,7 +374,7 @@ func TestRenewArchive(t *testing.T) {
 	}
 	for _, ts := range s.Timestamps {
 		if ts.Status != ades.Passed {
-			t.Error(ts.Kind, ts.Error)
+			t.Error(ts.Kind, ts.Err)
 		}
 	}
 	// The archive time-stamp covers the unsigned properties before it.
@@ -392,7 +405,7 @@ func FuzzVerifyXAdES(f *testing.F) {
 			return
 		}
 		for _, s := range res.Signatures {
-			if (s.Indication == ades.TotalPassed) != (s.Error == nil) {
+			if (s.Indication == ades.TotalPassed) != (s.Err == nil) {
 				t.Fatal("indication and error disagree")
 			}
 		}

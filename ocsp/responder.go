@@ -169,7 +169,7 @@ type Responder struct {
 	// Certificate signs the answers: nil for the CA itself, or a certificate
 	// the CA issued with the OCSP signing purpose (RFC 6960 4.2.2.2).
 	Certificate *pkix.Certificate
-	Signer      crypto.Signer
+	Key         crypto.Signer
 	// Status looks a certificate up by its identifier. A nil result with a nil
 	// error means unknown. Nil Status answers unknown for everything.
 	Status func(ctx context.Context, id pkix.OCSPCertID) (*CertificateStatus, error)
@@ -205,7 +205,7 @@ func (r *Responder) Respond(ctx context.Context, request []byte, now time.Time) 
 	if p == nil {
 		return immediate, err
 	}
-	out, err := p.signWith(r.Signer)
+	out, err := p.signWith(r.Key)
 	if err != nil {
 		out, _ = ErrorResponse(pkix.OCSPInternalError)
 	}

@@ -407,6 +407,6 @@ func (c *Client) trusts(cert *pkix.Certificate, extra []*pkix.Certificate) bool 
 	if !mayProtect(cert, c.AllowSignerWithoutRole) {
 		return false
 	}
-	_, err := validate.Validate(cert, &validate.Options{Anchors: validate.Anchors(c.Trusted...), Intermediates: extra})
+	_, err := validate.Validate(cert, &validate.Options{Anchors: validate.Anchors(c.Trusted...), Intermediates: extra, Revocation: validate.RequireNone})
 	return err == nil
 }

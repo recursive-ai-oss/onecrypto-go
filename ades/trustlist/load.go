@@ -26,6 +26,9 @@ type Options struct {
 	// Signers are the certificates the list of lists may be signed with. They
 	// are the root of all trust here. Without one nothing is used.
 	Signers []*x509.Certificate
+	// PKIXSigners is Signers in the form that also holds keys crypto/x509
+	// cannot; set one of the two.
+	PKIXSigners []*pkix.Certificate
 	// Time is the instant at which lists must be current. Zero means now.
 	Time time.Time
 	// Territories limits the national lists loaded to these country codes.
@@ -75,8 +78,8 @@ type Outcome struct {
 	Used bool
 	// Expired is true when the list is past its next update, or closed.
 	Expired bool
-	// Error says why the list is not used.
-	Error error
+	// Err says why the list is not used.
+	Err error
 	// List is the content, nil when the list is not used.
 	List *List
 }
@@ -117,9 +120,19 @@ func Load(ctx context.Context, listOfLists []byte, fetch Fetch, o *Options) (*Se
 
 	s := &Set{}
 	var keys []crypto.PublicKey
+	if len(opts.Signers) > 0 && len(opts.PKIXSigners) > 0 {
+		return nil, formatError("set Signers or PKIXSigners, not both")
+	}
 	for _, c := range opts.Signers {
 		if c != nil {
 			keys = append(keys, c.PublicKey)
+		}
+	}
+	for _, c := range opts.PKIXSigners {
+		if c != nil {
+			if key, err := c.PublicKey.Key(); err == nil {
+				keys = append(keys, key)
+			}
 		}
 	}
 	top, list, err := opts.open(listOfLists, keys)
@@ -127,18 +140,18 @@ func Load(ctx context.Context, listOfLists []byte, fetch Fetch, o *Options) (*Se
 		return nil, err
 	}
 	top.Territory = list.Territory
-	if top.Error == nil {
+	if top.Err == nil {
 		switch {
 		case list.Type != TypeListOfLists:
-			top.Error = formatError("not a list of lists")
+			top.Err = formatError("not a list of lists")
 		case top.Expired:
 			// TS 119 615 PRO-4.1.4-13: the process stops.
-			top.Error = errs.New(errs.ErrPolicy, "trustlist: the list of lists is past its next update")
+			top.Err = errs.New(errs.ErrPolicy, "trustlist: the list of lists is past its next update")
 		}
 	}
-	if top.Error != nil {
+	if top.Err != nil {
 		s.ListOfLists = top
-		return s, top.Error
+		return s, top.Err
 	}
 	top.Used, top.List = true, list
 	s.ListOfLists = top
@@ -170,12 +183,12 @@ func Load(ctx context.Context, listOfLists []byte, fetch Fetch, o *Options) (*Se
 func (o *Options) member(ctx context.Context, p Pointer, fetch Fetch) Outcome {
 	out := Outcome{Territory: p.Territory, Location: p.Location}
 	if fetch == nil {
-		out.Error = formatError("no way to fetch the list")
+		out.Err = formatError("no way to fetch the list")
 		return out
 	}
 	data, err := fetch(ctx, p.Location)
 	if err != nil {
-		out.Error = err
+		out.Err = err
 		return out
 	}
 	var keys []crypto.PublicKey
@@ -186,14 +199,14 @@ func (o *Options) member(ctx context.Context, p Pointer, fetch Fetch) Outcome {
 	}
 	got, list, err := o.open(data, keys)
 	if err != nil {
-		out.Error = err
+		out.Err = err
 		return out
 	}
-	out.Signature, out.Expired, out.Error = got.Signature, got.Expired, got.Error
-	if out.Error == nil && (list.Territory != p.Territory || list.Type == TypeListOfLists) {
-		out.Error = formatError("the list is not the one the pointer describes")
+	out.Signature, out.Expired, out.Err = got.Signature, got.Expired, got.Err
+	if out.Err == nil && (list.Territory != p.Territory || list.Type == TypeListOfLists) {
+		out.Err = formatError("the list is not the one the pointer describes")
 	}
-	if out.Error == nil {
+	if out.Err == nil {
 		out.Used, out.List = true, list
 	}
 	return out
@@ -227,13 +240,13 @@ func (o *Options) open(data []byte, keys []crypto.PublicKey) (Outcome, *List, er
 	if len(keys) > 0 {
 		signed, err := o.verify(d, keys)
 		if err != nil {
-			out.Signature, out.Error = SignatureInvalid, err
+			out.Signature, out.Err = SignatureInvalid, err
 		} else {
 			// Only what the signature covers is read.
 			out.Signature, content = SignatureValid, signed
 		}
 	} else if !o.AllowUnverified {
-		out.Error = errs.New(errs.ErrPolicy, "trustlist: no certificate to check the signature with")
+		out.Err = errs.New(errs.ErrPolicy, "trustlist: no certificate to check the signature with")
 	}
 	list, err := read(content, o.Limits)
 	if err != nil {
@@ -265,7 +278,7 @@ func (o *Options) verify(d *xmldsig.Document, keys []crypto.PublicKey) (xmldsig.
 	}
 	s := result.Signatures[0]
 	if !s.Valid || !s.CallerKey {
-		return none, errs.Wrap(errs.ErrTampered, "trustlist: the signature does not verify", cmp.Or(s.Error, err))
+		return none, errs.Wrap(errs.ErrTampered, "trustlist: the signature does not verify", cmp.Or(s.Err, err))
 	}
 	for _, r := range s.References {
 		if r.Valid && !r.Element.IsZero() && r.Element.Same(root) && s.Covers(root) {

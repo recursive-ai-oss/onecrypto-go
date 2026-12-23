@@ -8,6 +8,7 @@ import (
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/msgsign"
 	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 type kind int
@@ -139,13 +140,24 @@ func (p *Prepared) MarshalBinary() ([]byte, error) {
 }
 
 // ParsePrepared reads a state written by MarshalBinary. Whoever can change a
-// state can change what gets signed, so keep it from others.
-func ParsePrepared(data []byte) (*Prepared, error) {
+// state can change what gets signed, so keep it from others. A zero field of
+// limits means its default.
+func ParsePrepared(data []byte, limits policy.Limits) (*Prepared, error) {
 	bad := errs.New(errs.ErrFormat, "ocsp: malformed prepared state")
-	if len(data) > 1<<20 {
+	size, depth, elements := 1<<20, 32, 10000
+	if limits.MaxMessageOverhead > 0 {
+		size = limits.MaxMessageOverhead
+	}
+	if limits.MaxDepth > 0 {
+		depth = limits.MaxDepth
+	}
+	if limits.MaxElements > 0 {
+		elements = limits.MaxElements
+	}
+	if len(data) > size {
 		return nil, errs.New(errs.ErrLimit, "ocsp: prepared state too large")
 	}
-	e, err := der.Options{MaxDepth: 32, MaxElements: 10000}.Decode(data)
+	e, err := der.Options{MaxDepth: depth, MaxElements: elements}.Decode(data)
 	if err != nil || !e.IsUniversal(der.TagSequence) {
 		return nil, bad
 	}

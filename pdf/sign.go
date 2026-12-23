@@ -14,6 +14,7 @@ import (
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/ades"
 	"recursiveai.org/go/onecrypto/cms"
+	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onepdf"
 	"recursiveai.org/go/onepdf/sign"
 )
@@ -92,7 +93,7 @@ func (o *SignOptions) check() error {
 		return fmt.Errorf("%w: Certify is 1, 2 or 3", ErrArgument)
 	case o.Level > ades.LevelB && o.Timestamper == nil:
 		return ErrNoTimestamper
-	case o.Level > ades.LevelT && (o.Validation == nil || len(o.Validation.Roots) == 0 && o.Validation.TrustedLists == nil):
+	case o.Level > ades.LevelT && (o.Validation == nil || len(o.Validation.Roots) == 0 && len(o.Validation.PKIXRoots) == 0 && o.Validation.TrustedLists == nil):
 		return ErrValidationData
 	}
 	return nil
@@ -392,8 +393,8 @@ func (p *Prepared) UnmarshalBinary(data []byte) (err error) {
 		len(s.Sum) != 32 || len(s.Digest) != 32 || s.HoleStart < 0 || s.HoleEnd < s.HoleStart+2 {
 		return bad
 	}
-	message := new(cms.Prepared)
-	if err := message.UnmarshalBinary(s.Message); err != nil {
+	message, err := cms.ParsePrepared(s.Message, policy.Limits{})
+	if err != nil {
 		return fmt.Errorf("%w: %w", bad, err)
 	}
 	*p = Prepared{field: s.Field, holeStart: s.HoleStart, holeEnd: s.HoleEnd, message: message}

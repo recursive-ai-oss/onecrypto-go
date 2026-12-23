@@ -101,8 +101,8 @@ func planDigest(h crypto.Hash, digest []byte, signers []Signer, opts *SignOption
 	}
 	signers = slices.Clone(signers)
 	for i := range signers {
-		if signers[i].Digest == 0 {
-			signers[i].Digest = h
+		if signers[i].Hash == 0 {
+			signers[i].Hash = h
 		}
 	}
 	p, err := newPlan(signers, &o, needKeys)
@@ -325,17 +325,17 @@ func (p *Prepared) MarshalBinary() ([]byte, error) {
 	return b.Bytes()
 }
 
-// UnmarshalBinary restores a state made by MarshalBinary. It checks that the
+// ParsePrepared restores a state made by MarshalBinary. It checks that the
 // state is coherent, among other things that the signed attributes name the
 // stated content type and digest, but it cannot tell who made it: a state from
-// someone else decides what gets signed.
-func (p *Prepared) UnmarshalBinary(data []byte) error {
-	restored, err := parsePrepared(data)
+// someone else decides what gets signed. A zero field of limits means its
+// default.
+func ParsePrepared(data []byte, limits policy.Limits) (*Prepared, error) {
+	restored, err := parsePrepared(data, limits.WithDefaults())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	p.plan = *restored
-	return nil
+	return &Prepared{plan: *restored}, nil
 }
 
 // sequence returns the members of a SEQUENCE of exactly n, or of any number
@@ -355,9 +355,8 @@ func sequence(e der.Element, n, max int) ([]der.Element, error) {
 	return f, err
 }
 
-func parsePrepared(data []byte) (*plan, error) {
+func parsePrepared(data []byte, l policy.Limits) (*plan, error) {
 	bad := malformed("prepared state")
-	l := policy.Limits{}.WithDefaults()
 	root, err := derOptions(l).Decode(data)
 	if err != nil {
 		return nil, err
@@ -453,7 +452,7 @@ func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) 
 	// Signer.Digest stays zero for the SHAKE digests, which only a key's
 	// default chooses.
 	if !isSHAKE(hash) {
-		s.Digest = hash
+		s.Hash = hash
 	}
 	if !f[2].IsUniversal(der.TagBoolean) || !f[3].IsUniversal(der.TagBoolean) || !f[4].IsUniversal(der.TagOctetString) {
 		return nil, bad

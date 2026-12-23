@@ -126,9 +126,9 @@ func (a *authority) reply(message []byte) []byte {
 	nonce, _ := single(s, oidSenderNonce, der.TagOctetString)
 	messageType, _ := single(s, oidMessageType, der.TagPrintableString)
 	a.types = append(a.types, messageType)
-	csrDER, _, err := cms.DecryptBytes(sd.Content, []cms.RecipientKey{{PKIXCertificate: a.ca, Key: keys()[0]}}, nil)
+	csrDER, _, err := cms.DecryptBytes(sd.Content, []cms.RecipientKey{{PKIXCertificate: a.ca, Key: keys()[0]}}, &cms.DecryptOptions{AllowUnauthenticated: true})
 	if err != nil && a.second != nil {
-		csrDER, _, err = cms.DecryptBytes(sd.Content, []cms.RecipientKey{{PKIXCertificate: a.second, Key: a.secondKey}}, nil)
+		csrDER, _, err = cms.DecryptBytes(sd.Content, []cms.RecipientKey{{PKIXCertificate: a.second, Key: a.secondKey}}, &cms.DecryptOptions{AllowUnauthenticated: true})
 		a.readBySecond = a.readBySecond || err == nil
 	}
 	if err != nil {
@@ -223,7 +223,7 @@ func (a *authority) reply(message []byte) []byte {
 	if a.fault.sha1 {
 		return signSHA1(t, content, signer, key, attributes)
 	}
-	out, err := cms.SignBytes(content, []cms.Signer{{PKIXCertificate: signer, Key: key, Digest: crypto.SHA256,
+	out, err := cms.SignBytes(content, []cms.Signer{{PKIXCertificate: signer, Key: key, Hash: crypto.SHA256,
 		SignedAttributes: attributes}}, nil)
 	if err != nil {
 		t.Fatal(err)

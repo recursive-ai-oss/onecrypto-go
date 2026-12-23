@@ -100,12 +100,12 @@ var writtenCiphers = []policy.Algorithm{
 // open decrypts a message every way and compares the content.
 func open(t *testing.T, msg, want []byte, key cms.RecipientKey) *cms.DecryptResult {
 	t.Helper()
-	got, res, err := cms.DecryptBytes(msg, []cms.RecipientKey{key}, nil)
+	got, res, err := cms.DecryptBytes(msg, []cms.RecipientKey{key}, cbc)
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("decrypt: %d bytes, %v", len(got), err)
 	}
 	var out bytes.Buffer
-	o := &cms.DecryptOptions{ReleaseUnverified: true}
+	o := &cms.DecryptOptions{AllowUnauthenticated: true, ReleaseUnverified: true}
 	if _, err := cms.Decrypt(&out, bytes.NewReader(msg), []cms.RecipientKey{key}, o); err != nil || !bytes.Equal(out.Bytes(), want) {
 		t.Fatalf("decrypt stream: %d bytes, %v", out.Len(), err)
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/xmldsig"
 )
@@ -54,16 +55,18 @@ type Timestamp struct {
 	// its authority is trusted and not known to be revoked. Only then is Time
 	// proof of anything.
 	Status Check
-	// Error says why Status is Failed.
-	Error error
+	// Err says why Status is Failed.
+	Err error
 	// Warnings lists weak or deprecated algorithms that the policy flags but
 	// accepts in the hash index of an archive time-stamp, such as SHA-1. They
 	// do not change Status.
 	Warnings []policy.Decision
 	// Time is the time the token states.
 	Time time.Time
-	// Certificate is that of the authority, when the token could be read.
-	Certificate *x509.Certificate
+	// Certificate is that of the authority, when the token could be read and
+	// crypto/x509 can read it. PKIXCertificate holds it whatever its key.
+	Certificate     *x509.Certificate
+	PKIXCertificate *pkix.Certificate
 }
 
 // XAdESSignature is what was found out about one signature.
@@ -153,18 +156,16 @@ func verifyDocument(d *xmldsig.Document, o *VerifyOptions, given *evidence, budg
 	if len(list) > max {
 		return res, limited("signature count")
 	}
-	var first error
+	var failure error
 	for i, s := range list {
 		c := examine(d, s, o, given, budget)
 		if budget.Exhausted() {
 			return &XAdESResult{Document: d}, limited("digested octets")
 		}
-		if e := c.verdict(i); e != nil && first == nil {
-			first = e
-		}
+		failure = first(failure, c.verdict(i))
 		res.Signatures = append(res.Signatures, c.result)
 	}
-	return res, first
+	return res, failure
 }
 
 func (c *xadesExam) run() {
@@ -359,8 +360,8 @@ func (c *xadesExam) integrity() {
 	}
 	c.out.Integrity = Failed
 	var e *xmldsig.Error
-	if !errors.As(s.Error, &e) {
-		c.fail(TotalFailed, FormatFailure, s.Error)
+	if !errors.As(s.Err, &e) {
+		c.fail(TotalFailed, FormatFailure, s.Err)
 		return
 	}
 	if e.Rule != "manifest" {
@@ -368,7 +369,7 @@ func (c *xadesExam) integrity() {
 		if e.Reference >= 0 && e.Reference < len(s.References) {
 			r = s.References[e.Reference]
 		}
-		c.failed(e.Rule, r, s.Error)
+		c.failed(e.Rule, r, s.Err)
 		return
 	}
 	// Each entry that failed counts, so that one that could not be read does
@@ -376,8 +377,8 @@ func (c *xadesExam) integrity() {
 	for _, m := range s.Manifests {
 		for _, r := range m.References {
 			var entry *xmldsig.Error
-			if errors.As(r.Error, &entry) {
-				c.failed(entry.Rule, r, r.Error)
+			if errors.As(r.Err, &entry) {
+				c.failed(entry.Rule, r, r.Err)
 			}
 		}
 	}

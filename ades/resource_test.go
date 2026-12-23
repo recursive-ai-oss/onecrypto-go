@@ -50,7 +50,7 @@ func TestManifestWorkIsBoundedByDocument(t *testing.T) {
 		for _, m := range x.Signature.Manifests {
 			for _, r := range m.References {
 				if !r.Valid {
-					t.Fatal(r.Error)
+					t.Fatal(r.Err)
 				}
 				held += len(r.Data)
 			}

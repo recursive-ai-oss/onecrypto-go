@@ -129,7 +129,7 @@ func (r *PAdESResult) ValidationData() (PDFStore, error) {
 		}
 	}
 	for i, c := range r.exams {
-		if e := r.Signatures[i].Error; e != nil {
+		if e := r.Signatures[i].Err; e != nil {
 			return PDFStore{}, e
 		}
 		// A budget of this call: a result may be read from several goroutines.
@@ -249,7 +249,7 @@ func VerifyPAdES(signatures []PDFSignature, store PDFStore, opts *VerifyOptions)
 
 	d := &pdfDocument{entries: entries, opts: &o, given: given, base: base, budget: newBudget(&o)}
 	res := &PAdESResult{}
-	var first error
+	var failure error
 	for i, e := range entries {
 		result := &PAdESSignature{Field: e.in.Field, SubFilter: e.in.SubFilter, DocumentTimestamp: e.in.SubFilter == SubFilterDocumentTimestamp}
 		var c *examination
@@ -262,17 +262,15 @@ func VerifyPAdES(signatures []PDFSignature, store PDFStore, opts *VerifyOptions)
 			return nil, err
 		}
 		c.finish()
-		if e := c.verdict(i); e != nil && first == nil {
-			first = e
-		}
+		failure = first(failure, c.verdict(i))
 		res.Signatures = append(res.Signatures, result)
 		res.exams = append(res.exams, c)
 	}
 	if !slices.ContainsFunc(res.Signatures, func(s *PAdESSignature) bool { return !s.DocumentTimestamp }) {
 		// A time-stamp that failed still says so to errors.Is.
-		return res, errors.Join(ErrNoSignatures, first)
+		return res, noSignatures(failure)
 	}
-	return res, first
+	return res, failure
 }
 
 // readTimestamped reads the content of the document time-stamp at index i once:
@@ -378,14 +376,14 @@ func (d *pdfDocument) examineTimestamp(i int, result *PAdESSignature) (*examinat
 		// The process asked for does not use time-stamps; this one is what
 		// is being verified.
 		if err := c.readStamp(own, c.proofFor(own)); err != nil {
-			own.result.Status, own.result.Error = Failed, err
+			own.result.Status, own.result.Err = Failed, err
 		} else {
 			own.result.Status = Passed
 		}
 	}
 	c.out.Timestamps = []*Timestamp{own.result}
 	c.out.Certificate = own.result.Certificate
-	if err := own.result.Error; err != nil {
+	if err := own.result.Err; err != nil {
 		switch {
 		case errors.Is(err, errs.ErrTampered):
 			c.fail(TotalFailed, HashFailure, err)
@@ -402,8 +400,14 @@ func (d *pdfDocument) examineTimestamp(i int, result *PAdESSignature) (*examinat
 	c.out.BestSignatureTime = own.token.time
 	p := c.val.path(c.signer, pathQuery{at: c.proofFor(own), purpose: forTimestamping})
 	c.out.Chain, c.out.Revocation = p.status, p.revocation
-	if p.x509Chain != nil {
-		c.out.Chains = append(c.out.Chains, p.x509Chain)
+	switch {
+	case p.status == ChainTrusted && p.revocation == RevocationUnknown && !c.accepts(p):
+		c.out.Chain = ChainRevocationUnknown
+	case p.status == ChainTrusted:
+		if p.x509Chain != nil {
+			c.out.Chains = append(c.out.Chains, p.x509Chain)
+		}
+		c.out.PKIXChain = p.pkixChain()
 	}
 	return c, nil
 }
@@ -570,7 +574,7 @@ func TimestampPAdES(ctx context.Context, contents []byte, opts *CAdESOptions) ([
 	if err != nil {
 		return nil, err
 	}
-	if len(verify.Roots) > 0 || verify.TrustedLists != nil {
+	if verify.hasRoots() || verify.TrustedLists != nil {
 		if p := c.val.path(t.signer, pathQuery{at: verify.Time, purpose: forTimestamping}); p.status != ChainTrusted || p.revocation == RevocationRevoked {
 			return nil, p.err
 		}

@@ -51,14 +51,14 @@ func TestPQExamples(t *testing.T) {
 			t.Fatal(c[1], err)
 		}
 		msg := read(t, "pq/"+c[0])
-		plain, res, err := cms.DecryptBytes(msg, []cms.RecipientKey{{Key: key}}, nil)
+		plain, res, err := cms.DecryptBytes(msg, []cms.RecipientKey{{Key: key}}, cbc)
 		if err != nil || !res.Authenticated || len(plain) == 0 {
 			t.Error(c[0], err)
 		}
 		// The tag, and so the content, no longer checks.
 		bad := bytes.Clone(msg)
 		bad[len(bad)-1] ^= 1
-		if _, _, err := cms.DecryptBytes(bad, []cms.RecipientKey{{Key: key}}, nil); !errors.Is(err, onecrypto.ErrDecryption) {
+		if _, _, err := cms.DecryptBytes(bad, []cms.RecipientKey{{Key: key}}, cbc); !errors.Is(err, onecrypto.ErrDecryption) {
 			t.Error(c[0], "changed:", err)
 		}
 	}
@@ -117,7 +117,7 @@ func TestPQSign(t *testing.T) {
 			lms.NewVolatileStore(0))),
 	} {
 		leaf, root := pqCertificate(t, key.Public(), x509.KeyUsageDigitalSignature)
-		opts := &cms.VerifyOptions{PKIXRoots: []*pkix.Certificate{root}}
+		opts := &cms.VerifyOptions{PKIXRoots: []*pkix.Certificate{root}, AllowUnknownRevocation: true}
 		for _, bare := range []bool{false, true} {
 			signer := cms.Signer{PKIXCertificate: leaf, Key: key, NoSignedAttributes: bare}
 			msg, err := cms.SignBytes([]byte("a letter"), []cms.Signer{signer}, nil)
@@ -158,11 +158,11 @@ func TestPQEncrypt(t *testing.T) {
 		if err != nil {
 			t.Fatal(name, err)
 		}
-		plain, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: leaf, Key: c.private}}, nil)
+		plain, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: leaf, Key: c.private}}, cbc)
 		if err != nil || string(plain) != "a letter" {
 			t.Error(name, err)
 		}
-		_, _, err = cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: leaf, Key: other}}, nil)
+		_, _, err = cms.DecryptBytes(msg, []cms.RecipientKey{{PKIXCertificate: leaf, Key: other}}, cbc)
 		if !errors.Is(err, onecrypto.ErrDecryption) {
 			t.Error(name, "another key:", err)
 		}

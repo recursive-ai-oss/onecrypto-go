@@ -85,6 +85,7 @@ import (
 	"recursiveai.org/go/onecrypto/ades/trustlist"
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/xmldsig"
@@ -240,6 +241,9 @@ const (
 	ChainUntrusted  = cms.ChainUntrusted
 	ChainUnknown    = cms.ChainUnknown
 	ChainTrusted    = cms.ChainTrusted
+	// ChainRevocationUnknown is a chain that holds in all but a required
+	// revocation status.
+	ChainRevocationUnknown = cms.ChainRevocationUnknown
 )
 
 // RevocationStatus says what is known about revocation.
@@ -276,6 +280,9 @@ type VerifyOptions struct {
 	// Roots are the trust anchors, for signers and for time-stamping
 	// authorities.
 	Roots []*x509.Certificate
+	// PKIXRoots is Roots in the form that also holds keys crypto/x509 cannot;
+	// set one of the two.
+	PKIXRoots []*pkix.Certificate
 	// TrustedLists, when not nil, is the only source of trust, in place of
 	// Roots: certificates chain to the services that were granted at the time
 	// judged, and each signature is given a Qualification. Time-stamping
@@ -284,17 +291,23 @@ type VerifyOptions struct {
 	// Certificates are untrusted certificates that may be the signer's or
 	// complete a path, besides those in the signature.
 	Certificates []*x509.Certificate
-	// CRLs holds DER revocation lists. These, OCSPResponses, Certificates and
-	// Roots are taken in before anything the signature carries, and do not
-	// share its bounds (up to 4096 of each kind, 256 MiB together). One that
-	// cannot be read, a PEM block for example, is an error of the call: no
-	// signature is judged without it.
-	CRLs [][]byte
-	// OCSPResponses holds DER OCSPResponse structures.
-	OCSPResponses [][]byte
+	// PKIXCertificates is Certificates in the other form; set one of them.
+	PKIXCertificates []*pkix.Certificate
+	// CRLs and OCSP are revocation data. These, Certificates and Roots are
+	// taken in before anything the signature carries, and do not share its
+	// bounds (up to 4096 of each kind, 256 MiB together). An entry that cannot
+	// be taken in is an error of the call: no signature is judged without it.
+	CRLs []*pkix.CRL
+	OCSP []*pkix.OCSPBasicResponse
 	// Time is the instant of verification. Zero means now. A signature with a
 	// trusted time-stamp is judged at the time-stamp's time.
 	Time time.Time
+	// Revocation says which certificates of a path must have a known status.
+	// The zero value, validate.RequireAll, asks it of every certificate below
+	// the anchor. A signature that only misses that is Indeterminate with
+	// TRY_LATER and Chain ChainRevocationUnknown, and its error matches
+	// validate.ErrRevocationUnknown.
+	Revocation validate.Scope
 	// AllowUnknownRevocation accepts a path for which the revocation status
 	// cannot be established. A certificate known to be revoked is refused all
 	// the same, and so is a path when a work limit stopped the reading of

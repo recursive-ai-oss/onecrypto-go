@@ -16,15 +16,12 @@ const (
 )
 
 // Parse reads a trusted list. It does not check its signature: what it returns
-// is only what the bytes say. [Load] checks signatures. limits may be nil.
+// is only what the bytes say. [Load] checks signatures. A zero field of limits
+// means its default.
 //
 // The error matches onecrypto.ErrFormat or onecrypto.ErrLimit.
-func Parse(data []byte, limits *Limits) (*List, error) {
-	var l Limits
-	if limits != nil {
-		l = *limits
-	}
-	l = l.withDefaults()
+func Parse(data []byte, limits Limits) (*List, error) {
+	l := limits.withDefaults()
 	d, err := xmldsig.Parse(data, xmldsig.Limits{MaxSize: l.MaxSize})
 	if err != nil {
 		return nil, err

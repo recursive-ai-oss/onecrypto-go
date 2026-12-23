@@ -39,9 +39,9 @@ func TestRefusedDelegatedRevocation(t *testing.T) {
 		Anchors: validate.Anchors(root.c), Intermediates: []*pkix.Certificate{signer.c}, Time: now,
 		CRLs: []*pkix.CRL{clean(root), drev}, Revocation: validate.RequireAll,
 	}
-	expect(t, "allowed", leaf.c, o, validate.Invalid, validate.Revoked)
+	expect(t, "allowed", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 	o.Policy = refusing(policy.SHA384)
-	expect(t, "refused", leaf.c, o, validate.Indeterminate, validate.Unknown)
+	expect(t, "refused", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
 
 	// The same name under no certificate of the issuer says nothing.
 	evil := stranger(x509.KeyUsageCRLSign)
@@ -50,7 +50,7 @@ func TestRefusedDelegatedRevocation(t *testing.T) {
 		Entries: []pkix.RevocationEntry{{SerialNumber: leaf.c.SerialNumber, RevocationDate: now.Add(-day)}},
 	}, evil.c, evil.k, &pkix.SignatureOptions{Hash: crypto.SHA384}))
 	o.CRLs, o.Intermediates = []*pkix.CRL{clean(root), other}, []*pkix.Certificate{evil.c}
-	expect(t, "a stranger's list", leaf.c, o, validate.Valid, validate.Good)
+	expect(t, "a stranger's list", leaf.c, o, validate.Valid, validate.RevocationGood)
 }
 
 // A signer of lists is judged when it signed, not at the reference time.
@@ -65,16 +65,16 @@ func TestNewerDelegatedCRLSigner(t *testing.T) {
 		Time: now.Add(-10 * day), DataTime: now, PastTime: true,
 		CRLs: []*pkix.CRL{old, drev}, Revocation: validate.RequireAll,
 	}
-	expect(t, "past time", leaf.c, o, validate.Invalid, validate.Revoked)
+	expect(t, "past time", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 	o.PastTime, o.Freshness = false, validate.FreshnessSinceTime
-	expect(t, "since time", leaf.c, o, validate.Invalid, validate.Revoked)
+	expect(t, "since time", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 
 	// Such a signer shows nothing good unless a past time is asked.
 	good := list(signer, now.Add(-day/24), now.Add(day), 0, 0, now)
 	o.CRLs, o.Revocation = []*pkix.CRL{good}, validate.RequireNone
-	expect(t, "a newer signer's good list", leaf.c, o, validate.Valid, validate.Unknown)
+	expect(t, "a newer signer's good list", leaf.c, o, validate.Valid, validate.RevocationUnknown)
 	o.PastTime = true
-	expect(t, "the same for a past time", leaf.c, o, validate.Valid, validate.Good)
+	expect(t, "the same for a past time", leaf.c, o, validate.Valid, validate.RevocationGood)
 }
 
 // Only the later of a delta list and a complete list says whether a hold
@@ -90,7 +90,7 @@ func TestDeltaOrder(t *testing.T) {
 	released := list(root, now.Add(-day/12), now.Add(day), base, pkix.ReasonRemoveFromCRL, now.Add(-day), leaf.c)
 	held := list(root, now.Add(-day/24), now.Add(day), 0, pkix.ReasonCertificateHold, now.Add(-day), leaf.c)
 	o.CRLs = []*pkix.CRL{held, released}
-	expect(t, "an older release", leaf.c, o, validate.Invalid, validate.Revoked)
+	expect(t, "an older release", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 
 	// The other way: a delta's hold that a later complete list no longer has.
 	base = crlNumber + 1
@@ -98,9 +98,9 @@ func TestDeltaOrder(t *testing.T) {
 	hold := list(root, now.Add(-day/12), now.Add(day), base, pkix.ReasonCertificateHold, now.Add(-day), leaf.c)
 	later := list(root, now.Add(-day/24), now.Add(day), 0, 0, now)
 	o.CRLs = []*pkix.CRL{later, hold}
-	expect(t, "an older hold", leaf.c, o, validate.Valid, validate.Good)
+	expect(t, "an older hold", leaf.c, o, validate.Valid, validate.RevocationGood)
 	o.CRLs = []*pkix.CRL{hold}
-	expect(t, "the hold alone", leaf.c, o, validate.Invalid, validate.Revoked)
+	expect(t, "the hold alone", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 }
 
 func delegate(by party, from, to time.Time, more ...pkix.Extension) party {
@@ -130,21 +130,26 @@ func TestExpiredResponderDoesNotVouch(t *testing.T) {
 		Anchors: validate.Anchors(root.c), Time: now, Revocation: validate.RequireAll, Freshness: validate.FreshnessAny,
 		OCSP: []*pkix.OCSPBasicResponse{said(root, expired, leaf.c, pkix.OCSPGood, old, now.Add(day), expired.c)},
 	}
-	expect(t, "good", leaf.c, o, validate.Indeterminate, validate.Unknown)
+	expect(t, "good", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
 	o.Time, o.DataTime, o.PastTime = now.Add(-45*day), now, true
-	expect(t, "past time", leaf.c, o, validate.Valid, validate.Good)
+	expect(t, "past time", leaf.c, o, validate.Valid, validate.RevocationGood)
 	o.Time, o.PastTime = now, false
 	o.OCSP = []*pkix.OCSPBasicResponse{said(root, expired, leaf.c, pkix.OCSPRevoked, old, now.Add(day), expired.c)}
-	expect(t, "revoked", leaf.c, o, validate.Invalid, validate.Revoked)
+	expect(t, "revoked", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 }
 
 func TestUncheckedResponderIsMarked(t *testing.T) {
 	root := newRoot()
 	leaf := endEntity(root)
 	responder := delegate(root, now.Add(-day), now.Add(day))
-	r := must(validate.CheckOCSP(said(root, responder, leaf.c, pkix.OCSPGood, now, now.Add(day), responder.c), leaf.c, root.c, &validate.Options{Time: now}))
-	if r.Status != validate.Good || !r.ResponderUnchecked {
+	r := must(validate.CheckOCSP(said(root, responder, leaf.c, pkix.OCSPGood, now, now.Add(day), responder.c), leaf.c, root.c, &validate.Options{Time: now, Revocation: validate.RequireNone}))
+	if r.Status != validate.RevocationGood || !r.ResponderUnchecked {
 		t.Errorf("%v, unchecked %v", r.Status, r.ResponderUnchecked)
+	}
+	// By default a known status is required, which such an answer is not.
+	r = must(validate.CheckOCSP(said(root, responder, leaf.c, pkix.OCSPGood, now, now.Add(day), responder.c), leaf.c, root.c, &validate.Options{Time: now}))
+	if r.Status != validate.RevocationUnknown || !r.ResponderUnchecked {
+		t.Errorf("by default: %v, unchecked %v", r.Status, r.ResponderUnchecked)
 	}
 }
 
@@ -154,14 +159,14 @@ func TestLimitOnAnswerAboutResponder(t *testing.T) {
 	root := newRoot()
 	leaf := endEntity(root)
 	responder := delegate(root, now.Add(-day), now.Add(day), noCheck)
-	o := validate.Options{Anchors: validate.Anchors(root.c), Time: now, OCSP: []*pkix.OCSPBasicResponse{
+	o := validate.Options{Anchors: validate.Anchors(root.c), Time: now, Revocation: validate.RequireNone, OCSP: []*pkix.OCSPBasicResponse{
 		said(root, responder, leaf.c, pkix.OCSPGood, now, now.Add(day), responder.c),
 		said(root, root, responder.c, pkix.OCSPRevoked, now, now.Add(day)),
 	}}
-	expect(t, "revoked responder", leaf.c, o, validate.Valid, validate.Unknown)
+	expect(t, "revoked responder", leaf.c, o, validate.Valid, validate.RevocationUnknown)
 	for n := range 6 {
 		o.Limits.MaxSignatures = n + 1
-		if r, _ := validate.Validate(leaf.c, &o); r.Revocation == validate.Good {
+		if r, _ := validate.Validate(leaf.c, &o); r.Revocation == validate.RevocationGood {
 			t.Errorf("MaxSignatures %d: good", n+1)
 		}
 	}
@@ -172,11 +177,11 @@ func TestRevokedAnchorTarget(t *testing.T) {
 	root := newRoot()
 	leaf := endEntity(root)
 	o := validate.Options{Anchors: validate.Anchors(leaf.c, root.c), Time: now, Revocation: validate.RequireAll, CRLs: []*pkix.CRL{revoking(root, leaf.c)}}
-	expect(t, "revoked", leaf.c, o, validate.Invalid, validate.Revoked)
+	expect(t, "revoked", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 	o.CRLs = []*pkix.CRL{clean(root)}
-	expect(t, "good", leaf.c, o, validate.Valid, validate.Good)
+	expect(t, "good", leaf.c, o, validate.Valid, validate.RevocationGood)
 	o.CRLs = nil
-	r := expect(t, "no data", leaf.c, o, validate.Valid, validate.Unknown)
+	r := expect(t, "no data", leaf.c, o, validate.Valid, validate.RevocationUnknown)
 	if len(r.Findings) != 1 || r.Findings[0].Rule != validate.RuleRevocation || r.Findings[0].Outcome != validate.Warned {
 		t.Errorf("findings: %v", r.Findings)
 	}
@@ -200,9 +205,9 @@ func TestResponderCandidatesAreBounded(t *testing.T) {
 		Responses: []ocsp.SingleResponse{s}, Certificates: []*pkix.Certificate{}}, responder)
 	o := validate.Options{Anchors: validate.Anchors(root.c), Time: now, OCSP: []*pkix.OCSPBasicResponse{response},
 		Intermediates: append(same, responder.c)}
-	expect(t, "found", leaf.c, o, validate.Valid, validate.Good)
+	expect(t, "found", leaf.c, o, validate.Valid, validate.RevocationGood)
 	o.Limits.MaxCandidates = 4
-	r := expect(t, "bounded", leaf.c, o, validate.Indeterminate, validate.Unknown)
+	r := expect(t, "bounded", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
 	if !r.LimitReached {
 		t.Error("the limit is not reported")
 	}
@@ -213,7 +218,7 @@ func TestDuplicateSerial(t *testing.T) {
 	root := newRoot()
 	leaf, other := endEntity(root), endEntity(root)
 	o := validate.Options{Anchors: validate.Anchors(root.c), Time: now, CRLs: []*pkix.CRL{revoking(root, other.c, other.c)}}
-	expect(t, "duplicate", leaf.c, o, validate.Indeterminate, validate.Unknown)
+	expect(t, "duplicate", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
 }
 
 // A name too long for the work limit is reported as a limit.

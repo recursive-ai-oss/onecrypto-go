@@ -40,8 +40,8 @@ func TestASiCSignatureOfAnotherDocument(t *testing.T) {
 			continue
 		}
 		moved := s.File == "META-INF/signatures009.xml"
-		if x := s.XAdES[0]; moved != (x.Indication == ades.TotalFailed) || moved != (x.Error != nil) || moved != (s.Indication == ades.TotalFailed) {
-			t.Error(s.File, x.Indication, x.Error)
+		if x := s.XAdES[0]; moved != (x.Indication == ades.TotalFailed) || moved != (x.Err != nil) || moved != (s.Indication == ades.TotalFailed) {
+			t.Error(s.File, x.Indication, x.Err)
 		}
 	}
 }
