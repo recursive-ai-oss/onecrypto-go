@@ -81,11 +81,13 @@ static ul get_token_info(ul slot, token_info *out) {
 }
 
 static ul mechanism_list(ul slot, ul *out, ul *count) {
-	static const ul offered[] = {1, 0xd, 0x1041, 0x1050};
+	/* The last one, raw RSA, is offered only where the lie is about it. */
+	static const ul offered[] = {1, 0xd, 0x1041, 0x1050, 3};
+	ul n = is("raw-vendor-code") ? 5 : 4;
 	if (is("mechanism-count-huge")) { *count = 1UL << 40; return 0; }
-	if (!out) { *count = 4; return 0; }
-	memcpy(out, offered, sizeof offered);
-	*count = 4;
+	if (!out) { *count = n; return 0; }
+	memcpy(out, offered, n * sizeof *offered);
+	*count = n;
 	return 0;
 }
 
@@ -216,7 +218,7 @@ static ul decrypt(ul session, byte *data, ul length, byte *out, ul *n) {
 	if (is("padding-code")) return 0x40;
 	if (is("length-code")) return 0x41;
 	if (is("removed-code")) return 0x32;
-	if (is("decrypt-vendor-code")) return 0x80000123UL;
+	if (is("decrypt-vendor-code") || is("raw-vendor-code")) return 0x80000123UL;
 	if (is("decrypt-too-small")) return 0x150;
 	if (is("decrypt-huge")) { *n = 1UL << 40; return 0; }
 	*n = is("decrypt-long") ? 257 : 256;

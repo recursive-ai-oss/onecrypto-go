@@ -20,8 +20,8 @@ type SessionOptions struct {
 	AllowUncheckedSignatures bool
 	// StandInSecret, of at least 16 random octets, keys the value that
 	// [RSAKey.Decrypt] returns for a PKCS #1 v1.5 ciphertext it cannot open.
-	// Without it the value comes from the private key, where the token offers
-	// raw RSA or the key may sign. For any other key this must be set, or a
+	// Without it the value comes from a raw RSA decryption with the private
+	// key. For a key the token offers no raw RSA for this must be set, or a
 	// decryption that names a session key length is refused. Keep it secret,
 	// and give the same one everywhere a message could be sent again: in every
 	// process, and after a restart. It is the one to set for keys of a session:
