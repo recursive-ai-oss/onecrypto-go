@@ -205,6 +205,9 @@ func NewPrivateKey(params *Parameters, seed []byte) (*PrivateKey, error) {
 	for i := range s2 {
 		enc = packSigned(enc, &s2[i], uint32(params.eta), params.etaWidth)
 	}
+	for i := range s1 {
+		s1[i].ntt()
+	}
 	t1, t0 := computeT(a, s1, s2)
 
 	pkEnc := append(make([]byte, 0, params.PublicKeySize()), rho...)
@@ -220,18 +223,15 @@ func NewPrivateKey(params *Parameters, seed []byte) (*PrivateKey, error) {
 	return sk, nil
 }
 
-// computeT sets t = A*s1 + s2 and splits it (FIPS 204 Algorithm 6).
+// computeT sets t = A*s1 + s2 and splits it (FIPS 204 Algorithm 6). s1 is in
+// the NTT domain and s2 is not.
 func computeT(a, s1, s2 []poly) (t1, t0 []poly) {
 	k, l := len(s2), len(s1)
-	hat := append([]poly(nil), s1...)
-	for i := range hat {
-		hat[i].ntt()
-	}
 	t1, t0 = make([]poly, k), make([]poly, k)
 	for i := range k {
 		var sum wide
 		for j := range l {
-			sum.mulAdd(&a[i*l+j], &hat[j])
+			sum.mulAdd(&a[i*l+j], &s1[j])
 		}
 		var t poly
 		sum.reduce(&t)
@@ -244,8 +244,9 @@ func computeT(a, s1, s2 []poly) (t1, t0 []poly) {
 	return t1, t0
 }
 
+// transform takes s2 and t0 to the NTT domain, where s1 already is.
 func (sk *PrivateKey) transform() {
-	for _, v := range [][]poly{sk.s1, sk.s2, sk.t0} {
+	for _, v := range [][]poly{sk.s2, sk.t0} {
 		for i := range v {
 			v[i].ntt()
 		}
@@ -275,6 +276,9 @@ func NewPrivateKeyFromExpanded(params *Parameters, expanded []byte) (*PrivateKey
 		}
 	}
 	a := expandA(enc[:32], k, l)
+	for i := range s1 {
+		s1[i].ntt()
+	}
 	t1, t0 := computeT(a, s1, s2)
 	again := make([]byte, 0, len(rest))
 	for i := range t0 {

@@ -41,28 +41,40 @@ func NewEncapsulator(p mlkemcore.Params, enc []byte) (Encapsulator, bool) {
 	return ours{k}, true
 }
 
-// NewDecapsulator returns the key of the 64-byte seed d || z and its
-// encapsulation key, or false if the seed has the wrong length.
-func NewDecapsulator(p mlkemcore.Params, seed []byte) (Decapsulator, []byte, bool) {
+// NewDecapsulator returns the key of the 64-byte seed d || z, its encapsulation
+// key and the encoding of that, or false if the seed has the wrong length.
+func NewDecapsulator(p mlkemcore.Params, seed []byte) (Decapsulator, Encapsulator, []byte, bool) {
 	if len(seed) != mlkemcore.SeedSize {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	switch p {
 	case mlkemcore.P768:
 		k, err := mlkem.NewDecapsulationKey768(seed)
 		if err != nil {
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
-		return std{k.Decapsulate}, k.EncapsulationKey().Bytes(), true
+		enc := k.EncapsulationKey().Bytes()
+		e, ok := NewEncapsulator(p, enc)
+		return std{k.Decapsulate}, e, enc, ok
 	case mlkemcore.P1024:
 		k, err := mlkem.NewDecapsulationKey1024(seed)
 		if err != nil {
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
-		return std{k.Decapsulate}, k.EncapsulationKey().Bytes(), true
+		enc := k.EncapsulationKey().Bytes()
+		e, ok := NewEncapsulator(p, enc)
+		return std{k.Decapsulate}, e, enc, ok
 	}
 	k := mlkemcore.NewPrivateKey(p, bytes.Clone(seed))
-	return Expanded{k}, k.PublicKey().Bytes(), true
+	return Expanded{k}, Public(k), k.PublicKey().Bytes(), true
+}
+
+// Public returns the encapsulation key of k without parsing its encoding, which
+// would expand the matrix again. It is a copy, so that holding it does not keep
+// the private key in memory.
+func Public(k *mlkemcore.PrivateKey) Encapsulator {
+	pub := *k.PublicKey()
+	return ours{&pub}
 }
 
 type ours struct{ k *mlkemcore.PublicKey }
