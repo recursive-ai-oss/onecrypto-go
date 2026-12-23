@@ -7,8 +7,8 @@ import (
 	"slices"
 	"sync"
 
+	"recursiveai.org/go/internal/ffi"
 	"recursiveai.org/go/onecrypto"
-	"recursiveai.org/go/onecrypto/hwkeys/internal/ffi"
 	"recursiveai.org/go/onecrypto/hwkeys/internal/pkcs11"
 )
 
@@ -38,10 +38,19 @@ type Module struct {
 	sessions []*Session
 }
 
-// LoadModule loads and starts the module at path, which must be absolute: nothing is
-// searched for, because whatever is loaded runs inside the program. Loading a
-// library that is already loaded shares it. The library itself stays in the
-// process until the process ends.
+// LoadModule loads and starts the module at path, which must be absolute: the
+// module itself is not searched for, because whatever is loaded runs inside the
+// program. Loading a library that is already loaded shares it. The library itself
+// stays in the process until the process ends.
+//
+// The libraries the module needs are looked for. On Linux and macOS the dynamic
+// loader does that by its own rules. On Windows they are looked for, in this
+// order, in the folder that holds the module, in the program's folder, in folders
+// the program added with AddDllDirectory or SetDllDirectory, and in System32,
+// but not in the current directory or PATH: a module that needs a DLL from
+// anywhere else fails to load until its folder is added. A DLL the process has
+// already loaded, and one of Windows' known DLLs, is used as it is. What the
+// module loads by itself once it is running follows its own rules.
 func LoadModule(path string) (*Module, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fail(Argument, "the path of a module must be absolute")

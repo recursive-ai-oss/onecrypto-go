@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"sync"
 
-	"recursiveai.org/go/onecrypto/hwkeys/internal/ffi"
+	"recursiveai.org/go/internal/ffi"
 	"recursiveai.org/go/onecrypto/hwkeys/internal/mem"
 )
 

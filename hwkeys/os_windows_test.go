@@ -27,8 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"recursiveai.org/go/internal/ffi"
 	"recursiveai.org/go/onecrypto"
-	"recursiveai.org/go/onecrypto/hwkeys/internal/ffi"
 	"recursiveai.org/go/onecrypto/hwkeys/internal/mem"
 )
 

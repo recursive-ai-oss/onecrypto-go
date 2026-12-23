@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"recursiveai.org/go/onecrypto/hwkeys/internal/ffi"
+	"recursiveai.org/go/internal/ffi"
 )
 
 func TestPinsAndRead(t *testing.T) {

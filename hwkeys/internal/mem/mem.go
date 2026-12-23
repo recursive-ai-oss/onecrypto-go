@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"unsafe"
 
-	"recursiveai.org/go/onecrypto/hwkeys/internal/ffi"
+	"recursiveai.org/go/internal/ffi"
 )
 
 // Pins hands out pinned memory for foreign calls whose arguments point at
