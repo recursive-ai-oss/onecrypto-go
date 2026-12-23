@@ -1,7 +1,12 @@
 package validate_test
 
 import (
+	"bytes"
+	"crypto"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"errors"
 	"math/big"
 	"runtime"
@@ -386,4 +391,32 @@ func TestUnsignedListIsNotIndexedForAClaim(t *testing.T) {
 			t.Errorf("%s: a list nobody signed cost %d bytes", name, n)
 		}
 	}
+}
+
+// A list the caller parsed with duplicate extensions kept is read by the first
+// of them, also when looking for what it claims.
+func TestClaimWithADuplicateExtension(t *testing.T) {
+	p := newSigningAnchors()
+	reason := func(code byte) pkix.Extension {
+		return pkix.Extension{ID: []int{2, 5, 29, 21}, Value: []byte{0x0a, 1, code}}
+	}
+	made := must(pkix.CreateCRL(&pkix.CRLTemplate{
+		ThisUpdate: now.Add(-time.Hour), NextUpdate: now.Add(day), Number: big.NewInt(1 << 30),
+		Entries: []pkix.RevocationEntry{{SerialNumber: p.leaf.c.SerialNumber, RevocationDate: now.Add(-day),
+			Extensions: pkix.Extensions{reason(1), {ID: []int{2, 5, 29, 99}, Value: reason(8).Value}}}},
+	}, p.lists.c, p.lists.k, nil))
+	// The builder refuses a duplicate: rename the second and sign again.
+	var list struct {
+		TBS, Algorithm asn1.RawValue
+		Signature      asn1.BitString
+	}
+	must(asn1.Unmarshal(made.Raw, &list))
+	tbs := bytes.Replace(list.TBS.FullBytes, []byte{6, 3, 0x55, 0x1d, 99}, []byte{6, 3, 0x55, 0x1d, 21}, 1)
+	digest := sha256.Sum256(tbs)
+	signature := must(p.lists.k.Sign(rand.Reader, digest[:], crypto.SHA256))
+	list.TBS = asn1.RawValue{FullBytes: tbs}
+	list.Signature = asn1.BitString{Bytes: signature, BitLength: 8 * len(signature)}
+	o := p.options(must(pkix.ParseCRL(must(asn1.Marshal(list)), &pkix.ParseOptions{KeepDuplicateExtensions: true})))
+	o.EmbeddedCRLs = []*pkix.CRL{clean(p.first), clean(p.root), clean(p.other)}
+	expect(t, "revoked elsewhere", p.leaf.c, o, validate.Invalid, validate.RevocationRevoked)
 }

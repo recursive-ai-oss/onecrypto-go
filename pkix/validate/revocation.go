@@ -408,9 +408,12 @@ func listsAsRevoked(c *pkix.CRL, issuer pkix.Name, serial *big.Int) bool {
 		}
 	}
 
-	// named is the value of the last certificateIssuer extension, which
-	// carries on to the entries that follow (RFC 5280 5.3.3).
-	var named, reason []byte
+	// theirs says whether the entry is about a certificate of issuer. The last
+	// certificateIssuer extension carries on to the entries that follow
+	// (RFC 5280 5.3.3). A name costs its size to match, and whoever wrote the
+	// list chose it, so each is matched once, not once an entry.
+	theirs := c.Issuer.Match(issuer)
+	var reason []byte
 	for {
 		entry, ok := next(&entries)
 		if !ok {
@@ -423,6 +426,9 @@ func listsAsRevoked(c *pkix.CRL, issuer pkix.Name, serial *big.Int) bool {
 		}
 		next(&fields) // revocationDate
 		reason = nil
+		// Of an extension that occurs twice the first is read, as
+		// [pkix.Extensions] does.
+		var hasIssuer, hasReason bool
 		if extensions, ok := next(&fields); ok {
 			for b := extensions.Content; ; {
 				extension, ok := next(&b)
@@ -441,9 +447,17 @@ func listsAsRevoked(c *pkix.CRL, issuer pkix.Name, serial *big.Int) bool {
 				// id-ce 29 and id-ce 21 (RFC 5280 5.3.3 and 5.3.1).
 				switch string(id.Content) {
 				case "\x55\x1d\x1d":
-					named, _ = value.OctetString()
+					if !hasIssuer {
+						hasIssuer = true
+						octets, _ := value.OctetString()
+						names, err := pkix.Extensions{{ID: oidCertIssuer, Value: octets}}.CertificateIssuer()
+						theirs = err == nil && namesContain(names, issuer)
+					}
 				case "\x55\x1d\x15":
-					reason, _ = value.OctetString()
+					if !hasReason {
+						hasReason = true
+						reason, _ = value.OctetString()
+					}
 				}
 			}
 		}
@@ -451,18 +465,8 @@ func listsAsRevoked(c *pkix.CRL, issuer pkix.Name, serial *big.Int) bool {
 		for len(digits) > 1 && (digits[0] == 0 && digits[1] < 0x80 || digits[0] == 0xff && digits[1] >= 0x80) {
 			digits = digits[1:]
 		}
-		if !bytes.Equal(digits, want) {
+		if !theirs || !bytes.Equal(digits, want) {
 			continue
-		}
-		if named == nil {
-			if !c.Issuer.Match(issuer) {
-				continue
-			}
-		} else {
-			names, err := pkix.Extensions{{ID: oidCertIssuer, Value: named}}.CertificateIssuer()
-			if err != nil || !namesContain(names, issuer) {
-				continue
-			}
 		}
 		// RFC 5280 5.3.1: removeFromCRL lifts a hold.
 		if reason == nil {
