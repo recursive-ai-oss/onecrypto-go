@@ -143,8 +143,8 @@ func scan(ctx context.Context, env *environment, args []string) int {
 			}
 		}
 		// A gate must not pass what it did not see.
-		if len(report.Issues) > 0 {
-			return exitUsage
+		if n := len(report.Issues); n > 0 {
+			return o.fail(exitUsage, fmt.Sprintf("%d items could not be read, so -fail-on cannot pass; the report lists them", n))
 		}
 	}
 	return exitOK

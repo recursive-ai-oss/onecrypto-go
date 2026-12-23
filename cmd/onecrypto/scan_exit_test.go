@@ -25,6 +25,9 @@ func TestScanUnreadFailsTheGate(t *testing.T) {
 		if got := run(context.Background(), env, "scan", c.args); got != c.want {
 			t.Errorf("%v: exit %d, want %d: %s%s", c.args, got, c.want, &out, &errs)
 		}
+		if said := errs.Len() > 0; said != (c.want != exitOK) {
+			t.Errorf("%v: standard error: %q", c.args, errs.String())
+		}
 		if !strings.Contains(out.String(), "not read") {
 			t.Error("the item is not listed:", out.String())
 		}
