@@ -313,7 +313,22 @@ type search struct {
 	unchain []*node
 	refused []Rejected
 	seen    map[*node]bool
+	// reached holds the issuers and anchors paths have been judged for, and
+	// good the anchors under which the target was shown unrevoked.
+	reached map[pathEnds]bool
+	good    []*node
+	// unread is why supplied data about the target was passed over on some
+	// path, and limited that a limit did it.
+	unread  string
+	limited bool
 }
+
+// pathEnds is what of a path decides the revocation status of its target: the
+// name and key of the issuer, and the anchor, which the signers of revocation
+// data are validated to (RFC 5280 6.3.3 (f)).
+type pathEnds struct{ issuer, anchor string }
+
+func endsOf(path []*node) pathEnds { return pathEnds{path[1].identity, path[len(path)-1].id} }
 
 // request is what one validation asks: the caller's own, or that of a signer
 // of revocation data.
@@ -331,23 +346,53 @@ func (s *search) reject(c *node, why string) {
 	}
 }
 
-func (s *search) evaluate(path []*node) (done bool) {
+// judge validates one complete path, or returns nil when as many have been
+// validated as the limits allow.
+func (s *search) judge(path []*node) *attempt {
 	e := s.e
 	if e.work().paths >= e.limits.MaxPaths*(1+s.req.depth) {
 		e.limit()
-		return true
+		return nil
 	}
 	e.work().paths++
 	a := e.check(path, s.req)
+	if r := a.revocation[0]; r.Unread != "" {
+		s.unread, s.limited = cmp.Or(s.unread, r.Unread), s.limited || r.LimitReached
+	}
+	if len(path) > 1 {
+		s.reached[endsOf(path)] = true
+		if anchor := path[len(path)-1]; a.revocation[0].Status == RevocationGood && !slices.Contains(s.good, anchor) {
+			s.good = append(s.good, anchor)
+		}
+	}
 	if s.best == nil || a.better(s.best) {
 		s.best = a
 	}
-	return a.verdict() == Valid
+	return a
+}
+
+// evaluate judges path and reports whether the search is over.
+func (s *search) evaluate(path []*node) (done bool) {
+	a := s.judge(path)
+	return a == nil || a.verdict() == Valid
 }
 
 // extend grows path by an issuer of its last certificate and reports whether
 // the search is over.
 func (s *search) extend(path []*node) bool {
+	return s.issuers(path, func(issuer *node, anchor bool) bool {
+		next := append(slices.Clip(path), issuer)
+		if anchor {
+			return s.evaluate(next)
+		}
+		return s.extend(next)
+	})
+}
+
+// issuers calls yield with each anchor and then each intermediate that issued
+// the last certificate of path, until yield returns true. It reports whether
+// yield did, or no search step was left.
+func (s *search) issuers(path []*node, yield func(issuer *node, anchor bool) (stop bool)) bool {
 	e := s.e
 	last := path[len(path)-1]
 	if b := e.o.Budget; e.work().steps >= e.limits.MaxSearchSteps || b != nil && b.spent[e.source].steps >= b.steps {
@@ -384,7 +429,7 @@ func (s *search) extend(path []*node) bool {
 			e.limit()
 			continue
 		}
-		if s.evaluate(append(slices.Clip(path), a)) {
+		if yield(a, true) {
 			return true
 		}
 	}
@@ -407,7 +452,7 @@ func (s *search) extend(path []*node) bool {
 			e.limit()
 			continue
 		}
-		if s.extend(append(slices.Clip(path), c)) {
+		if yield(c, false) {
 			return true
 		}
 	}
@@ -419,7 +464,7 @@ func (s *search) extend(path []*node) bool {
 
 // build looks for a path from target to one of the request's anchors.
 func (e *engine) build(target *node, req request) *search {
-	s := &search{e: e, req: req, seen: map[*node]bool{}}
+	s := &search{e: e, req: req, seen: map[*node]bool{}, reached: map[pathEnds]bool{}}
 	for _, a := range req.anchors {
 		if a.id == target.id {
 			// RFC 5280 6.1: a target that is itself trusted.
@@ -432,9 +477,78 @@ func (e *engine) build(target *node, req request) *search {
 	return s
 }
 
+// open reports whether the best path is valid and does not know whether the
+// target is revoked.
+func (s *search) open() bool {
+	return s.best != nil && s.best.verdict() == Valid && s.best.revocation[0].Status == RevocationUnknown
+}
+
+// settle looks further when a valid path leaves the status of the target
+// unknown although revocation data was supplied: under another anchor the
+// signer of that data may be accepted. Which certificates lie between the
+// issuer and the anchor makes no difference to the status, so the graph is
+// walked breadth first, each certificate once, and one path is judged for each
+// issuer and anchor, however many paths there are.
+//
+// Unless some path shows the target unrevoked, the valid path is then held as
+// undecided if supplied data about the target was not read on another, or if a
+// limit kept this walk from finishing: the status is not unknown for want of
+// data.
+func (s *search) settle(target *node) {
+	o := &s.e.o
+	if !s.open() || len(s.req.anchors) < 2 || len(o.CRLs)+len(o.OCSP)+len(o.EmbeddedCRLs)+len(o.EmbeddedOCSP) == 0 {
+		return
+	}
+	before := s.e.limitCount
+	queue := [][]*node{{target}}
+	queued := map[*node]bool{}
+	for i := 0; i < len(queue); i++ {
+		path := queue[i]
+		if s.issuers(path, func(issuer *node, anchor bool) bool {
+			next := append(slices.Clip(path), issuer)
+			switch {
+			case anchor:
+				return !s.reached[endsOf(next)] && (s.judge(next) == nil || !s.open())
+			case !queued[issuer]:
+				queued[issuer] = true
+				queue = append(queue, next)
+			}
+			return false
+		}) {
+			break
+		}
+	}
+	cut := s.e.limitCount != before
+	// An anchor whose shortest path shows the target unrevoked and fails for
+	// another reason may have a longer one that holds.
+	for i := 0; i < len(s.good) && s.open(); i++ {
+		s.req.anchors = []*node{s.good[i]}
+		s.extend([]*node{target})
+	}
+	if !s.open() || len(s.good) > 0 {
+		return
+	}
+	switch {
+	case s.unread != "":
+		s.best.hold("revocation data was not read: "+s.unread, s.unread, s.limited || cut)
+	case cut:
+		const why = "a limit stopped the search for its status"
+		s.best.hold(why, why, true)
+	}
+}
+
+// hold leaves a valid path undecided for want of the target's status.
+func (a *attempt) hold(reason, unread string, limited bool) {
+	a.revocation[0].Unread, a.revocation[0].LimitReached = unread, limited
+	a.add(RuleRevocation, Undecided, 0, "RFC 5280 6.3", reason)
+	a.held = true
+}
+
 func (e *engine) run(c *pkix.Certificate) *Report {
 	e.want(c)
-	s := e.build(e.node(c), request{anchors: e.anchors})
+	target := e.node(c)
+	s := e.build(target, request{anchors: e.anchors})
+	s.settle(target)
 	r := &Report{Time: e.o.Time, Rejected: s.refused, LimitReached: e.limitHit}
 	for _, n := range s.unchain {
 		r.Unchained = append(r.Unchained, n.cert)
@@ -455,7 +569,9 @@ func (e *engine) run(c *pkix.Certificate) *Report {
 		r.Findings = []Finding{{RulePathBuilding, Failed, -1, "no path to a trust anchor", "RFC 4158"}}
 		r.ChainVerdict = Invalid
 	}
-	if e.limitHit && r.Verdict != Valid {
+	// A held path was found and checked: only its revocation status is
+	// missing.
+	if e.limitHit && r.Verdict != Valid && (s.best == nil || !s.best.held) {
 		// "Not found" is not proof that none exists (RFC 4158 3).
 		r.Findings = append(r.Findings, Finding{RuleLimit, Undecided, -1, "a work limit stopped the search", "RFC 4158 3"})
 		// What is wrong with the target itself stays wrong, whatever else
@@ -486,6 +602,8 @@ type attempt struct {
 	// signerRevokedAt is when the signer a nested validation is about was
 	// revoked, without a compromise.
 	signerRevokedAt time.Time
+	// held is set by hold.
+	held bool
 }
 
 func (a *attempt) add(rule Rule, outcome Outcome, position int, reference, reason string) {
@@ -559,12 +677,17 @@ func (a *attempt) rank() int {
 }
 
 func (a *attempt) better(b *attempt) bool {
+	// A path on which the target is known to be revoked never gives way to one
+	// that does not know better, valid or not: the revocation holds whichever
+	// path let its evidence be read.
+	if x, y := a.targetRevoked(), b.targetRevoked(); x != y {
+		return x
+	}
 	if x, y := a.rank(), b.rank(); x != y {
 		return x > y
 	}
-	// Of two failing paths, one on which the target is known to be revoked
-	// must not give way to one that does not know.
-	if x, y := a.targetRevoked(), b.targetRevoked(); x != y && a.rank() < 3 {
+	// Of two valid paths, one that settles the status.
+	if x, y := a.revocation[0].Status == RevocationGood, b.revocation[0].Status == RevocationGood; x != y && a.rank() == 3 {
 		return x
 	}
 	count := func(t *attempt) (n int) {

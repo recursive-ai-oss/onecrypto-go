@@ -458,6 +458,12 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 		c := v.held(m.Certificate)
 		if c == nil {
 			r.status, r.err = ChainUnknown, unsupported("certificate of the path not readable")
+			if unfit != nil {
+				r.status, r.sub, r.err = ChainUntrusted, ChainConstraintsFailure, unfit
+			}
+			if report.Revocation == validate.RevocationRevoked {
+				r.revocation = RevocationRevoked
+			}
 			return r
 		}
 		r.chain = append(r.chain, c)
