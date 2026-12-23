@@ -434,7 +434,10 @@ type GenerateOptions struct {
 	// Version is 4 or 6. Zero means 4, which more software reads, or 6 for
 	// the post-quantum types.
 	Version int
-	Type    KeyType
+	// Type is the kind of key to make. The zero value is Curve25519 under
+	// every policy: one that refuses it, as [policy.CNSA2] does, makes
+	// [Generate] fail, and MLDSA87Ed448 is the type to name for that policy.
+	Type KeyType
 	// Lifetime sets when the keys expire. Zero means never.
 	Lifetime time.Duration
 	// Passphrase encrypts the secret keys. Nil leaves them unprotected.
