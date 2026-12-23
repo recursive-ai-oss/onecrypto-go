@@ -9,8 +9,11 @@
 // authenticated one.
 //
 // No branch, early exit or memory index depends on the key or the data: the
-// S-boxes are computed as logic circuits, not looked up. That makes this
-// implementation slower than a table-driven one.
+// S-boxes are computed as logic circuits, not looked up. That makes one block at
+// a time slower than with a table-driven implementation.
+// [crypto/cipher.NewCTR] and [crypto/cipher.NewCBCDecrypter] run eight blocks
+// through the circuits together; CBC encryption, the CFB, GCM and OFB modes of
+// crypto/cipher, and the Encrypt and Decrypt methods take one at a time.
 package camellia
 
 import (
@@ -209,31 +212,34 @@ func (c *block) expand(key []byte) {
 	c.dec[c.n-2], c.dec[c.n-1] = c.dec[c.n-1], c.dec[c.n-2]
 }
 
-// f is the F-function of RFC 3713 2.4.1. SBOX2, SBOX3 and SBOX4 are SBOX1 with
-// its output or its input rotated, byte by byte.
+// The byte positions of a half block that take SBOX2, SBOX3 and SBOX4, which
+// are SBOX1 with its output or its input rotated (RFC 3713 2.4.1).
+const (
+	sbox2Bytes = 0x00ff0000ff000000 // t2 and t5
+	sbox3Bytes = 0x0000ff0000ff0000 // t3 and t6
+	sbox4Bytes = 0x000000ff0000ff00 // t4 and t7
+)
+
+// f is the F-function of RFC 3713 2.4.1.
 func f(in, ke uint64) uint64 {
-	const (
-		sbox2Bytes = 0x00ff0000ff000000 // t2 and t5
-		sbox3Bytes = 0x0000ff0000ff0000 // t3 and t6
-		sbox4Bytes = 0x000000ff0000ff00 // t4 and t7
-	)
 	x := in ^ ke
 	x = x&^sbox4Bytes | rotateBytes1(x)&sbox4Bytes
 	x = sbox1(x)
 	x = x&^(sbox2Bytes|sbox3Bytes) | rotateBytes1(x)&sbox2Bytes | rotateBytes7(x)&sbox3Bytes
+	return p(x)
+}
 
-	t1, t2, t3, t4 := x>>56, x>>48, x>>40, x>>32
-	t5, t6, t7, t8 := x>>24, x>>16, x>>8, x
-	y1 := t1 ^ t3 ^ t4 ^ t6 ^ t7 ^ t8
-	y2 := t1 ^ t2 ^ t4 ^ t5 ^ t7 ^ t8
-	y3 := t1 ^ t2 ^ t3 ^ t5 ^ t6 ^ t8
-	y4 := t2 ^ t3 ^ t4 ^ t5 ^ t6 ^ t7
-	y5 := t1 ^ t2 ^ t6 ^ t7 ^ t8
-	y6 := t2 ^ t3 ^ t5 ^ t7 ^ t8
-	y7 := t3 ^ t4 ^ t5 ^ t6 ^ t8
-	y8 := t1 ^ t4 ^ t5 ^ t6 ^ t7
-	return y1<<56 | y2&0xff<<48 | y3&0xff<<40 | y4&0xff<<32 |
-		y5&0xff<<24 | y6&0xff<<16 | y7&0xff<<8 | y8&0xff
+// p is the P-function of RFC 3713 2.4.1, a XOR of whole bytes, written as four
+// rotations of the 32-bit halves (K. Aoki et al., "Camellia: a 128-bit block
+// cipher suitable for multiple platforms", 2000). It moves no bit within a byte,
+// so it applies as well to one bit plane of eight blocks.
+func p(x uint64) uint64 {
+	l, r := uint32(x>>32), uint32(x)
+	l ^= bits.RotateLeft32(r, 8)
+	r ^= bits.RotateLeft32(l, 16)
+	l ^= bits.RotateLeft32(r, 24)
+	r ^= bits.RotateLeft32(l, 24)
+	return uint64(r)<<32 | uint64(l)
 }
 
 // rotateBytes1 rotates each byte of x left by one bit.
@@ -258,11 +264,11 @@ func flInverse(y, ke uint64) uint64 {
 	return uint64(y1)<<32 | uint64(y2)
 }
 
-// crypt runs the Feistel network of RFC 3713 2.3 with the subkeys k.
-func crypt(dst, src []byte, k []uint64) {
-	_, _ = src[BlockSize-1], dst[BlockSize-1]
-	d1 := binary.BigEndian.Uint64(src) ^ k[0]
-	d2 := binary.BigEndian.Uint64(src[8:]) ^ k[1]
+// crypt runs the Feistel network of RFC 3713 2.3 with the subkeys k, on the
+// block whose halves are d1 and d2.
+func crypt(d1, d2 uint64, k []uint64) (uint64, uint64) {
+	d1 ^= k[0]
+	d2 ^= k[1]
 	for k = k[2:]; ; k = k[8:] {
 		for i := 0; i < 6; i += 2 {
 			d2 ^= f(d1, k[i])
@@ -274,12 +280,19 @@ func crypt(dst, src []byte, k []uint64) {
 		d1 = fl(d1, k[6])
 		d2 = flInverse(d2, k[7])
 	}
-	binary.BigEndian.PutUint64(dst, d2^k[6])
-	binary.BigEndian.PutUint64(dst[8:], d1^k[7])
+	return d2 ^ k[6], d1 ^ k[7]
+}
+
+// cryptBlock runs crypt on the first block of src into dst, which may overlap.
+func cryptBlock(dst, src []byte, k []uint64) {
+	_, _ = src[BlockSize-1], dst[BlockSize-1]
+	hi, lo := crypt(binary.BigEndian.Uint64(src), binary.BigEndian.Uint64(src[8:]), k)
+	binary.BigEndian.PutUint64(dst, hi)
+	binary.BigEndian.PutUint64(dst[8:], lo)
 }
 
 func (c *block) BlockSize() int { return BlockSize }
 
-func (c *block) Encrypt(dst, src []byte) { crypt(dst, src, c.enc[:c.n]) }
+func (c *block) Encrypt(dst, src []byte) { cryptBlock(dst, src, c.enc[:c.n]) }
 
-func (c *block) Decrypt(dst, src []byte) { crypt(dst, src, c.dec[:c.n]) }
+func (c *block) Decrypt(dst, src []byte) { cryptBlock(dst, src, c.dec[:c.n]) }
