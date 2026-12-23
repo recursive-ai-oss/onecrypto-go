@@ -343,7 +343,7 @@ func TestAnnotations(t *testing.T) {
 	// One that shows nothing passes with the option, and only then.
 	link := "<< /Type /Annot /Subtype /Link /Rect [0 0 612 792] /Border [0 0 0] >>"
 	linked := update(certified, "", map[int]string{3: page, 90: link})
-	refused(t, p, linked, "an annotation was added")
+	refused(t, p, linked, "a link was added")
 	if res, err := p.verifyUnder(linked, pdf.ChangeOptions{AllowAnnotations: true}); err != nil || !res.AllValid() {
 		t.Fatal(err)
 	}

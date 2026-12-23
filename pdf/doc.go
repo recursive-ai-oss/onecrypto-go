@@ -47,10 +47,12 @@
 // A field whose /Parent is not the field it is listed under is not filled in.
 //
 // [ChangeOptions.AllowFormFilling] adds values for form fields that were empty,
-// and [ChangeOptions.AllowAnnotations] annotations that show nothing on a
-// document certified with level 3. The security store, metadata, information
-// and field appearances may change only in objects that nothing else in the
-// file refers to.
+// and [ChangeOptions.AllowAnnotations] links that show nothing on a document
+// certified with level 3; such a link may lead to any address and is listed as
+// added. An annotation that was there may change only its dates and name, and
+// may not be deleted. The security store, metadata, information and field
+// appearances may change only in objects that nothing else in the file refers
+// to.
 //
 // Some changes the document permits are refused because what they show couldn't
 // be checked: a ticked box or chosen radio button, a new value for a field that

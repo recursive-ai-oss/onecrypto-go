@@ -95,15 +95,26 @@ type ChangeOptions struct {
 	// appearance without a change of value, and any change to a read-only
 	// field, a locked field, a push button or an unsigned signature field.
 	AllowFormFilling bool
-	// AllowAnnotations says that annotations are wanted. By itself it accepts
-	// one thing: links without an appearance whose border is given no width,
-	// which show nothing, after a certification of level 3.
+	// AllowAnnotations says that annotations are wanted. By itself it accepts,
+	// after a certification of level 3, added links without an appearance
+	// whose border is given no width, which show nothing.
+	//
+	// Such a link can cover a whole page and lead to any address, and whoever
+	// holds the signed file can add it, with no key. It is listed in
+	// [Signature.Changes] as "a link was added": show that list to a person
+	// before they follow links in the document. A link that runs a script
+	// (also by a javascript, vbscript or data address), has further actions or
+	// another kind of action than going to a place or a URI is refused.
 	//
 	// An added note, highlight or other markup, which level 3 permits, shows
 	// something that couldn't be checked and needs
 	// AllowUncheckedVisibleContent as well. In a document that is not
 	// certified only text markup (highlight, underline, strike-out, squiggly,
-	// caret) and its pop-up can be accepted that way.
+	// caret) and its pop-up can be accepted that way. A highlight or other
+	// markup is drawn as its appearance says and can cover a whole page.
+	//
+	// An annotation that was there when the document was signed may change
+	// only its dates and name, and may not be deleted, with any option.
 	AllowAnnotations bool
 	// AllowUncheckedVisibleContent accepts visible changes that the document
 	// permits but whose looks couldn't be checked: those listed with
@@ -119,10 +130,12 @@ type ChangeOptions struct {
 	// relying on the document.
 	//
 	// It never accepts what the document forbids (certification level, field
-	// locks, read-only fields), a value reached through a parent the form does
-	// not list the field under, a change to page content, to what a page or a
-	// signed appearance draws with or to existing default resources, a changed
-	// or hidden signature field, or a result cut short by a limit.
+	// locks, read-only fields), a script or an action on an added note, a
+	// change to an annotation that was there, a value of another type than the
+	// field's, a value reached through a parent the form does not list the
+	// field under, a change to page content, to what a page or a signed
+	// appearance draws with or to existing default resources, a changed or
+	// hidden signature field, or a result cut short by a limit.
 	AllowUncheckedVisibleContent bool
 	// MaxSteps bounds the work of one call, counted in steps: one for each
 	// array or dictionary entry as often as it is read, and more for the
@@ -257,8 +270,9 @@ func (a *analysis) record(c Change) {
 	}
 	if len(a.changes) < maxChanges || c.needs != 0 {
 		a.changes = append(a.changes, c)
-	} else if c.Unchecked && c.Allowed && a.refused == nil {
-		// Such a change is accepted only if the caller can show it.
+	} else if (c.Unchecked || c.Kind == ChangeAnnotation) && c.Allowed && a.refused == nil {
+		// What cannot be checked, and an annotation, such as an added link, is
+		// accepted only if the caller can show it.
 		c.Allowed, c.Description = false, "there are more changes than can be listed"
 		a.refused = &c
 	}
@@ -1246,17 +1260,25 @@ func (a *analysis) deleted(n int) {
 // was added, changed or deleted; was and is are its dictionary in the signed
 // revision and in the file, nil where there is none. It passes a certification
 // of level 3 when it shows nothing before and after. An added note or markup
-// is a change that cannot be checked.
+// is a change that cannot be checked. An annotation that was there may change
+// only its dates and name, and may not be deleted; an added link that shows
+// nothing may only lead somewhere. No option changes that.
 func (a *analysis) annotationChange(n int, what string, was, is *onepdf.Dict) {
 	v := refusedChange
 	shown := !((was == nil || showsNothing(a.s, was)) && (is == nil || showsNothing(a.n, is)))
 	switch {
+	case what != "added" && !a.onlyDates(was, is), what == "added" && !shown && !a.plainLink(is):
 	case a.level == 3 && !shown:
 		v = permittedChange
 	case what == "added" && a.note(is):
 		v = uncheckedChange
 	}
+	// A link is named as one: whoever reads the list has to see that the page
+	// now leads somewhere.
 	description := "an annotation "
+	if nameOf(was, "Subtype") == "Link" || nameOf(is, "Subtype") == "Link" {
+		description = "a link "
+	}
 	accepted := v == permittedChange || v == uncheckedChange && a.opts.AllowUncheckedVisibleContent
 	if a.level == 3 && a.opts.AllowAnnotations && !accepted && shown {
 		description += "that shows something "
@@ -1265,6 +1287,64 @@ func (a *analysis) annotationChange(n int, what string, was, is *onepdf.Dict) {
 		description += "was "
 	}
 	a.judge(n, ChangeAnnotation, v, a.opts.AllowAnnotations, description+what)
+}
+
+// onlyDates reports whether an annotation differs in nothing but its dates and
+// name (ISO 32000-2 Table 166 and Table 172).
+func (a *analysis) onlyDates(was, is *onepdf.Dict) bool {
+	if was == nil || is == nil {
+		return false
+	}
+	for _, k := range a.keys(was, is) {
+		if k != "M" && k != "NM" && k != "CreationDate" {
+			return false
+		}
+	}
+	return true
+}
+
+// plainLink reports whether following a link does no more than lead somewhere:
+// it has a destination, or one URI or GoTo action (ISO 32000-2 12.6), with
+// nothing chained to it and no address that is run as a script.
+func (a *analysis) plainLink(d *onepdf.Dict) bool {
+	if d == nil || d.Has("AA") || d.Has("PA") {
+		return false
+	}
+	if !d.Has("A") {
+		return true
+	}
+	action := d.Dict("A")
+	if action == nil || action.Has("Next") {
+		return false
+	}
+	switch nameOf(action, "S") {
+	case "GoTo":
+		return true
+	case "URI":
+		uri, ok := action.Text("URI")
+		return ok && a.charge(len(uri)/64) && !scriptAddress(uri.Text())
+	}
+	return false
+}
+
+// scriptAddress reports whether a viewer may run the address as code. Spaces
+// and control characters are passed over, as browsers do in a scheme.
+func scriptAddress(uri string) bool {
+	var scheme []byte
+	for i := 0; i < len(uri) && len(scheme) <= len("javascript"); i++ {
+		switch c := uri[i]; {
+		case c <= ' ':
+		case c == ':':
+			switch string(scheme) {
+			case "javascript", "vbscript", "data":
+				return true
+			}
+			return false
+		default:
+			scheme = append(scheme, c|0x20)
+		}
+	}
+	return false
 }
 
 // The markup annotations that are notes and marks on a page (ISO 32000-2
@@ -1744,6 +1824,8 @@ func (a *analysis) fieldRule(n int, before, after *onepdf.Dict) {
 		if state.filled && a.takes(state, before, after) {
 			v = uncheckedChange
 		}
+	case after.Has("V") && !a.equal(before.Raw("V"), after.Raw("V")) && !a.takes(state, before, after):
+		description = "a form field was given a value of another type"
 	default:
 		v, description = permittedChange, "a form field was filled in"
 	}
@@ -1753,8 +1835,8 @@ func (a *analysis) fieldRule(n int, before, after *onepdf.Dict) {
 	a.judge(n, ChangeForm, v, a.opts.AllowFormFilling, description)
 }
 
-// takes reports whether the value and state that a button, or a field that had
-// a value, has now are ones it can show (ISO 32000-2 12.7.5). A value taken
+// takes reports whether the value and state that a button or a field has now
+// are ones it can show (ISO 32000-2 12.7.5). A value taken
 // away, or put over one that was inherited, is not.
 func (a *analysis) takes(f fieldState, before, after *onepdf.Dict) bool {
 	if after.Has("AS") && !a.equal(before.Raw("AS"), after.Raw("AS")) {
