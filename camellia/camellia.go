@@ -10,10 +10,10 @@
 //
 // No branch, early exit or memory index depends on the key or the data: the
 // S-boxes are computed as logic circuits, not looked up. That makes one block at
-// a time slower than with a table-driven implementation, which is what CBC and
-// CFB encryption, CCM's authentication and the Encrypt and Decrypt methods do.
+// a time slower than with a table-driven implementation.
 // [crypto/cipher.NewCTR] and [crypto/cipher.NewCBCDecrypter] run eight blocks
-// through the circuits together.
+// through the circuits together; CBC encryption, the CFB, GCM and OFB modes of
+// crypto/cipher, and the Encrypt and Decrypt methods take one at a time.
 package camellia
 
 import (
