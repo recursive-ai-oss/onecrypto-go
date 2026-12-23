@@ -2,6 +2,8 @@ package hwkeys_test
 
 import (
 	"bytes"
+	"crypto/x509"
+	"errors"
 	"log"
 	"os"
 
@@ -41,6 +43,30 @@ func Example() {
 	}
 	signer := certificates[0].Certificate
 	err = cms.Sign(os.Stdout, bytes.NewReader([]byte("hello")), []cms.Signer{{Certificate: signer, Key: key}}, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+// Sign a message with the key that Windows or macOS holds for a certificate. It
+// has no expected output because it needs such a key.
+func ExampleFindOSKey() {
+	data, err := os.ReadFile("signer.cer")
+	if err != nil {
+		log.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(data)
+	if err != nil {
+		log.Fatal(err)
+	}
+	key, err := hwkeys.FindOSKey(cert, nil)
+	if errors.Is(err, hwkeys.ErrKeyNotFound) {
+		log.Fatal("this computer does not hold the certificate's key")
+	} else if err != nil {
+		log.Fatal(err)
+	}
+	defer key.Close()
+	err = cms.Sign(os.Stdout, bytes.NewReader([]byte("hello")), []cms.Signer{{Certificate: cert, Key: key}}, nil)
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -1,3 +1,5 @@
+//go:build linux && !android && arm64
+
 #include "textflag.h"
 
 // runtime.cgocall runs this on the system stack, 16-byte aligned, with the frame address in the first argument register.

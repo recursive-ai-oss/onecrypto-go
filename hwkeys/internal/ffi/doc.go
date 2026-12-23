@@ -8,7 +8,9 @@
 // runs on the thread's system stack. On darwin/arm64 the runtime already
 // starts its threads with libSystem, and calls go through its own libc call
 // path. On Windows the standard library's system-call support does the work.
-// Elsewhere every function reports [ErrUnsupported].
+// Elsewhere, iOS and Android included (Android builds also match the linux tag, and the
+// hooks would change how a phone app starts its threads), every function reports
+// [ErrUnsupported].
 //
 // The runtime facts the Linux and darwin mechanisms rely on are in RUNTIME.md.
 // Check them for each new Go release.

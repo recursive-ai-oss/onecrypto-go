@@ -1,5 +1,6 @@
-// Package hwkeys uses the keys and certificates held in PKCS #11 tokens: smart
-// cards, USB tokens and hardware security modules.
+// Package hwkeys uses the keys and certificates held in PKCS #11 tokens (smart
+// cards, USB tokens and hardware security modules) and the private keys that
+// Windows and macOS hold for their users.
 //
 // A private key never leaves its token. The keys here implement crypto.Signer,
 // and where the key allows it crypto.Decrypter or onecrypto.KeyAgreer, so they
@@ -17,7 +18,19 @@
 //	// ...
 //	key, err := session.Key(hwkeys.Query{Label: "signing key"})
 //	// ...
-//	signed, err := cms.Sign(out, content, cms.Signer{Key: key, Certificate: cert}, nil)
+//	err = cms.Sign(out, content, []cms.Signer{{Key: key, Certificate: cert}}, nil)
+//
+// # Keys of the operating system
+//
+// [FindOSKey] gives the private key that the Windows certificate stores or the
+// macOS keychain hold for a certificate, and [OpenCNGKey] a Windows CNG key by
+// its name. Such a key is closed when done with. Nothing puts a window on
+// screen unless [OSKeyOptions.AllowPrompt] is set.
+//
+//	key, err := hwkeys.FindOSKey(cert, nil)
+//	// ...
+//	defer key.Close()
+//	err = cms.Sign(out, content, []cms.Signer{{Key: key, Certificate: cert}}, nil)
 //
 // # The module is trusted code
 //
@@ -31,8 +44,8 @@
 // # Platforms
 //
 // Modules can be loaded on Linux (amd64, arm64), macOS (arm64) and Windows
-// (amd64, arm64), without cgo. Elsewhere [Load] returns an error that matches
-// onecrypto.ErrUnsupported.
+// (amd64, arm64), without cgo. Elsewhere, Android and iOS included, [Load] returns an
+// error that matches onecrypto.ErrUnsupported.
 //
 // On Linux, a program that imports this package is linked dynamically against
 // the GNU C library. When built without cgo, this package supplies the runtime

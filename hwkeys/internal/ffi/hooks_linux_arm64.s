@@ -1,4 +1,4 @@
-//go:build linux && arm64 && !cgo
+//go:build linux && !android && arm64 && !cgo
 
 #include "textflag.h"
 

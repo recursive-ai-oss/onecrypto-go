@@ -1,3 +1,5 @@
+//go:build darwin && arm64 && !ios
+
 #include "textflag.h"
 
 // C ABI: void tramp(ffiFrame *f), entered on the system stack through syscall.syscall (RUNTIME.md D3).

@@ -1,0 +1,299 @@
+package hwkeys
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/sha512"
+	"errors"
+	"math/big"
+	"testing"
+
+	"recursiveai.org/go/onecrypto"
+)
+
+// softKey stands for a key of an operating system, so that what is done around
+// one is tested on every system.
+type softKey struct {
+	rsa      *rsa.PrivateKey
+	ec       *ecdsa.PrivateKey
+	noRaw    bool
+	fixedPSS bool
+	agrees   bool
+	// fail, when set, answers every private operation.
+	fail error
+	// spoil alters every signature.
+	spoil       bool
+	calls       []osPadding
+	closedTimes int
+}
+
+func (b *softKey) supports(s osScheme) bool {
+	switch s.padding {
+	case osPKCS1v15, osPSS, osDecryptPKCS1v15, osOAEP:
+		return b.rsa != nil
+	case osRaw:
+		return b.rsa != nil && !b.noRaw
+	case osECDSA:
+		return b.ec != nil && !b.agrees
+	case osECDH:
+		return b.ec != nil && b.agrees
+	}
+	return false
+}
+
+func (b *softKey) anySalt() bool { return !b.fixedPSS }
+
+func (b *softKey) sign(s osScheme, digest []byte) (sig []byte, err error) {
+	b.calls = append(b.calls, s.padding)
+	if b.fail != nil {
+		return nil, b.fail
+	}
+	switch s.padding {
+	case osPKCS1v15:
+		sig, err = rsa.SignPKCS1v15(rand.Reader, b.rsa, s.hash, digest)
+	case osPSS:
+		sig, err = rsa.SignPSS(rand.Reader, b.rsa, s.hash, digest, &rsa.PSSOptions{SaltLength: s.salt})
+	default:
+		sig, err = ecdsa.SignASN1(rand.Reader, b.ec, digest)
+	}
+	if b.spoil {
+		sig[len(sig)-1] ^= 1
+	}
+	return sig, err
+}
+
+func (b *softKey) decrypt(s osScheme, ciphertext []byte) ([]byte, error) {
+	b.calls = append(b.calls, s.padding)
+	if b.fail != nil {
+		return nil, b.fail
+	}
+	switch s.padding {
+	case osRaw:
+		// The leading zeros are dropped, as some providers do.
+		return new(big.Int).Exp(new(big.Int).SetBytes(ciphertext), b.rsa.D, b.rsa.N).Bytes(), nil
+	case osDecryptPKCS1v15:
+		return rsa.DecryptPKCS1v15(nil, b.rsa, ciphertext)
+	}
+	return rsa.DecryptOAEP(s.hash.New(), nil, b.rsa, ciphertext, nil)
+}
+
+func (b *softKey) agree(peer []byte) ([]byte, error) {
+	b.calls = append(b.calls, osECDH)
+	if b.fail != nil {
+		return nil, b.fail
+	}
+	private, err := b.ec.ECDH()
+	if err != nil {
+		return nil, err
+	}
+	public, err := private.Curve().NewPublicKey(peer)
+	if err != nil {
+		return nil, err
+	}
+	return private.ECDH(public)
+}
+
+func (b *softKey) close() { b.closedTimes++ }
+
+var softRSA = func() *rsa.PrivateKey {
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return k
+}()
+
+func open(t *testing.T, public crypto.PublicKey, b osBackend) OSKey {
+	t.Helper()
+	k, err := newOSKey(public, b, &OSKeyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func TestOSKeySign(t *testing.T) {
+	digest := sha256.Sum256([]byte("message"))
+	soft := &softKey{rsa: softRSA}
+	k := open(t, &softRSA.PublicKey, soft)
+	for _, opts := range []crypto.SignerOpts{crypto.SHA256,
+		&rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash},
+		&rsa.PSSOptions{Hash: crypto.SHA256}} {
+		sig, err := k.Sign(nil, digest[:], opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, ok := opts.(*rsa.PSSOptions); ok {
+			err = rsa.VerifyPSS(&softRSA.PublicKey, crypto.SHA256, digest[:], sig, p)
+		} else {
+			err = rsa.VerifyPKCS1v15(&softRSA.PublicKey, crypto.SHA256, digest[:], sig)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	soft.fixedPSS = true
+	if !k.Supports(&rsa.PSSOptions{Hash: crypto.SHA256}) || k.Supports(&rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: 20}) {
+		t.Error("a provider with one salt length")
+	}
+	if _, err := k.Sign(nil, digest[:20], crypto.SHA256); !errors.Is(err, onecrypto.ErrUnsupported) {
+		t.Errorf("short digest: %v", err)
+	}
+	soft.spoil = true
+	if sig, err := k.Sign(nil, digest[:], crypto.SHA256); sig != nil || !errors.Is(err, onecrypto.ErrTampered) {
+		t.Errorf("a wrong signature was released: %v", err)
+	}
+	for range 2 {
+		if err := k.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if soft.closedTimes != 1 {
+		t.Errorf("released %d times", soft.closedTimes)
+	}
+	calls := len(soft.calls)
+	if _, err := k.Sign(nil, digest[:], crypto.SHA256); !errors.Is(err, errOSClosed) || k.Supports(crypto.SHA256) {
+		t.Errorf("closed: %v", err)
+	}
+	if len(soft.calls) != calls {
+		t.Error("a closed key was used")
+	}
+
+	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384(), elliptic.P521()} {
+		private, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := open(t, &private.PublicKey, &softKey{ec: private})
+		long := sha512.Sum512([]byte("message"))
+		sig, err := e.Sign(nil, long[:], crypto.SHA512)
+		if err != nil || !ecdsa.VerifyASN1(&private.PublicKey, long[:], sig) {
+			t.Fatalf("%s: %v", curve.Params().Name, err)
+		}
+	}
+}
+
+func TestOSKeyDecrypt(t *testing.T) {
+	public := &softRSA.PublicKey
+	message := []byte("a content key of thirty-two octs")
+	good, err := rsa.EncryptPKCS1v15(rand.Reader, public, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oaep, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, public, message, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := bytes.Clone(good)
+	bad[len(bad)-1] ^= 1
+	session := &rsa.PKCS1v15DecryptOptions{SessionKeyLen: len(message)}
+	for _, noRaw := range []bool{false, true} {
+		soft := &softKey{rsa: softRSA, noRaw: noRaw}
+		k := open(t, public, soft).(*OSRSAKey)
+		for _, c := range []struct {
+			ciphertext []byte
+			opts       crypto.DecrypterOpts
+		}{{good, nil}, {good, session}, {oaep, &rsa.OAEPOptions{Hash: crypto.SHA256}}} {
+			if got, err := k.Decrypt(nil, c.ciphertext, c.opts); err != nil || !bytes.Equal(got, message) {
+				t.Fatalf("noRaw %v: %v", noRaw, err)
+			}
+		}
+		// Bad padding with a session key length: a stand-in, the same each
+		// time and for another object of the same key.
+		first, err := k.Decrypt(nil, bad, session)
+		if err != nil || len(first) != len(message) || bytes.Equal(first, message) {
+			t.Fatalf("noRaw %v: %v", noRaw, err)
+		}
+		second, _ := open(t, public, &softKey{rsa: softRSA, noRaw: noRaw}).(*OSRSAKey).Decrypt(nil, bad, session)
+		if !bytes.Equal(first, second) {
+			t.Errorf("noRaw %v: the stand-in changed", noRaw)
+		}
+		for _, opts := range []crypto.DecrypterOpts{nil, &rsa.OAEPOptions{Hash: crypto.SHA256}} {
+			_, err := k.Decrypt(nil, bad, opts)
+			if err != errDecryption || errors.Is(err, onecrypto.ErrKeyUnavailable) {
+				t.Errorf("noRaw %v: %v", noRaw, err)
+			}
+		}
+		// The system fails once it has the ciphertext: it says nothing.
+		soft.fail = &Error{Reason: ReasonDevice, detail: "telling"}
+		if _, err := k.Decrypt(nil, good, nil); err != errDecryption {
+			t.Errorf("noRaw %v: %v", noRaw, err)
+		}
+		k.Close()
+		if _, err := k.Decrypt(nil, good, nil); !errors.Is(err, onecrypto.ErrKeyUnavailable) {
+			t.Errorf("closed: %v", err)
+		}
+	}
+}
+
+func TestOSKeyNeedsAWindow(t *testing.T) {
+	ciphertext, err := rsa.EncryptPKCS1v15(rand.Reader, &softRSA.PublicKey, []byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := &Error{Reason: ReasonPIN, detail: "window", cause: ErrPromptRequired}
+	soft := &softKey{rsa: softRSA, fail: prompt}
+	k := open(t, &softRSA.PublicKey, soft).(*OSRSAKey)
+	for _, opts := range []crypto.DecrypterOpts{nil, &rsa.OAEPOptions{Hash: crypto.SHA256}} {
+		_, err := k.Decrypt(nil, ciphertext, opts)
+		if !errors.Is(err, ErrPromptRequired) || !errors.Is(err, onecrypto.ErrKeyUnavailable) {
+			t.Errorf("%v", err)
+		}
+	}
+	// Only the fixed block was sent, and nothing was remembered.
+	if len(soft.calls) != 2 || k.probed {
+		t.Errorf("calls %v", soft.calls)
+	}
+	digest := sha256.Sum256(nil)
+	if _, err := k.Sign(nil, digest[:], crypto.SHA256); !errors.Is(err, ErrPromptRequired) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestOSKeyAgree(t *testing.T) {
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	soft := &softKey{ec: private, agrees: true}
+	k := open(t, &private.PublicKey, soft).(*OSECKey)
+	public, err := private.PublicKey.ECDH()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := peer.ECDH(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	soft.fail = &Error{Reason: ReasonPIN, cause: ErrPromptRequired}
+	if _, err := k.SharedSecret(peer.PublicKey().Bytes()); !errors.Is(err, ErrPromptRequired) ||
+		!errors.Is(err, onecrypto.ErrKeyUnavailable) {
+		t.Errorf("%v", err)
+	}
+	soft.fail = nil
+	got, err := k.SharedSecret(peer.PublicKey().Bytes())
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatal(err)
+	}
+	if _, err := k.SharedSecret([]byte{4, 1, 2}); !errors.Is(err, onecrypto.ErrFormat) {
+		t.Errorf("bad point: %v", err)
+	}
+	soft.fail = &Error{Reason: ReasonDevice}
+	if _, err := k.SharedSecret(peer.PublicKey().Bytes()); err != errDecryption {
+		t.Errorf("%v", err)
+	}
+	signing := open(t, &private.PublicKey, &softKey{ec: private}).(*OSECKey)
+	if _, err := signing.SharedSecret(peer.PublicKey().Bytes()); !errors.Is(err, onecrypto.ErrKeyUnavailable) {
+		t.Errorf("signing key: %v", err)
+	}
+}
