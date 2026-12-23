@@ -463,6 +463,20 @@ func armorOf(data []byte) *packet.Armor {
 	return a
 }
 
+// soleArmor refuses a text file that is not one armored block with only white
+// space around it. What a fix writes replaces the whole file, so anything else
+// in it, another block or the text of a cleartext signature, would be lost.
+func soleArmor(data []byte) error {
+	data = bytes.TrimPrefix(data, []byte("\ufeff"))
+	if binaryPGP(data) {
+		return nil
+	}
+	if _, err := packet.DecodeArmor(data, &packet.ArmorOptions{Strict: true}); err != nil {
+		return refuse(UnsupportedInput, "the armored block is not alone in the file: what surrounds it would be lost")
+	}
+	return nil
+}
+
 func isPGPSignature(data []byte) bool {
 	if a := armorOf(data); a != nil {
 		return a.Type == "PGP SIGNATURE"
@@ -507,6 +521,9 @@ func (f *fixer) resignPGP(data []byte) error {
 	old := data
 	armored := false
 	if a := armorOf(data); a != nil {
+		if err := soleArmor(data); err != nil {
+			return err
+		}
 		old, armored = a.Data, true
 	}
 	// What is verified here is what is kept below, octet for octet. Armor

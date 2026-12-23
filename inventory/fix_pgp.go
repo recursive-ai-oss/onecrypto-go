@@ -43,6 +43,13 @@ func (f *fixer) rotatePGP(data []byte) error {
 	default:
 		return refuse(UnsupportedTarget, "OpenPGP has no key of the type "+string(f.q.Target))
 	}
+	// The key reader does not expect a byte order mark before armor.
+	if armorOf(data) != nil {
+		data = bytes.TrimPrefix(data, []byte("\ufeff"))
+	}
+	if err := soleArmor(data); err != nil {
+		return err
+	}
 	ring, err := openpgp.ParseCertificates(data, f.q.Limits)
 	if err != nil {
 		return &FixError{UnsupportedInput, err}

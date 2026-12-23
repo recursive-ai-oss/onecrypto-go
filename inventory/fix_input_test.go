@@ -371,3 +371,49 @@ func TestMessageFileIsOneBlock(t *testing.T) {
 	q.Path = put(t, dir, "spaced.pem", []byte("\ufeff\r\n \n"+block+"\n\t\n"))
 	fix(t, q)
 }
+
+// What a fix writes replaces the file, so an armored block that does not stand
+// alone in it is left as it is.
+func TestFixArmorAmongOtherText(t *testing.T) {
+	dir := t.TempDir()
+	secret, key := newPGPKey(t, "old")
+	newKey, _ := newPQPGPKey(t, "new")
+	var message, signature bytes.Buffer
+	if err := openpgp.Encrypt(&message, strings.NewReader("secret"), openpgp.Keyring{key}, &openpgp.EncryptOptions{Armor: true}); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("signed note\n")
+	if err := openpgp.SignDetached(&signature, bytes.NewReader(content), []openpgp.Signer{{Certificate: key}},
+		&openpgp.SignOptions{Time: fixTime, Armor: true}); err != nil {
+		t.Fatal(err)
+	}
+	oldKey, next := put(t, dir, "old.asc", secret), put(t, dir, "new.asc", newKey)
+	for name, c := range map[string]struct {
+		block []byte
+		q     Request
+	}{
+		"rotate":  {secret, Request{Verb: Rotate, Time: fixTime}},
+		"encrypt": {message.Bytes(), Request{Verb: ReEncrypt, Key: oldKey, Recipients: []string{next}}},
+		"sign": {signature.Bytes(), Request{Verb: ReSign, Time: fixTime, Content: put(t, dir, "note", content),
+			SignerKey: next, VerifyCertificates: []string{oldKey}}},
+	} {
+		block := string(c.block)
+		for where, file := range map[string]string{
+			"before":  "A note.\n" + block,
+			"after":   block + "A note.\n",
+			"marked":  "\ufeffA note.\n" + block,
+			"twice":   block + block,
+			"cleared": "-----BEGIN PGP SIGNED MESSAGE-----\n\nA note.\n" + block,
+		} {
+			q := c.q
+			q.Path = put(t, dir, name+"-"+where, []byte(file))
+			refused(t, dir, q, UnsupportedInput)
+		}
+		q := c.q
+		q.Path = put(t, dir, name+"-spaced", []byte("\ufeff\r\n \n"+block+"\n\t\n"))
+		t.Log(name)
+		if r := fix(t, q); len(r.Files) == 0 {
+			t.Error(name, "white space around the block: nothing written", r.Report)
+		}
+	}
+}
