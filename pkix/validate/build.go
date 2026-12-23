@@ -496,8 +496,8 @@ func (s *search) open() bool {
 // target was not read on a path, or if a limit kept the search from finishing:
 // it is then not unknown for want of data. A path that fails and shows the
 // target unrevoked changes neither. A status the valid path itself shows as
-// good is held only if a limit kept the search for the claimed revocation from
-// finishing.
+// good is held in the same two cases only when some data says the target is
+// revoked.
 func (s *search) settle(target *node) {
 	o := &s.e.o
 	if s.best == nil || s.best.verdict() != Valid || len(s.req.anchors) < 2 ||
@@ -540,7 +540,7 @@ func (s *search) settle(target *node) {
 	}
 	cut := s.e.limitCount != before
 	switch good := s.best.revocation[0].Status == RevocationGood; {
-	case !good && s.unread != "":
+	case (!good || claimed) && s.unread != "":
 		s.best.hold("revocation data was not read: "+s.unread, s.unread, s.limited || cut)
 	case cut && (!good || claimed):
 		const why = "a limit stopped the search for its status"
