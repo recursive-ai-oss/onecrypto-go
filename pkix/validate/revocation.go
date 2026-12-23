@@ -771,15 +771,14 @@ type usableCRL struct {
 	// signer is the certificate that signed the list, when it is not one the
 	// path rests on.
 	signer *pkix.Certificate
-	// revokeOnly means the signer is being validated, further up: what its
-	// list revokes counts, but it cannot vouch, or two signers could make each
-	// other's case.
+	// revokeOnly means the signer is being validated, further up: only what
+	// its list revokes is used.
 	revokeOnly bool
 	// expired means the signer is no longer valid, so that the list cannot be
 	// current.
 	expired bool
-	// self means the certificate asked about signed it, so it can revoke but
-	// not vouch.
+	// self means the certificate asked about signed it: only a revocation is
+	// taken from it.
 	self bool
 	// retired means the signer has since been revoked.
 	retired bool
@@ -1423,10 +1422,9 @@ func (e *engine) fromOCSP(v *evidence, used *[2]int, n, issuer, anchor *node, de
 					continue
 				}
 				fresh := e.ocspFresh(s, e.expired(responder))
-				// RFC 6960 4.2.2.2.1: a responder may say it is revoked, and may
-				// not vouch for itself.
+				// RFC 6960 4.2.2.2.1.
 				if signer.self && s.Status != pkix.OCSPRevoked {
-					v.note("an OCSP responder cannot vouch for itself")
+					v.note("an OCSP response was not used: its responder is the certificate asked about")
 					continue
 				}
 				switch s.Status {
@@ -1493,7 +1491,7 @@ type responderResult struct {
 	// self means the responder is the certificate asked about, and unchecked
 	// that its own status is not known.
 	self, unchecked bool
-	// late means the responder can revoke and not vouch.
+	// late means only a revocation is taken from the responder.
 	late bool
 	// revokedAt is as in crlSignature.
 	revokedAt time.Time
@@ -1532,8 +1530,7 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 		return e.inTime(c, r.ProducedAt) && (e.historical() || e.inTime(c, e.o.DataTime))
 	}
 	// One that is not valid at the reference time can report a revocation, and
-	// shows nothing good unless a past time is asked: whoever holds an expired
-	// key can date what it signs as it likes.
+	// shows nothing good unless a past time is asked.
 	late := func(c *pkix.Certificate) bool { return !e.o.PastTime && !e.inTime(c, e.o.Time) }
 	disqualified := ""
 	for _, t := range e.o.TrustedResponders {

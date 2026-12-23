@@ -2,7 +2,7 @@
 
 | File | Source | SHA-256 |
 |---|---|---|
-| `eric-young.txt` | Eric Young, Blowfish test vectors, unchanged, from https://www.schneier.com/wp-content/uploads/2015/12/vectors-2.txt . Published test vectors; no licence is stated. | `d61b2748f239e1366cb3ad32e572788900eae157897b52a52bfd00a99a9da9f1` |
+| `openssl-blowfish.txt` | Single blocks (8-byte keys and key lengths 1 to 24), CBC and CFB64, computed by the legacy provider of OpenSSL 3.6.2 on inputs derived with SHA-256. Made with `python3 blowfish-openssl.py > openssl-blowfish.txt`. Generated data, no licence restriction. | `7474d1090ce8325a10a804357f363a2d827382bc1669203f652f080310af4001` |
 | `blowfish-cfb.txt` | Computed by running PyCryptodome 4.8.0 and OpenSSL 3.6.2 on random inputs. Generated data, no licence restriction. | `0edb5c868200b03e085b87680facb500430f883cc10293db1fa93204d87fd410` |
 | `libreoffice-blowfish.txt` | A document of our own, encrypted by LibreOffice 26.2.6.3. MIT OR Apache-2.0. | `3b268ee0fe705f06f89b45cde425ce029534378be78cd96d46dab83546d1c230` |
 | `gnupg-sed.txt` | Messages written by gpg (GnuPG) 2.4.8 with `--rfc2440 --symmetric`, and the session keys it reports. Our own data. MIT OR Apache-2.0. | `61cc80a4f2f0f3cfde4e7128eea5edae1527e6c12eaa1477b0fedeebc16ba9bf` |
