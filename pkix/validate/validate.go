@@ -266,12 +266,15 @@ type Options struct {
 	// Revocation.Unread. The report still says unknown.
 	//
 	// Data can be readable under one anchor and not another. When a path is
-	// valid, the target's status is unknown and data was supplied, paths to the
-	// other anchors are tried before it is accepted, so that a revocation they
-	// show is not missed. Unless one of the paths shows the target unrevoked,
-	// it is not accepted if data about it was not read on one of them, or if a
-	// limit stopped that search: the verdict is Indeterminate, and the error
-	// matches ErrRevocationUnknown.
+	// valid and data was supplied, paths to the other anchors are tried before
+	// it is accepted if the target's status is unknown, or if it is good and
+	// some supplied data says the target is revoked: a revocation that any of
+	// them shows is reported. A status that stays unknown is not accepted if
+	// data about the target was not read on one of them, or if a limit stopped
+	// that search, whatever a path that is not valid shows: the verdict is
+	// Indeterminate, and the error matches ErrRevocationUnknown. A valid path
+	// that shows the target unrevoked stands, unless data says it is revoked
+	// and a limit stopped the search for a path that reads it.
 	AllowUnknownRevocation bool
 	// DataTime is the instant at which revocation data must be current. Zero
 	// means Time.

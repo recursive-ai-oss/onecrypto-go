@@ -298,7 +298,7 @@ func (e *engine) anchorTarget(a *attempt) {
 			}
 		}
 	}
-	if r.Status != RevocationRevoked && e.unreadAgainst(t) {
+	if r.Status != RevocationRevoked && e.saidRevoked(t, e.read) {
 		r.Status, r.LimitReached = RevocationUnknown, r.LimitReached || e.limitCount != before
 		if r.LimitReached {
 			r.Unread = cmp.Or(r.Unread, "a work limit was reached")
@@ -324,10 +324,10 @@ func (e *engine) judged(n *node, item string) {
 	}
 }
 
-// unreadAgainst reports whether supplied revocation data says that the pinned
-// certificate is revoked, a list of its issuer or a response about it, and was
-// not read, whoever may have written it.
-func (e *engine) unreadAgainst(n *node) bool {
+// saidRevoked reports whether supplied revocation data says that the
+// certificate is revoked, a list of its issuer or a response about it, whoever
+// may have written it. The items in read are passed over.
+func (e *engine) saidRevoked(n *node, read map[string]bool) bool {
 	cert := n.cert
 	for _, lists := range [2][]*pkix.CRL{e.o.CRLs, e.o.EmbeddedCRLs} {
 		for _, c := range lists {
@@ -335,7 +335,7 @@ func (e *engine) unreadAgainst(n *node) bool {
 				continue
 			}
 			entry := e.index(c).find(c, cert.Issuer, cert.SerialNumber)
-			if entry == nil || e.read[e.memo.digest(crypto.SHA256, c.Raw)] {
+			if entry == nil || read[e.memo.digest(crypto.SHA256, c.Raw)] {
 				continue
 			}
 			// RFC 5280 5.3.1: removeFromCRL lifts a hold.
@@ -352,7 +352,7 @@ func (e *engine) unreadAgainst(n *node) bool {
 				}
 				h := s.CertID.Hash()
 				return (h == 0 || string(s.CertID.IssuerNameHash) == e.memo.digest(h, cert.Issuer.Raw)) &&
-					!e.read[e.memo.digest(crypto.SHA256, r.Raw)+string(s.CertID.Raw)]
+					!read[e.memo.digest(crypto.SHA256, r.Raw)+string(s.CertID.Raw)]
 			}) {
 				return true
 			}

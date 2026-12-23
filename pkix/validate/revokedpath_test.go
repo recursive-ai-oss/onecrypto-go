@@ -230,3 +230,86 @@ func TestSettlingWorkIsBounded(t *testing.T) {
 		}
 	}
 }
+
+// A current status that shows the target unrevoked, such as an older list or
+// response that a message carries, must not hide a revocation that only the
+// path to another anchor can read.
+func TestGoodDoesNotHideRevocationElsewhere(t *testing.T) {
+	p := newTwoAnchors()
+	// Here the authority signs lists of its own as well.
+	p.first = issue("CA", &p.root, true, x509.KeyUsageCertSign|x509.KeyUsageCRLSign, now.Add(-90*day), now.Add(90*day))
+	p.second = reissue(p.first, p.other, x509.KeyUsageCertSign|x509.KeyUsageCRLSign)
+	p.lists = issue("CA", &p.other, false, x509.KeyUsageCRLSign, now.Add(-80*day), now.Add(80*day))
+	p.leaf = issue("leaf", &p.first, false, x509.KeyUsageDigitalSignature, now.Add(-50*day), now.Add(50*day))
+	revoked := revoking(p.lists, p.leaf.c)
+	cas := []*pkix.CRL{clean(p.root), clean(p.other)}
+	response := answer(p.first, p.first, p.leaf.c, pkix.OCSPGood, now.Add(-time.Hour), now.Add(-time.Hour), now.Add(day))
+	for name, good := range map[string]validate.Options{
+		"list":     {EmbeddedCRLs: append([]*pkix.CRL{clean(p.first)}, cas...)},
+		"response": {EmbeddedCRLs: cas, EmbeddedOCSP: []*pkix.OCSPBasicResponse{response}},
+	} {
+		for _, scope := range []validate.Scope{validate.RequireAll, validate.RequireEndEntity, validate.RequireNone} {
+			for _, reversed := range []bool{false, true} {
+				o := p.options()
+				o.EmbeddedCRLs, o.EmbeddedOCSP, o.Revocation = good.EmbeddedCRLs, good.EmbeddedOCSP, scope
+				if reversed {
+					slices.Reverse(o.Intermediates)
+					slices.Reverse(o.Anchors)
+				}
+				expect(t, name+", nothing revoked", p.leaf.c, o, validate.Valid, validate.RevocationGood)
+				o.CRLs = []*pkix.CRL{revoked}
+				expect(t, name+", revoked elsewhere", p.leaf.c, o, validate.Invalid, validate.RevocationRevoked)
+				// A limit that keeps the search from the revocation leaves
+				// the status open.
+				o.Limits.MaxPaths = 1
+				r := expect(t, name+", search cut", p.leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
+				if !r.LimitReached || !errors.Is(r.Err(), validate.ErrRevocationUnknown) {
+					t.Error(name, r.LimitReached, r.Findings, r.Err())
+				}
+				o.CRLs = nil
+				expect(t, name+", nothing to search for", p.leaf.c, o, validate.Valid, validate.RevocationGood)
+			}
+		}
+	}
+}
+
+// A path that is not valid and shows the target unrevoked says nothing for the
+// valid one: data not read, or a search cut by a limit, still holds the status.
+func TestGoodOnAFailingPathSettlesNothing(t *testing.T) {
+	p := newTwoAnchors()
+	// The only certificate under the second root has expired.
+	expired := must(pkix.CreateCertificate(&pkix.CertificateTemplate{
+		Subject: p.first.c.Subject, PublicKey: p.first.c.PublicKey, SerialNumber: big.NewInt(1 << 29),
+		NotBefore: now.Add(-80 * day), NotAfter: now.Add(-day), Extensions: p.first.c.Extensions,
+	}, p.other.c, p.other.k, nil))
+	o := p.options(clean(p.lists))
+	o.Intermediates = []*pkix.Certificate{p.first.c, expired, p.lists.c}
+	o.Revocation, o.AllowUnknownRevocation = validate.RequireNone, true
+	expect(t, "complete search", p.leaf.c, o, validate.Valid, validate.RevocationUnknown)
+	o.Limits.MaxPaths = 3
+	r := expect(t, "search cut", p.leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
+	if !r.LimitReached || !errors.Is(r.Err(), validate.ErrRevocationUnknown) {
+		t.Error(r.LimitReached, r.Findings, r.Err())
+	}
+
+	// A third root with an expired certificate of the authority, under which
+	// a list is read, and data that only the path to the second can try.
+	third := issue("Root 3", nil, true, x509.KeyUsageCertSign|x509.KeyUsageCRLSign, now.Add(-100*day), now.Add(100*day))
+	short := must(pkix.CreateCertificate(&pkix.CertificateTemplate{
+		Subject: p.first.c.Subject, PublicKey: p.first.c.PublicKey, SerialNumber: big.NewInt(1 << 28),
+		NotBefore: now.Add(-80 * day), NotAfter: now.Add(-day), Extensions: p.first.c.Extensions,
+	}, third.c, third.k, nil))
+	lists := issue("CA", &third, false, x509.KeyUsageCRLSign, now.Add(-80*day), now.Add(80*day))
+	strange := must(pkix.CreateCRL(&pkix.CRLTemplate{
+		ThisUpdate: now.Add(-time.Hour), NextUpdate: now.Add(day), Number: big.NewInt(1 << 30),
+		Extensions: pkix.Extensions{{ID: []int{1, 2, 3, 4}, Critical: true, Value: []byte{5, 0}}},
+	}, p.lists.c, p.lists.k, nil))
+	o = p.options(strange, clean(lists))
+	o.Anchors = append(o.Anchors, validate.Anchors(third.c)...)
+	o.Intermediates = append(o.Intermediates, short, lists.c)
+	o.Revocation, o.AllowUnknownRevocation = validate.RequireNone, true
+	r = expect(t, "unread elsewhere", p.leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
+	if len(r.Chain) == 0 || r.Chain[0].Revocation.Unread == "" || r.LimitReached {
+		t.Error(r.Findings, r.Err())
+	}
+}
