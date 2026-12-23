@@ -110,7 +110,7 @@ func ExampleSignatures() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fields, err := pdf.Signatures(signed, nil)
+	fields, err := pdf.Signatures(context.Background(), signed, nil)
 	if err != nil {
 		log.Fatal(err)
 	}

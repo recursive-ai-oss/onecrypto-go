@@ -91,7 +91,6 @@ func TestUncheckedVisibleSignatures(t *testing.T) {
 	for name, crls := range map[string]int{"neither checked": 0, "first checked": 1} {
 		trust.CRLs = p.trust.CRLs[:crls]
 		o := pdf.VerifyOptions{VerifyOptions: trust}
-		o.AllowNewVisibleSignatures = true
 		res, err := verifyWith(t, file, o)
 		if !isUnchecked(err) || errors.Is(err, pdf.ErrModified) {
 			t.Errorf("%s: %v", name, err)
@@ -100,11 +99,6 @@ func TestUncheckedVisibleSignatures(t *testing.T) {
 			if s.Valid() || !isUnchecked(s.Err) || s.DisallowedChanges {
 				t.Errorf("%s: %s: %v %+v", name, s.Field, s.Err, s.Changes)
 			}
-		}
-		// Where a new visible signature is not permitted, that is a fault.
-		o.AllowNewVisibleSignatures = false
-		if _, err := verifyWith(t, file, o); isUnchecked(err) || !errors.Is(err, pdf.ErrModified) {
-			t.Errorf("%s, not permitted: %v", name, err)
 		}
 	}
 }

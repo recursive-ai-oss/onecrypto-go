@@ -232,17 +232,16 @@ func TestAugmentAndSecondSignature(t *testing.T) {
 		t.Fatalf("%d entries after renewal", n)
 	}
 	// An invisible second signature changes nothing about the first. One in a
-	// new visible field needs the option that names it.
+	// new visible field is accepted because its signer is trusted.
 	if res := p.verify(t, p.sign(t, file, ades.LevelB, nil)); !res.AllValid() {
 		t.Fatal(describe(res))
 	}
 	visible := p.sign(t, file, ades.LevelB, func(o *pdf.SignOptions) { o.Rect = &onepdf.Rect{X1: 200, Y1: 100} })
-	refused(t, p, visible, "a visible signature was added in a new field")
-	accepted(t, p, visible, pdf.ChangeOptions{AllowNewVisibleSignatures: true})
+	accepted(t, p, visible, pdf.ChangeOptions{})
 	// A visible signature by someone not trusted may hide signed content.
 	stranger := newParty(t)
 	shown := stranger.sign(t, file, ades.LevelB, func(o *pdf.SignOptions) { o.Rect = &onepdf.Rect{X1: 612, Y1: 792} })
-	res, _ := pdf.Verify(context.Background(), shown, &pdf.VerifyOptions{VerifyOptions: p.trust, ChangeOptions: pdf.ChangeOptions{AllowNewVisibleSignatures: true}})
+	res, _ := pdf.Verify(context.Background(), shown, &pdf.VerifyOptions{VerifyOptions: p.trust})
 	if s := res.Signatures[0]; s.Valid() || !s.DisallowedChanges {
 		t.Fatal("a visible signature by a stranger was let through")
 	}
@@ -345,7 +344,7 @@ func TestSuppliedReference(t *testing.T) {
 func TestByteRange(t *testing.T) {
 	p := newParty(t)
 	signed := p.sign(t, plain(), ades.LevelB, nil)
-	fields, err := pdf.Signatures(signed, nil)
+	fields, err := pdf.Signatures(context.Background(), signed, nil)
 	if err != nil || len(fields) != 1 || fields[0].Err != nil {
 		t.Fatal(fields, err)
 	}

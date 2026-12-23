@@ -9,6 +9,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/ades"
 	"recursiveai.org/go/onecrypto/pkix/validate"
+	"recursiveai.org/go/onepdf/sign"
 )
 
 // VerifyOptions holds what to trust and what to require. The zero value trusts
@@ -20,16 +21,26 @@ type VerifyOptions struct {
 	ades.VerifyOptions
 	ChangeOptions
 	// Password of an encrypted file.
-	Password string
+	Password string `json:"-"`
 	// SkipChangeAnalysis does not compare later revisions with the signed
 	// ones. A signature followed by further data is then not valid, since
 	// nothing can be said about what was changed.
 	SkipChangeAnalysis bool
 }
 
+// String names the type and nothing in it, so that the password is not printed.
+func (VerifyOptions) String() string { return "pdf.VerifyOptions" }
+
+// GoString is String.
+func (o VerifyOptions) GoString() string { return o.String() }
+
 // Signature is what was found out about one signature or document time-stamp.
 // The embedded Outcome is the verdict: a file changed in a way the signature
 // does not permit is never TotalPassed.
+//
+// A valid signature does not say that a page still looks as it did: a later
+// visible signature of a signer the caller trusts is permitted anywhere on it,
+// and so can cover it. Such a change is in Changes, with Visible set.
 type Signature struct {
 	ades.PAdESSignature
 	ByteRange [4]int64
@@ -104,6 +115,11 @@ func (r *Result) Report() ([]byte, error) {
 // missing: any other fault, such as a change that is not permitted, takes its
 // place. The result is returned with the error whenever the file
 // could be read.
+//
+// What follows a signature is compared twice, by this package and by onepdf,
+// and is accepted only when both accept it. onepdf bounds its comparison of all
+// the signatures of the call by a limit of its own; a signature that goes over
+// that one is not valid.
 //
 // ctx stops the work between its steps, with the error of ctx and no result.
 // The work of reading and comparing the file is bounded by
@@ -180,7 +196,23 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 	}
 	v.result.Store = Store{present, len(store.Certificates), len(store.CRLs), len(store.OCSPResponses)}
 
+	// The signed revisions are compared first, newest first, so that a file
+	// over the budget is refused before the more expensive work. Each is
+	// dropped once it has been compared.
+	found := make([]comparison, len(r.fields))
+	for i := len(r.fields) - 1; i >= 0 && !o.SkipChangeAnalysis; i-- {
+		f := r.fields[i]
+		if f.Err != nil || blank(file[f.RevisionEnd:]) {
+			continue
+		}
+		if found[i].changes, found[i].refused, err = r.changes(o.ChangeOptions, f); err != nil {
+			return nil, err
+		}
+	}
+	r.view = nil
+
 	given, at := judged(r.fields)
+	var later *sign.Report
 	if len(given) > 0 {
 		inner, err := ades.VerifyPAdES(given, store, &o.VerifyOptions)
 		if inner == nil {
@@ -192,6 +224,9 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 			return nil, err
 		}
 		v.inner = inner
+		if later, err = r.compare(opts, inner); err != nil {
+			return nil, err
+		}
 		for j, s := range inner.Signatures {
 			var reason *ades.VerifyError
 			if errors.As(s.Err, &reason) {
@@ -229,10 +264,7 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 			if o.SkipChangeAnalysis {
 				s.fail(i, ades.Indeterminate, ades.SigConstraintsFailure, fmt.Errorf("%w: later revisions were not analysed", ErrModified))
 			} else {
-				refused, pending, err := r.changes(o.ChangeOptions, f, s, passed, unknown)
-				if err != nil {
-					return nil, err
-				}
+				refused, pending := settle(found[i], s, passed, unknown)
 				if refused != nil {
 					s.DisallowedChanges = true
 					s.fail(i, ades.Indeterminate, ades.SigConstraintsFailure, fmt.Errorf("%w: %s", ErrModified, refused.Description))
@@ -240,6 +272,9 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 					s.fail(i, ades.Indeterminate, ades.RevocationDataNotYetObtained, fmt.Errorf("%w: %s", validate.ErrRevocationUnknown, pending.Description))
 				}
 			}
+		}
+		if later != nil {
+			r.judgeLater(s, i, f, later)
 		}
 		if s.Valid() {
 			passed[f.object] = f.widget
@@ -272,15 +307,32 @@ func blank(b []byte) bool {
 	return len(bytes.TrimLeft(b, "\r\n \t\x00\f")) == 0
 }
 
-// changes fills in what was changed after the revision of f. It returns the
-// first change the signature does not permit, and the first one that waits for
-// the revocation status of a visible signature it adds.
-func (r *reader) changes(opts ChangeOptions, f *Field, s *Signature, passed, unknown map[int]int) (refused, pending *Change, err error) {
-	changes, refused, err := analyse(r.budget, opts, r.file, f.signed, r.doc, r.form(f.signed))
+// comparison is what changed after one signed revision, and the first change
+// its signature does not permit.
+type comparison struct {
+	changes []Change
+	refused *Change
+}
+
+// changes compares the revision of f with the file.
+func (r *reader) changes(opts ChangeOptions, f *Field) ([]Change, *Change, error) {
+	signed, err := r.revision(f.RevisionEnd)
 	if err != nil {
-		return nil, nil, err
+		if r.err != nil {
+			return nil, nil, r.err
+		}
+		return nil, nil, fromPDF(err)
 	}
-	for _, c := range changes {
+	return analyse(r.budget, opts, r.file, signed, r.doc, signed.Form())
+}
+
+// settle fills in what was changed, once it is known which later signatures
+// verify. It returns the first change the signature does not permit, and the
+// first one that waits for the revocation status of a visible signature it
+// adds.
+func settle(found comparison, s *Signature, passed, unknown map[int]int) (refused, pending *Change) {
+	refused = found.refused
+	for _, c := range found.changes {
 		if c.needs != 0 && c.Allowed && (c.field == 0 || passed[c.needs] != c.field) {
 			c.Allowed = false
 			if c.field != 0 && unknown[c.needs] == c.field {
@@ -299,5 +351,5 @@ func (r *reader) changes(opts ChangeOptions, f *Field, s *Signature, passed, unk
 		}
 		s.Changes = append(s.Changes, c)
 	}
-	return refused, pending, nil
+	return refused, pending
 }

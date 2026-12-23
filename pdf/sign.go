@@ -49,17 +49,21 @@ type SignOptions struct {
 	ContentsReserve int
 	// Rect places a visible signature on page Page, counted from zero.
 	// Without it the signature is invisible. A visible signature in a new field
-	// shows something the earlier signers of the file did not see, so their
-	// signatures are then valid only under
-	// [ChangeOptions.AllowNewVisibleSignatures]. An empty field that they
-	// already had in its place needs no option.
+	// shows something the earlier signers of the file did not see: their
+	// signatures stay valid only for a verifier that trusts this signer.
 	Rect *onepdf.Rect
 	Page int
 	// Appearance of a visible signature. Nil shows the signer and the time.
 	Appearance *sign.Appearance
 	// Password of an encrypted file.
-	Password string
+	Password string `json:"-"`
 }
+
+// String names the type and nothing in it, so that the password is not printed.
+func (SignOptions) String() string { return "pdf.SignOptions" }
+
+// GoString is String.
+func (o SignOptions) GoString() string { return o.String() }
 
 func (o *SignOptions) reserve(signer cms.Signer) (int, error) {
 	if o.ContentsReserve != 0 {

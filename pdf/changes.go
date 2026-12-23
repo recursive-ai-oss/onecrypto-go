@@ -9,6 +9,7 @@ package pdf
 import (
 	"bytes"
 	"slices"
+	"strings"
 
 	"recursiveai.org/go/onepdf"
 )
@@ -63,32 +64,41 @@ type Change struct {
 }
 
 // ChangeOptions says which changes made after signing are accepted beyond the
-// ones that cannot alter what a page shows. The zero value accepts none.
-// Whatever it accepts is still listed in [Signature.Changes].
+// ones that cannot alter what a page shows and the signatures of signers the
+// caller trusts. The zero value accepts none. Whatever it accepts is still
+// listed in [Signature.Changes].
+//
+// A visible signature of a trusted signer is accepted wherever on a page it
+// is, and no option restricts that: whoever the caller trusts can cover the
+// page, and the earlier signatures stay valid. A change must also pass the comparison of
+// onepdf, which refuses some that ISO 32000-2 permits; the options say which.
 type ChangeOptions struct {
-	// AllowFormFilling accepts new values in form fields, with their new
-	// appearances, where the document's certification and field locks permit
-	// filling in (ISO 32000-2 Table 257 and 12.7.5.5). The appearance that
-	// comes with a value is not held against the value: it can show anything
-	// inside the field's rectangle. A change of appearance without a change of
-	// value, and any change to a read-only field, a push button or an unsigned
-	// signature field, stays refused.
+	// AllowFormFilling accepts one thing today: a value, with its appearance,
+	// put into a text or list field that was empty and showed nothing when
+	// signed (a name, a number or an array is not empty), where the document's certification and field locks permit
+	// filling in (ISO 32000-2 Table 257 and 12.7.5.5). The appearance is not
+	// held against the value: it can show anything inside the field's
+	// rectangle.
+	//
+	// Still refused, although filling in a form may include them: a new value
+	// for a field that already had one, and ticking a check box or choosing a
+	// radio button. Refused as well: a change of appearance without a change
+	// of value, and any change to a read-only field, a push button or an
+	// unsigned signature field.
 	AllowFormFilling bool
-	// AllowNewVisibleSignatures accepts a later signature that shows something
-	// in a place the signed revision did not have: a new visible field, or a
-	// field that was moved or resized. It can cover anything on the page. The
-	// later signature must itself be valid. Without this option only a field
-	// whose rectangle is unchanged since the signed revision may show one.
-	// Document time-stamps are accepted only when invisible, with or without
-	// this option.
-	AllowNewVisibleSignatures bool
-	// AllowAnnotations accepts annotations added, changed or removed after a
-	// certification of level 3, which permits them. An annotation can cover
-	// anything on the page.
+	// AllowAnnotations accepts one thing today: links without an appearance
+	// whose border is given no width, which show nothing, after a certification
+	// of level 3.
+	//
+	// Still refused, although level 3 permits them: every annotation that
+	// shows something, such as a note, highlight or stamp.
 	AllowAnnotations bool
-	// MaxSteps bounds the work of one call, counted in elements visited: array
-	// and dictionary entries, as often as they are read. Zero means 1<<26. A
-	// file over it is an error matching onecrypto.ErrLimit.
+	// MaxSteps bounds the work of one call, counted in steps: one for each
+	// array or dictionary entry as often as it is read, and more for the
+	// objects and bytes parsed each time a signed revision is read. Zero means
+	// 1<<26, which lets a file of 100,000 small objects have twenty signatures and
+	// stops a file of 400,000 objects after a few. A file over it is an error
+	// matching onecrypto.ErrLimit.
 	MaxSteps int
 }
 
@@ -136,6 +146,12 @@ type fieldState struct {
 	kind              onepdf.Name
 	flags             int64
 	signature, signed bool
+	// held is set when the value, here or in a parent, was not empty, and
+	// twice when the field is listed in more than one place.
+	held, twice bool
+	// blocked is set when a field that inherits its value from this one may
+	// not be filled.
+	blocked bool
 	// filled reports that the value, here or in a parent, has changed.
 	filled bool
 }
@@ -168,6 +184,16 @@ type analysis struct {
 	added   map[int]bool // fields and widgets already judged
 	changes []Change
 	refused *Change // the first change not allowed, kept past maxChanges
+
+	// before holds the object numbers of s.
+	before []int
+	// typed is set when s has a field other than a signature field. names
+	// holds the full names of its fields, set for those of signed signature
+	// fields.
+	typed bool
+	names map[string]bool
+	// left is what s leaves to the default resources, read when first asked.
+	left *leftNames
 }
 
 func (a *analysis) add(object int, kind ChangeKind, allowed bool, description string) {
@@ -445,7 +471,7 @@ func (a *analysis) classify() {
 	}
 
 	x := exclusive{a: a, inside: map[int]int{}, wanted: map[int]role{}, seen: map[int]bool{}}
-	a.formFields(&x, form)
+	a.formFields(&x, form, annots)
 	for _, o := range annots {
 		d := dictOf(resolve(a.s, o))
 		if d != nil && nameOf(d, "Subtype") != "Widget" {
@@ -459,23 +485,53 @@ func (a *analysis) classify() {
 }
 
 // formFields walks the field tree of s: what each field is, and which objects
-// make up its appearances.
-func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
+// make up its appearances. annots are the annotations of its pages.
+func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.Object) {
 	type node struct {
 		o     onepdf.Object
 		state fieldState
+		// parent is the position of the parent in tree, or -1.
+		parent int
 	}
+	// tree holds the fields, each after its parent, and position where the
+	// indirect ones are.
+	type entry struct {
+		state          fieldState
+		number, parent int
+		// own is set when the field has a value of its own.
+		own bool
+	}
+	var tree []entry
+	position := map[int]int{}
 	var stack []node
 	for _, o := range a.list(a.s, raw(form, "Fields")) {
-		stack = append(stack, node{o: o})
+		stack = append(stack, node{o: o, parent: -1})
 	}
 	seen := map[onepdf.Ref]bool{}
+	// strays are fields that name a parent other than the one they are listed
+	// under; they inherit from it all the same.
+	var strays []*onepdf.Dict
+	// above keeps the names read under each parent, so that many fields naming
+	// one parent do not read it again and again.
+	type named struct {
+		name string
+		long bool
+	}
+	above := map[onepdf.Ref]named{}
 	for len(stack) > 0 && a.step() {
 		it := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		ref, indirect := it.o.(onepdf.Ref)
+		var twice bool
 		if indirect {
-			if seen[ref] {
+			// A field listed again is taken once more, for what it inherits
+			// there: it and what is below it may not change.
+			if twice = seen[ref]; twice && a.fields[ref.Number].twice {
+				// Listed a third time: this parent is not asked about it
+				// again, so it may not be filled either.
+				if it.parent >= 0 {
+					tree[it.parent].state.blocked = true
+				}
 				continue
 			}
 			seen[ref] = true
@@ -485,6 +541,28 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
 			continue
 		}
 		state := it.state
+		state.twice = state.twice || twice
+		// A viewer reads what a field inherits from the parent it names
+		// (12.7.4.1). Where that is not the field it is listed under, what
+		// it holds is not known here, and it may not be filled.
+		if d.Has("Parent") {
+			p, ok := d.Raw("Parent").(onepdf.Ref)
+			if it.parent < 0 {
+				r, _ := d.Raw("Parent").(onepdf.Ref)
+				n, known := above[r]
+				if !known || r == (onepdf.Ref{}) {
+					n.name, n.long = a.nameAbove(d)
+					above[r] = n
+				}
+				state.name, state.long = n.name, n.long
+			}
+			if it.parent < 0 || !ok || p.Number != tree[it.parent].number {
+				state.blocked = true
+				if !d.Has("V") {
+					strays = append(strays, d)
+				}
+			}
+		}
 		if t, ok := d.Text("T"); ok {
 			if !a.charge(len(t)/64 + len(state.name)/64) {
 				return
@@ -494,7 +572,7 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
 			}
 			state.name += t.Text()
 			if len(state.name) > maxName {
-				state.name, state.long = state.name[:maxName], true
+				state.name, state.long = strings.Clone(state.name[:maxName]), true
 			}
 		}
 		if ft := nameOf(d, "FT"); ft != "" {
@@ -505,6 +583,14 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
 		}
 		if d.Has("V") {
 			state.signed = true
+			state.held = !emptyText(resolve(a.s, d.Raw("V")))
+		}
+		kids := a.list(a.s, d.Raw("Kids"))
+		if len(kids) == 0 && !state.signature {
+			a.typed = true
+		}
+		if state.name != "" {
+			a.names[state.name] = a.names[state.name] || state.signature && state.signed
 		}
 		if indirect {
 			a.assign(ref.Number, roleField)
@@ -515,23 +601,126 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
 		}
 		// What shows a signature that has been made may not change at all.
 		if !(state.signature && state.signed) {
-			x.appearance(d.Raw("AP"), a.mayFill(state) && state.filled)
+			x.appearance(d.Raw("AP"), a.mayFill(state) && !state.held && state.filled)
 		}
-		for _, k := range a.list(a.s, d.Raw("Kids")) {
-			stack = append(stack, node{k, state})
+		for _, k := range kids {
+			stack = append(stack, node{k, state, len(tree)})
+		}
+		if indirect {
+			position[ref.Number] = len(tree)
+		}
+		tree = append(tree, entry{state, ref.Number, it.parent, d.Has("V")})
+	}
+	// A widget inherits from the parent it names, listed among its kids or not,
+	// and so on up: the chain is followed to the first field of the tree, or to
+	// a value. walked keeps each step from being taken twice, circles included.
+	walked := map[onepdf.Ref]bool{}
+	for _, o := range annots {
+		if !a.step() {
+			return
+		}
+		if ref, ok := o.(onepdf.Ref); ok {
+			if _, listed := a.fields[ref.Number]; listed {
+				continue
+			}
+		}
+		if d := dictOf(resolve(a.s, o)); d != nil && !d.Has("V") {
+			strays = append(strays, d)
+		}
+	}
+	for _, d := range strays {
+		for next := d.Raw("Parent"); next != nil && a.step(); {
+			if p, ok := next.(onepdf.Ref); ok {
+				if i, ok := position[p.Number]; ok {
+					tree[i].state.blocked = true
+					break
+				}
+				if walked[p] {
+					break
+				}
+				walked[p] = true
+				next = resolve(a.s, p)
+				continue
+			}
+			up := dictOf(next)
+			if up == nil || up.Has("V") {
+				break
+			}
+			next = up.Raw("Parent")
+		}
+	}
+	// ISO 32000-2 12.7.4.1: a field without a value of its own has that of its
+	// parent, which is filled in only if every such field may be.
+	for i := len(tree) - 1; i >= 0 && a.step(); i-- {
+		e := tree[i]
+		if e.number != 0 {
+			e.state.twice = a.fields[e.number].twice
+		}
+		if !e.own && e.parent >= 0 && !a.mayFill(e.state) {
+			tree[e.parent].state.blocked = true
+		}
+		if f, ok := a.fields[e.number]; ok && e.state.blocked {
+			f.blocked = true
+			a.fields[e.number] = f
 		}
 	}
 }
 
+// nameAbove returns the name that the parents of a field give it, following
+// /Parent (ISO 32000-2 12.7.4.2), cut to maxName and reported long then.
+func (a *analysis) nameAbove(d *onepdf.Dict) (name string, long bool) {
+	seen := map[onepdf.Ref]bool{}
+	for next := d.Raw("Parent"); next != nil && a.step(); {
+		if p, ok := next.(onepdf.Ref); ok {
+			if seen[p] {
+				break
+			}
+			seen[p] = true
+			next = resolve(a.s, p)
+			continue
+		}
+		up := dictOf(next)
+		if up == nil {
+			break
+		}
+		if t, ok := up.Text("T"); ok && a.charge(len(t)/64+len(name)/64) {
+			if name != "" {
+				name = "." + name
+			}
+			name = t.Text() + name
+			if len(name) > maxName {
+				name, long = strings.Clone(name[:maxName]), true
+			}
+		}
+		next = up.Raw("Parent")
+	}
+	return name, long
+}
+
 const (
-	flagReadOnly   = 1 << 0  // ISO 32000-2 Table 227
-	flagPushButton = 1 << 16 // ISO 32000-2 Table 229
+	flagReadOnly = 1 << 0 // ISO 32000-2 Table 227
 )
 
-// mayFill reports whether the field may be given a value after signing.
+// emptyText reports whether a field with this value is empty: it has none, an
+// empty string, or a byte order mark alone (ISO 32000-2 7.9.2.2). A name, an
+// array or a number is a value.
+func emptyText(v onepdf.Object) bool {
+	if s, ok := v.(onepdf.String); ok {
+		switch string(s) {
+		case "", "\xfe\xff", "\xef\xbb\xbf":
+			return true
+		}
+		return false
+	}
+	return v == nil
+}
+
+// mayFill reports whether the field may be given a value after signing: a text
+// or choice field (ISO 32000-2 12.7.5.3 and 12.7.5.4). The caller asks
+// whether it was empty.
 func (a *analysis) mayFill(f fieldState) bool {
-	return a.opts.AllowFormFilling && a.level >= 2 && !f.signature && f.flags&flagReadOnly == 0 &&
-		!(f.kind == "Btn" && f.flags&flagPushButton != 0) && !a.locked(f)
+	return a.opts.AllowFormFilling && a.level >= 2 && (f.kind == "Tx" || f.kind == "Ch") &&
+		f.flags&flagReadOnly == 0 && !f.twice && !f.blocked && !a.locked(f)
 }
 
 // exclusive hands out the roles that need an object to belong to one structure
@@ -820,6 +1009,7 @@ func analyse(b *budget, opts ChangeOptions, file []byte, s, n *onepdf.Document, 
 		budget: b, opts: opts, s: s, n: n,
 		roles: map[int]role{}, fields: map[int]fieldState{}, fillable: map[int]bool{},
 		inS: map[int]bool{}, referenced: map[int]bool{}, reached: map[int]bool{}, added: map[int]bool{},
+		names: map[string]bool{},
 	}
 	// What a reader could take differently from the parser used here is not
 	// compared, but refused.
@@ -868,6 +1058,7 @@ func (a *analysis) run(form *onepdf.AcroForm) {
 	if !a.equal(raw(sTrailer, "Encrypt"), raw(nTrailer, "Encrypt")) {
 		a.refuse(0, ChangeOther, "the encryption of the file changed")
 	}
+	a.before = before
 	for _, n := range before {
 		a.inS[n] = true
 	}
@@ -881,11 +1072,16 @@ func (a *analysis) run(form *onepdf.AcroForm) {
 				a.referenced[ref.Number] = true
 				continue
 			}
+			a.charge(length(o) / parseBytes)
+			if v, ok := o.(*onepdf.Array); ok && !a.charge(elementCost*v.Len()) {
+				return
+			}
 			a.children(o, func(x onepdf.Object) { stack = append(stack, x) })
 		}
 	}
 	for _, n := range before {
-		if !a.step() {
+		// Every object of the signed revision is parsed here.
+		if !a.charge(parseCost) {
 			return
 		}
 		note(object(a.s, n))
@@ -966,15 +1162,49 @@ func (a *analysis) deleted(n int) {
 	case r.store():
 		a.add(n, ChangeValidationData, true, "validation data removed")
 	case r == roleAnnotation:
-		a.show(n, ChangeAnnotation, a.annotations(), "an annotation was deleted")
+		a.annotationChange(n, "deleted", dictOf(object(a.s, n)), nil)
 	case r == roleNone && !a.referenced[n] && a.structural(n):
 	default:
 		a.refuse(n, ChangeOther, "an object of the signed revision was deleted")
 	}
 }
 
-// annotations reports whether annotations may change.
-func (a *analysis) annotations() bool { return a.level == 3 && a.opts.AllowAnnotations }
+// annotationChange records that an annotation other than a signature widget
+// was added, changed or deleted; was and is are its dictionary in the signed
+// revision and in the file, nil where there is none. It passes a certification
+// of level 3, with the option, when it shows nothing before and after.
+func (a *analysis) annotationChange(n int, what string, was, is *onepdf.Dict) {
+	allowed := a.level == 3 && a.opts.AllowAnnotations
+	description := "an annotation "
+	if allowed && !((was == nil || showsNothing(a.s, was)) && (is == nil || showsNothing(a.n, is))) {
+		allowed = false
+		description += "that shows something "
+	}
+	if what != "changed" {
+		description += "was "
+	}
+	a.show(n, ChangeAnnotation, allowed, description+what)
+}
+
+// showsNothing reports whether an annotation is one that draws nothing: a link
+// without an appearance whose border has no width (ISO 32000-2 12.5.4 and
+// 12.5.6.5). Every other kind may be drawn by a viewer in its own way,
+// whatever its rectangle (12.5.3, NoZoom).
+func showsNothing(d *onepdf.Document, annotation *onepdf.Dict) bool {
+	if nameOf(annotation, "Subtype") != "Link" || resolve(d, annotation.Raw("AP")) != nil {
+		return false
+	}
+	zero := func(o onepdf.Object) bool {
+		v := resolve(d, o)
+		return v == onepdf.Int(0) || v == onepdf.Real(0)
+	}
+	if bs := resolve(d, annotation.Raw("BS")); bs != nil {
+		style, ok := bs.(*onepdf.Dict)
+		return ok && zero(style.Raw("W"))
+	}
+	border, ok := resolve(d, annotation.Raw("Border")).(*onepdf.Array)
+	return ok && border.Len() >= 3 && zero(border.Raw(2))
+}
 
 // sameType reports whether two objects are of one of the types that a role
 // with rules of its own may have.
@@ -1077,7 +1307,7 @@ func (a *analysis) changed(n int) {
 	case r == roleAppearance:
 		a.show(n, ChangeForm, a.fillable[n], "the appearance of a form field changed")
 	case r == roleAnnotation:
-		a.show(n, ChangeAnnotation, a.annotations(), "an annotation changed")
+		a.annotationChange(n, "changed", before, after)
 	case r.store():
 		a.add(n, ChangeValidationData, a.shaped(r, is), "validation data changed")
 	case r == roleMetadata:
@@ -1157,45 +1387,27 @@ func (a *analysis) formRule(n int, before, after *onepdf.Dict) {
 	for _, k := range a.keys(before, after) {
 		switch k {
 		case "Fields":
+			if !a.isList(after, k) {
+				a.refuse(n, ChangeForm, "the form's list of fields is not a list")
+				continue
+			}
 			a.fieldsRule(n, a.list(a.s, before.Raw(k)), a.list(a.n, after.Raw(k)))
 		case "SigFlags":
 			x, y := before.IntOr(k, 0), after.IntOr(k, 0)
 			a.add(n, ChangeSignature, x&y == x, "the form's signature flags changed")
 		case "DR":
-			ok := a.gains(resolve(a.s, before.Raw(k)), resolve(a.n, after.Raw(k)), 3)
-			// Where appearances are made by the viewer (NeedAppearances), a
-			// new resource can change what a field looks like.
-			if need, _ := before.Get("NeedAppearances").(onepdf.Bool); bool(need) && !a.opts.AllowFormFilling {
-				ok = false
-			}
-			a.add(n, ChangeForm, ok, "the form's default resources changed")
+			a.add(n, ChangeForm, a.defaultResources(before.Raw(k), after.Raw(k)), "the form's default resources changed")
 		default:
 			a.show(n, ChangeForm, false, "the form entry /"+k+" changed")
 		}
 	}
 }
 
-// gains reports whether after holds everything before does, unchanged, and
-// perhaps more, looking no deeper than depth dictionaries.
-func (a *analysis) gains(before, after onepdf.Object, depth int) bool {
-	y, ok := after.(*onepdf.Dict)
-	if before == nil {
-		return ok
-	}
-	x, ok2 := before.(*onepdf.Dict)
-	if !ok || !ok2 || !a.charge(x.Len()) {
-		return false
-	}
-	for k, v := range x.All() {
-		w := y.Raw(k)
-		if a.equal(v, w) {
-			continue
-		}
-		if depth == 0 || !a.gains(resolve(a.s, v), resolve(a.n, w), depth-1) {
-			return false
-		}
-	}
-	return true
+// isList reports whether the entry of d, a dictionary of the file, is absent or
+// an array.
+func (a *analysis) isList(d *onepdf.Dict, key string) bool {
+	_, ok := resolve(a.n, d.Raw(key)).(*onepdf.Array)
+	return ok || !d.Has(key)
 }
 
 // appended returns what after holds beyond before, and whether before is its
@@ -1248,6 +1460,12 @@ func (a *analysis) pageRule(n int, before, after *onepdf.Dict) {
 	for _, k := range a.keys(before, after) {
 		switch k {
 		case "Annots":
+			// A page is not left naming an object that a later revision could
+			// turn into its list.
+			if !a.isList(after, k) {
+				a.show(n, ChangeAnnotation, false, "the page's annotations are not a list")
+				continue
+			}
 			a.annotsRule(n, a.list(a.s, before.Raw(k)), a.list(a.n, after.Raw(k)))
 		default:
 			a.show(n, ChangeContent, false, "the page entry /"+k+" changed")
@@ -1290,13 +1508,15 @@ func (a *analysis) signatureValue(v onepdf.Object) (number int, stamp, ok bool) 
 	return ref.Number, nameOf(d, "SubFilter") == "ETSI.RFC3161", true
 }
 
-// newSignature judges a signature put into a signature field. placed is set
-// when the signed revision fixed where the field shows.
-func (a *analysis) newSignature(object int, widget *onepdf.Dict, value onepdf.Object, placed bool) {
+// newSignature judges a signature put into a signature field; was is the
+// widget in the signed revision, nil when it is new. One that shows something,
+// or takes away what the widget showed, is accepted only if it verifies with a
+// signer the caller trusts.
+func (a *analysis) newSignature(object int, was, widget *onepdf.Dict, value onepdf.Object) {
 	number, stamp, ok := a.signatureValue(value)
 	c := Change{Object: object, Kind: ChangeSignature, Description: "a signature was added"}
 	if ok {
-		c.Visible = !invisible(a.n, widget)
+		c.Visible = !invisible(a.n, widget) || was != nil && !invisible(a.s, was)
 	}
 	switch {
 	case !ok:
@@ -1307,8 +1527,6 @@ func (a *analysis) newSignature(object int, widget *onepdf.Dict, value onepdf.Ob
 		c.Allowed = true
 	case a.level < 2:
 		c.Description = "a signature was added to a document certified against changes"
-	case c.Visible && !placed && !a.opts.AllowNewVisibleSignatures:
-		c.Description = "a visible signature was added in a new field"
 	case c.Visible:
 		c.Description = "a visible signature was added"
 		c.Allowed, c.needs, c.field = true, number, object
@@ -1332,12 +1550,24 @@ func (a *analysis) newWidget(parent int, x onepdf.Object, field bool) {
 	}
 	widget := nameOf(d, "Subtype") == "Widget"
 	signature := nameOf(d, "FT") == "Sig"
+	// Fields of one full name are one field to a viewer (ISO 32000-2 12.7.4.2).
+	if t, ok := d.Text("T"); ok && widget && !d.Has("Parent") && a.charge(len(t)/64) {
+		name := t.Text()
+		if signed, taken := a.names[name]; taken || len(name) > maxName {
+			description := "a field with the name of another was added"
+			if signed {
+				description = "a field with the name of a signed one was added"
+			}
+			a.show(ref.Number, ChangeForm, false, description)
+			return
+		}
+	}
 	if !signature || !widget {
 		if field || widget || signature {
 			a.show(ref.Number, ChangeForm, false, "a form field other than a signature widget was added")
 			return
 		}
-		a.show(ref.Number, ChangeAnnotation, a.annotations(), "an annotation was added")
+		a.annotationChange(ref.Number, "added", nil, d)
 		return
 	}
 	if a.added[ref.Number] {
@@ -1348,15 +1578,11 @@ func (a *analysis) newWidget(parent int, x onepdf.Object, field bool) {
 	case d.Has("A") || d.Has("AA") || d.Has("Kids") || d.Has("Parent"):
 		a.show(ref.Number, ChangeSignature, false, "a signature field with actions or relatives was added")
 	case d.Has("V"):
-		a.newSignature(ref.Number, d, d.Raw("V"), false)
+		a.newSignature(ref.Number, nil, d, d.Raw("V"))
 	default:
 		a.add(ref.Number, ChangeSignature, a.level >= 2 && invisible(a.n, d), "an empty signature field was added")
 	}
 }
-
-// Annotation flags that change nothing about how a widget shows: Print,
-// Locked and LockedContents (ISO 32000-2 Table 167).
-const harmlessFlags = 1<<2 | 1<<7 | 1<<9
 
 // fieldRule judges a changed field or widget dictionary of the signed revision.
 func (a *analysis) fieldRule(n int, before, after *onepdf.Dict) {
@@ -1380,8 +1606,8 @@ func (a *analysis) fieldRule(n int, before, after *onepdf.Dict) {
 			return
 		}
 	}
-	if a.locked(state) {
-		a.show(n, ChangeForm, false, "a locked field changed")
+	if a.locked(state) || state.twice {
+		a.show(n, ChangeForm, false, "a locked field, or one listed twice, changed")
 		return
 	}
 	if state.signature {
@@ -1389,20 +1615,7 @@ func (a *analysis) fieldRule(n int, before, after *onepdf.Dict) {
 			a.show(n, ChangeSignature, false, "an unsigned signature field changed")
 			return
 		}
-		// Where the field shows was fixed when the earlier signature was
-		// made, unless its rectangle or the flags that hide it changed.
-		placed := true
-		if slices.Contains(keys, "Rect") && !(invisible(a.s, before) && invisible(a.n, after)) {
-			placed = false
-		}
-		if x, y := before.IntOr("F", 0), after.IntOr("F", 0); x&^y != 0 || y&^x&^harmlessFlags != 0 {
-			placed = false
-		}
-		if !placed && !a.opts.AllowNewVisibleSignatures {
-			a.show(n, ChangeSignature, false, "a signature field was moved, resized or shown")
-			return
-		}
-		a.newSignature(n, after, after.Raw("V"), placed)
+		a.newSignature(n, before, after, after.Raw("V"))
 		return
 	}
 	// A value changes only with the option, and an appearance only with the
@@ -1411,10 +1624,12 @@ func (a *analysis) fieldRule(n int, before, after *onepdf.Dict) {
 	switch {
 	case !a.opts.AllowFormFilling:
 		a.show(n, ChangeForm, false, "a form field was changed after signing")
-	case !a.mayFill(state):
+	case !a.mayFill(state) || after.Has("Subtype") && nameOf(after, "Subtype") != "Widget":
 		a.show(n, ChangeForm, false, "a form field that may not be filled in was changed")
 	case drawn && !state.filled:
 		a.show(n, ChangeForm, false, "the appearance of a form field changed without its value")
+	case state.held:
+		a.show(n, ChangeForm, false, "a field that had a value was changed")
 	default:
 		a.show(n, ChangeForm, true, "a form field was filled in")
 	}
