@@ -6,7 +6,8 @@
 // protocol step by step.
 //
 // The library opens no port and writes no record to answer a challenge: it
-// works out what has to be published and hands it to a [Solver].
+// works out what has to be published and hands it to a [Solver]. For http-01,
+// [HTTP01Handler] is a Solver to serve from your own server.
 //
 // # What is checked
 //
