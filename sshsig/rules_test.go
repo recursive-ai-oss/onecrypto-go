@@ -39,4 +39,3 @@ func TestPolicyAtReferenceTime(t *testing.T) {
 		t.Error("accepted after the policy stopped allowing it")
 	}
 }
-
