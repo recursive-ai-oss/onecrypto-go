@@ -222,7 +222,7 @@ func (a *authority) reply(message []byte) []byte {
 	if a.fault.sha1 {
 		return signSHA1(t, content, signer, key, attributes)
 	}
-	out, err := cms.SignBytes(content, []cms.Signer{{PKIXCertificate: signer, Key: key, Digest: crypto.SHA256,
+	out, err := cms.SignBytes(content, []cms.Signer{{PKIXCertificate: signer, Key: key, Hash: crypto.SHA256,
 		SignedAttributes: attributes}}, nil)
 	if err != nil {
 		t.Fatal(err)

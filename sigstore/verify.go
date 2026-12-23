@@ -405,7 +405,7 @@ var imprintHashes = []asn1.ObjectIdentifier{
 }
 
 func verifyTimestamp(data []byte, root *TrustedRoot, p *policy.Policy, signature []byte) (time.Time, error) {
-	parsed, err := tsp.ParseResponse(data)
+	parsed, err := tsp.ParseResponse(data, policy.Limits{})
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -423,6 +423,9 @@ func verifyTimestamp(data []byte, root *TrustedRoot, p *policy.Policy, signature
 				Anchors:       validate.Anchors(chain[len(chain)-1]),
 				Intermediates: chain[:len(chain)-1],
 				Policy:        p,
+				// The trusted root names the authority and its period; its
+				// certificates come with no revocation data.
+				Revocation: validate.RequireNone,
 			},
 			Certificates: chain[:1],
 		})

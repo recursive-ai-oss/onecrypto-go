@@ -51,9 +51,9 @@ type RequestOptions struct {
 	// Nonce ties the answer to this request. Pass NewNonce() and give it to
 	// Verify to refuse a replayed answer.
 	Nonce []byte
-	// Signer and SignerCertificate sign the request, and Chain travels with
+	// Key and SignerCertificate sign the request, and Chain travels with
 	// it.
-	Signer            crypto.Signer
+	Key               crypto.Signer
 	SignerCertificate *pkix.Certificate
 	Chain             []*pkix.Certificate
 	// Signature adjusts how the request is signed.
@@ -73,7 +73,7 @@ func CreateRequest(issuer *pkix.Certificate, certificates []*pkix.Certificate, o
 	if o != nil {
 		opts = *o
 	}
-	if opts.Signer == nil {
+	if opts.Key == nil {
 		if opts.SignerCertificate != nil {
 			return nil, errs.New(errs.ErrWrongKey, "ocsp: a signer certificate without a signer")
 		}
@@ -89,7 +89,7 @@ func CreateRequest(issuer *pkix.Certificate, certificates []*pkix.Certificate, o
 	if err != nil {
 		return nil, err
 	}
-	return p.signWith(opts.Signer)
+	return p.signWith(opts.Key)
 }
 
 // PrepareRequest is the first half of a signed request whose key is elsewhere.

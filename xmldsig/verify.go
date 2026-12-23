@@ -103,6 +103,12 @@ type VerifyOptions struct {
 	// MustCover lists elements of the verified document that every signature
 	// must sign, as [Signature.Covers] defines it.
 	MustCover []Element
+	// MustCoverRoot requires every signature to sign the root element of the
+	// document with all its content, apart from Signature elements the
+	// transforms leave out. Set it when the whole document is what is signed: a
+	// nil error alone does not say which content is. Unlike MustCover it also
+	// serves the package function [Verify].
+	MustCoverRoot bool
 	// AllowBrokenManifests accepts a signature whose Manifest lists a
 	// reference that does not check out. XML Signature leaves that judgement
 	// to the application (section 5.1): the outcome of each entry is in
@@ -176,9 +182,9 @@ type Reference struct {
 	doc   *Document
 
 	Valid bool
-	// Error says why Valid is false. It is nil when the reference was not
+	// Err says why Valid is false. It is nil when the reference was not
 	// looked at because something before it failed.
-	Error error
+	Err error
 }
 
 // Octets returns what the transforms of a valid reference yield, with a node-set
@@ -235,8 +241,8 @@ type Signature struct {
 	// check out under the policy, and every Manifest entry unless
 	// AllowBrokenManifests.
 	Valid bool
-	// Error is an *Error saying why Valid is false.
-	Error error
+	// Err is an *Err saying why Valid is false.
+	Err error
 	// References has one entry per reference of SignedInfo, in order.
 	References []*Reference
 	Manifests  []*Manifest
@@ -358,7 +364,8 @@ func Verify(data []byte, opts *VerifyOptions) (*Result, error) {
 
 // Verify checks every signature that [Document.Signatures] lists. The error is
 // nil only when there is at least one, each is valid and, unless
-// SignatureOnly, trusted, and each covers every element of MustCover. The
+// SignatureOnly, trusted, and each covers every element of MustCover, and the
+// root with MustCoverRoot. The
 // result is returned with the error whenever the signatures were looked at.
 func (d *Document) Verify(opts *VerifyOptions) (*Result, error) {
 	nodes := d.signatures(false)
@@ -434,7 +441,7 @@ func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, 
 	}
 	for _, s := range res.Signatures {
 		if !s.Valid {
-			return res, s.Error
+			return res, s.Err
 		}
 	}
 	// Trust is judged before coverage, and coverage before a revocation status
@@ -452,7 +459,11 @@ func (d *Document) verify(nodes []*xmltree.Node, opts *VerifyOptions) (*Result, 
 		}
 	}
 	for i, s := range res.Signatures {
-		for _, e := range v.opts.MustCover {
+		must := v.opts.MustCover
+		if v.opts.MustCoverRoot {
+			must = append(slices.Clip(must), d.Root())
+		}
+		for _, e := range must {
 			if !s.Covers(e) {
 				return res, &Error{i, -1, "coverage", "XML Signature 1.1 section 8.1", ErrNotCovered}
 			}
@@ -543,9 +554,9 @@ func (v *verifier) signature(index int, n *xmltree.Node) *Signature {
 		r.References = append(r.References, out)
 	}
 	reject := func(reference int, e *ruleError) *Signature {
-		r.Error = &Error{index, reference, e.rule, e.clause, e.err}
+		r.Err = &Error{index, reference, e.rule, e.clause, e.err}
 		if reference >= 0 {
-			r.References[reference].Error = r.Error
+			r.References[reference].Err = r.Err
 		}
 		return r
 	}
@@ -738,7 +749,7 @@ func (v *verifier) manifests(index int, r *Signature, sig *xmltree.Node) *ruleEr
 				}
 			}
 			if pe != nil {
-				entry.Error = &Error{index, -1, pe.rule, pe.clause, pe.err}
+				entry.Err = &Error{index, -1, pe.rule, pe.clause, pe.err}
 				r := 1
 				if errors.Is(pe.err, errs.ErrTampered) {
 					r = 2

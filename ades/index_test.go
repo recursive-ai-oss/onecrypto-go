@@ -108,7 +108,7 @@ func TestArchiveIndexHash(t *testing.T) {
 		}
 		got := res.Signatures[0].Timestamps[0]
 		if got.Status != c.status {
-			t.Error(c.name, got.Status, got.Error)
+			t.Error(c.name, got.Status, got.Err)
 		}
 		flagged := len(got.Warnings) == 1 && got.Warnings[0].Algorithm == policy.SHA1 && got.Warnings[0].Verdict == policy.Flagged
 		if want := c.hash == crypto.SHA1 && c.status == Passed; flagged != want || !want && len(got.Warnings) != 0 {

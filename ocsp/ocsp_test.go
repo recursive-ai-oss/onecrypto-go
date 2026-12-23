@@ -12,6 +12,7 @@ import (
 	"recursiveai.org/go/onecrypto/ocsp"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 func setup(t testing.TB) (*pkix.Identity, *pkix.Certificate, *ocsp.Responder) {
@@ -24,7 +25,7 @@ func setup(t testing.TB) (*pkix.Identity, *pkix.Certificate, *ocsp.Responder) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &ocsp.Responder{Issuer: ca.Certificate, Signer: ca.PrivateKey,
+	r := &ocsp.Responder{Issuer: ca.Certificate, Key: ca.PrivateKey,
 		Status: func(context.Context, pkix.OCSPCertID) (*ocsp.CertificateStatus, error) {
 			return &ocsp.CertificateStatus{Status: pkix.OCSPGood, NextUpdate: time.Now().Add(time.Hour)}, nil
 		}}
@@ -115,7 +116,7 @@ func FuzzParsePrepared(f *testing.F) {
 	}
 	f.Add(state)
 	f.Fuzz(func(t *testing.T, data []byte) {
-		p, err := ocsp.ParsePrepared(data)
+		p, err := ocsp.ParsePrepared(data, policy.Limits{})
 		if err != nil {
 			return
 		}
@@ -134,7 +135,7 @@ func Example() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	responder := &ocsp.Responder{Issuer: ca.Certificate, Signer: ca.PrivateKey,
+	responder := &ocsp.Responder{Issuer: ca.Certificate, Key: ca.PrivateKey,
 		Status: func(context.Context, pkix.OCSPCertID) (*ocsp.CertificateStatus, error) {
 			return &ocsp.CertificateStatus{Status: pkix.OCSPGood}, nil
 		}}

@@ -160,7 +160,7 @@ func TestManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry := res.Signatures[0].Manifests[0].References[1]
-	if entry.Valid || entry.Data != nil || !errors.Is(entry.Error, onecrypto.ErrTampered) || !res.Signatures[0].Manifests[0].References[0].Valid {
+	if entry.Valid || entry.Data != nil || !errors.Is(entry.Err, onecrypto.ErrTampered) || !res.Signatures[0].Manifests[0].References[0].Valid {
 		t.Fatalf("%+v", entry)
 	}
 }
@@ -216,12 +216,12 @@ func TestTwoPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	q, err := xmldsig.ParsePrepared(state, xmldsig.Limits{})
-	if err != nil || !bytes.Equal(p.SignedInfo(), q.SignedInfo()) || q.Hash() != crypto.SHA256 {
+	if err != nil || !bytes.Equal(p.ToSign(), q.ToSign()) || q.SignerOpts().HashFunc() != crypto.SHA256 {
 		t.Fatal(err)
 	}
-	h := q.Hash().New()
-	h.Write(q.SignedInfo())
-	value, err := key.Sign(rand.Reader, h.Sum(nil), q.Hash())
+	h := q.SignerOpts().HashFunc().New()
+	h.Write(q.ToSign())
+	value, err := key.Sign(rand.Reader, h.Sum(nil), q.SignerOpts())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func FuzzParsePrepared(f *testing.F) {
 			t.Fatal(err)
 		}
 		again, err := xmldsig.ParsePrepared(state, xmldsig.Limits{})
-		if err != nil || !bytes.Equal(p.SignedInfo(), again.SignedInfo()) {
+		if err != nil || !bytes.Equal(p.ToSign(), again.ToSign()) {
 			t.Fatal(err)
 		}
 	})

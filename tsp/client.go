@@ -5,6 +5,7 @@ import (
 	"crypto"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 // Client obtains time-stamps over a transport of the caller's: this package
@@ -43,7 +44,7 @@ func (c *Client) Timestamp(ctx context.Context, h crypto.Hash, digest []byte) ([
 	if _, err := Verify(response, request, options); err != nil {
 		return nil, err
 	}
-	parsed, err := ParseResponse(response)
+	parsed, err := ParseResponse(response, policy.Limits{})
 	if err != nil {
 		return nil, err
 	}

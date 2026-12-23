@@ -113,7 +113,7 @@ func TestWholeMessageKeys(t *testing.T) {
 				return err
 			},
 			"ocsp": func(k crypto.Signer) error {
-				_, err := ocsp.CreateRequest(root, []*pkix.Certificate{root}, &ocsp.RequestOptions{Signer: k, SignerCertificate: root})
+				_, err := ocsp.CreateRequest(root, []*pkix.Certificate{root}, &ocsp.RequestOptions{Key: k, SignerCertificate: root})
 				return err
 			},
 			"scheme": func(k crypto.Signer) error {

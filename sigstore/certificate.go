@@ -114,6 +114,9 @@ authorities:
 				Time:          t.Time,
 				ExtKeyUsage:   oidCodeSigning,
 				Policy:        p,
+				// Sigstore certificates live for minutes and have no
+				// revocation data; the logs take its place.
+				Revocation: validate.RequireNone,
 			})
 			if report == nil || report.Verdict != validate.Valid || len(report.Chain) < 2 {
 				if err == nil {

@@ -307,7 +307,7 @@ func TestLimitsAndPolicy(t *testing.T) {
 
 func TestDigestAlgorithmAndAttributes(t *testing.T) {
 	signer := func(name string, h crypto.Hash) cms.Signer {
-		return cms.Signer{Certificate: cert(t, "openssl/"+name+".cer"), Digest: h}
+		return cms.Signer{Certificate: cert(t, "openssl/"+name+".cer"), Hash: h}
 	}
 	alg, err := cms.MICAlg(signer("rsa", 0), signer("p256", crypto.SHA512), signer("rsa", 0))
 	if err != nil || alg != "sha-256,sha-512" {

@@ -140,7 +140,7 @@ func TestLoad(t *testing.T) {
 		"not a list":   []byte("<a/>"),
 	} {
 		set, err := w.load(t, top, list)
-		if err != nil || set.Lists[0].Used || set.Lists[0].Error == nil || len(set.Anchors(time.Now(), true)) != 0 {
+		if err != nil || set.Lists[0].Used || set.Lists[0].Err == nil || len(set.Anchors(time.Now(), true)) != 0 {
 			t.Error(name, err, set.Lists[0].Used)
 		}
 	}
@@ -167,12 +167,12 @@ func TestLoad(t *testing.T) {
 	if _, err := w.load(t, top, good, func(o *trustlist.Options) { o.MaxLists, o.Limits.MaxSize = 1, 100 }); !errors.Is(err, onecrypto.ErrLimit) {
 		t.Error("size:", err)
 	}
-	if _, err := trustlist.Parse(good, &trustlist.Limits{MaxCertificates: 1, MaxServices: 1}); err != nil {
+	if _, err := trustlist.Parse(good, trustlist.Limits{MaxCertificates: 1, MaxServices: 1}); err != nil {
 		t.Error(err)
 	}
 	two := w.list(t, member(state(w.ca.Certificate, "granted", granted, ""), state(w.ca.Certificate, "granted", granted, ""),
 		state(w.ca.Certificate, "granted", granted, "")))
-	if _, err := trustlist.Parse(two, &trustlist.Limits{MaxHistory: 1}); !errors.Is(err, onecrypto.ErrLimit) {
+	if _, err := trustlist.Parse(two, trustlist.Limits{MaxHistory: 1}); !errors.Is(err, onecrypto.ErrLimit) {
 		t.Error("history:", err)
 	}
 }
@@ -359,7 +359,7 @@ func FuzzParse(f *testing.F) {
 		member(`<ServiceTypeIdentifier>a</ServiceTypeIdentifier><ServiceStatus>b</ServiceStatus><StatusStartingTime>2020-01-01T00:00:00Z</StatusStartingTime>`) +
 		`</TrustServiceStatusList>`))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		list, err := trustlist.Parse(data, nil)
+		list, err := trustlist.Parse(data, trustlist.Limits{})
 		if err != nil {
 			return
 		}
@@ -368,7 +368,7 @@ func FuzzParse(f *testing.F) {
 				s.At(time.Now())
 			}
 		}
-		if _, err := trustlist.Parse(data, nil); err != nil {
+		if _, err := trustlist.Parse(data, trustlist.Limits{}); err != nil {
 			t.Fatal("accepted once only")
 		}
 	})

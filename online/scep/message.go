@@ -108,7 +108,7 @@ func build(messageType string, data []byte, t *Transaction, nonce []byte, to *pk
 		}
 		attributes = append(attributes, x)
 	}
-	return cms.SignBytes(content, []cms.Signer{{PKIXCertificate: t.signer, Key: t.key, Digest: crypto.SHA256,
+	return cms.SignBytes(content, []cms.Signer{{PKIXCertificate: t.signer, Key: t.key, Hash: crypto.SHA256,
 		SignedAttributes: attributes}}, nil)
 }
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"recursiveai.org/go/onecrypto/ades"
+	"recursiveai.org/go/onecrypto/xmldsig"
 )
 
 func FuzzVerifyCAdES(f *testing.F) {
@@ -91,7 +92,7 @@ func FuzzParseASiCManifest(f *testing.F) {
 	}
 	f.Add(m)
 	f.Fuzz(func(t *testing.T, data []byte) {
-		m, err := ades.ParseASiCManifest(data)
+		m, err := ades.ParseASiCManifest(data, xmldsig.Limits{})
 		if err == nil && (m.Signature == "" || len(m.Objects) == 0) {
 			t.Error("an empty manifest was accepted")
 		}

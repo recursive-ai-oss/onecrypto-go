@@ -232,7 +232,7 @@ func TestSeveralSigners(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.Signatures[0].Indication != ades.TotalPassed || res.Signatures[1].Indication != ades.Indeterminate || err == nil {
-		t.Error(res.Signatures[0].Error, res.Signatures[1].Error)
+		t.Error(res.Signatures[0].Err, res.Signatures[1].Err)
 	}
 	// A signature that only leaves itself out would be broken by another.
 	plain, err := xmldsig.Sign([]byte(invoice), p.signer, nil)
@@ -361,7 +361,7 @@ func TestRenewArchive(t *testing.T) {
 	}
 	for _, ts := range s.Timestamps {
 		if ts.Status != ades.Passed {
-			t.Error(ts.Kind, ts.Error)
+			t.Error(ts.Kind, ts.Err)
 		}
 	}
 	// The archive time-stamp covers the unsigned properties before it.
@@ -392,7 +392,7 @@ func FuzzVerifyXAdES(f *testing.F) {
 			return
 		}
 		for _, s := range res.Signatures {
-			if (s.Indication == ades.TotalPassed) != (s.Error == nil) {
+			if (s.Indication == ades.TotalPassed) != (s.Err == nil) {
 				t.Fatal("indication and error disagree")
 			}
 		}

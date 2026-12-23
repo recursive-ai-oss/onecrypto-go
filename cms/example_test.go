@@ -175,8 +175,8 @@ func ExamplePrepare() {
 		return
 	}
 
-	var restored cms.Prepared
-	if err := restored.UnmarshalBinary(state); err != nil {
+	restored, err := cms.ParsePrepared(state, policy.Limits{})
+	if err != nil {
 		fmt.Println(err)
 		return
 	}

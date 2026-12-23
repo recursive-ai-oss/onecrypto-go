@@ -201,14 +201,25 @@ func openClear(msg io.Reader, l policy.Limits, t asn1.ObjectIdentifier, detached
 	return r, nil
 }
 
+// DecompressOptions controls Decompress. A nil *DecompressOptions is the zero
+// value.
+type DecompressOptions struct {
+	// Policy sets the limits. Nil means policy.Standard.
+	Policy *policy.Policy
+}
+
 // Decompress reads a CompressedData from msg, writes its content to w and
 // returns the content type. It produces at most the MaxDecompressedSize of the
 // policy, and no more per input byte than MaxDecompressionRatio when that is
-// set (nil means policy.Standard). Compression gives no integrity beyond a
+// set (a nil policy means policy.Standard). Compression gives no integrity beyond a
 // checksum against accidents: discard the output on error.
-func Decompress(w io.Writer, msg io.Reader, p *policy.Policy) (asn1.ObjectIdentifier, error) {
+func Decompress(w io.Writer, msg io.Reader, opts *DecompressOptions) (asn1.ObjectIdentifier, error) {
 	if w == nil {
 		w = io.Discard
+	}
+	var p *policy.Policy
+	if opts != nil {
+		p = opts.Policy
 	}
 	if p == nil {
 		p = policy.Standard()
@@ -267,9 +278,9 @@ func Decompress(w io.Writer, msg io.Reader, p *policy.Policy) (asn1.ObjectIdenti
 
 // DigestOptions controls DigestedData. A nil *DigestOptions is the zero value.
 type DigestOptions struct {
-	// Digest is the digest algorithm. Zero means SHA-256. SHA-1 and MD5 are
+	// Hash is the digest algorithm. Zero means SHA-256. SHA-1 and MD5 are
 	// never written.
-	Digest crypto.Hash
+	Hash crypto.Hash
 	// ContentType is the type of the content. Empty means id-data.
 	ContentType asn1.ObjectIdentifier
 	// Detached leaves the content out of the message.
@@ -283,7 +294,7 @@ func digesting(content io.Reader, opts *DigestOptions) (*encapsulation, error) {
 	if opts != nil {
 		o = *opts
 	}
-	h := o.Digest
+	h := o.Hash
 	if h == 0 {
 		h = crypto.SHA256
 	}
@@ -333,27 +344,41 @@ func DigestBytes(content []byte, opts *DigestOptions) ([]byte, error) {
 	return c.whole()
 }
 
+// VerifyDigestOptions controls VerifyDigest. A nil *VerifyDigestOptions is the
+// zero value.
+type VerifyDigestOptions struct {
+	// Policy judges the digest algorithm and sets the limits. Nil means
+	// policy.Standard.
+	Policy *policy.Policy
+}
+
+func (o *VerifyDigestOptions) policy() *policy.Policy {
+	if o == nil {
+		return nil
+	}
+	return o.Policy
+}
+
 // DigestResult describes a DigestedData that matched its content.
 type DigestResult struct {
 	ContentType asn1.ObjectIdentifier
-	Digest      crypto.Hash
+	Hash        crypto.Hash
 	Warnings    []policy.Decision
 }
 
 // VerifyDigest reads a DigestedData, writes its content to w and checks the
 // digest, which shows that the content was not damaged by accident and nothing
-// more. What has been written is unverified until the error is nil. A nil
-// policy is policy.Standard.
-func VerifyDigest(w io.Writer, msg io.Reader, p *policy.Policy) (*DigestResult, error) {
+// more. What has been written is unverified until the error is nil.
+func VerifyDigest(w io.Writer, msg io.Reader, opts *VerifyDigestOptions) (*DigestResult, error) {
 	if w == nil {
 		w = io.Discard
 	}
-	return verifyDigest(w, msg, nil, p)
+	return verifyDigest(w, msg, nil, opts.policy())
 }
 
 // VerifyDigestDetached is [VerifyDigest] for a message without its content.
-func VerifyDigestDetached(msg, content io.Reader, p *policy.Policy) (*DigestResult, error) {
-	return verifyDigest(io.Discard, msg, content, p)
+func VerifyDigestDetached(msg, content io.Reader, opts *VerifyDigestOptions) (*DigestResult, error) {
+	return verifyDigest(io.Discard, msg, content, opts.policy())
 }
 
 func verifyDigest(w io.Writer, msg, detached io.Reader, p *policy.Policy) (*DigestResult, error) {
@@ -372,7 +397,7 @@ func verifyDigest(w io.Writer, msg, detached io.Reader, p *policy.Policy) (*Dige
 	if err := decision.Err(); err != nil {
 		return nil, err
 	}
-	res := &DigestResult{ContentType: r.contentType, Digest: h}
+	res := &DigestResult{ContentType: r.contentType, Hash: h}
 	if decision.Verdict == policy.Flagged {
 		res.Warnings = []policy.Decision{decision}
 	}

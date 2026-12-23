@@ -22,8 +22,8 @@ import (
 type Outcome struct {
 	Indication    Indication
 	SubIndication SubIndication
-	// Error is a *VerifyError when Indication is not TotalPassed.
-	Error error
+	// Err is a *VerifyError when Indication is not TotalPassed.
+	Err error
 	// Level is the level the signature reaches: LevelNone without the signed
 	// certificate reference and what else the format asks of a baseline
 	// signature, and above LevelB only with time-stamps that passed.
@@ -187,7 +187,7 @@ func (c *examination) verdict(i int) error {
 		return nil
 	}
 	e := &VerifyError{i, c.out.Indication, c.out.SubIndication, c.err}
-	c.out.Error = e
+	c.out.Err = e
 	return e
 }
 
@@ -370,7 +370,7 @@ func (c *examination) timestamps() {
 				continue
 			}
 			if err := c.readStamp(s, c.proofFor(s)); err != nil {
-				s.result.Status, s.result.Error = Failed, err
+				s.result.Status, s.result.Err = Failed, err
 				continue
 			}
 			s.result.Status = Passed

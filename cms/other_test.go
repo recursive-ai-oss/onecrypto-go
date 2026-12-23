@@ -113,7 +113,7 @@ func TestCompressedData(t *testing.T) {
 	} {
 		p := policy.Standard()
 		set(&p.Limits)
-		if _, err := cms.Decompress(io.Discard, bytes.NewReader(bomb), p); !errors.Is(err, onecrypto.ErrLimit) {
+		if _, err := cms.Decompress(io.Discard, bytes.NewReader(bomb), &cms.DecompressOptions{Policy: p}); !errors.Is(err, onecrypto.ErrLimit) {
 			t.Error(name, err)
 		}
 	}
@@ -153,7 +153,7 @@ func TestDigestedData(t *testing.T) {
 		return out.Bytes(), err
 	}
 	for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
-		o := &cms.DigestOptions{Digest: h}
+		o := &cms.DigestOptions{Hash: h}
 		var streamed bytes.Buffer
 		if err := cms.Digest(&streamed, bytes.NewReader(content), o); err != nil {
 			t.Fatal(err)
@@ -176,7 +176,7 @@ func TestDigestedData(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res, err := cms.VerifyDigestDetached(bytes.NewReader(detached), bytes.NewReader(content), nil); err != nil || res.Digest != h {
+		if res, err := cms.VerifyDigestDetached(bytes.NewReader(detached), bytes.NewReader(content), nil); err != nil || res.Hash != h {
 			t.Error("detached:", err)
 		}
 		if _, err := cms.VerifyDigestDetached(bytes.NewReader(detached), bytes.NewReader(content[1:]), nil); !errors.Is(err, onecrypto.ErrTampered) {
@@ -186,7 +186,7 @@ func TestDigestedData(t *testing.T) {
 			t.Error("detached without content:", err)
 		}
 	}
-	if _, err := cms.DigestBytes(nil, &cms.DigestOptions{Digest: crypto.SHA1}); !errors.Is(err, onecrypto.ErrPolicy) {
+	if _, err := cms.DigestBytes(nil, &cms.DigestOptions{Hash: crypto.SHA1}); !errors.Is(err, onecrypto.ErrPolicy) {
 		t.Error("SHA-1:", err)
 	}
 }
@@ -308,8 +308,8 @@ func FuzzClearContent(f *testing.F) {
 	o := &cms.DecryptOptions{AllowUnauthenticated: true, Policy: p}
 	keys := []cms.RecipientKey{{KEK: testKEK}}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		cms.Decompress(io.Discard, bytes.NewReader(data), p)
-		cms.VerifyDigest(io.Discard, bytes.NewReader(data), p)
+		cms.Decompress(io.Discard, bytes.NewReader(data), &cms.DecompressOptions{Policy: p})
+		cms.VerifyDigest(io.Discard, bytes.NewReader(data), &cms.VerifyDigestOptions{Policy: p})
 		cms.VerifyAuthenticated(io.Discard, bytes.NewReader(data), keys, o)
 		cms.DecryptDataBytes(data, testKEK, o)
 	})
@@ -331,7 +331,7 @@ func ExampleDigest() {
 		panic(err)
 	}
 	res, err := cms.VerifyDigest(&content, &msg, nil)
-	fmt.Println(content.String(), res.Digest, err)
+	fmt.Println(content.String(), res.Hash, err)
 	// Output: Hello SHA-256 <nil>
 }
 

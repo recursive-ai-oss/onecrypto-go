@@ -11,6 +11,7 @@ import (
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 func TestBothCertificateForms(t *testing.T) {
@@ -83,7 +84,7 @@ func TestBrainpoolPKIXCertificate(t *testing.T) {
 		if err != nil {
 			t.Fatal(name, err)
 		}
-		if err := new(cms.Prepared).UnmarshalBinary(state); err != nil {
+		if _, err := cms.ParsePrepared(state, policy.Limits{}); err != nil {
 			t.Error(name, "state:", err)
 		}
 		signed, err := cms.SignBytes(got, []cms.Signer{signer}, nil)

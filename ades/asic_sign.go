@@ -318,7 +318,7 @@ func (a *ASiC) contentOf(file string) ([]byte, error) {
 		if !isManifestName(f.Name, "ASiCManifest") {
 			continue
 		}
-		m, err := ParseASiCManifest(f.Data)
+		m, err := ParseASiCManifest(f.Data, xmldsig.Limits{})
 		if err != nil || m.Signature != file {
 			continue
 		}
@@ -364,7 +364,7 @@ func (a *ASiC) Archive(ctx context.Context, opts *AugmentOptions) error {
 	next.Files = slices.Clone(a.Files)
 	previous := ""
 	if data, ok := next.File(latestArchive); ok {
-		m, err := ParseASiCManifest(data)
+		m, err := ParseASiCManifest(data, xmldsig.Limits{})
 		if err != nil {
 			return err
 		}

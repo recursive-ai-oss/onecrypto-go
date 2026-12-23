@@ -164,7 +164,7 @@ func Verify(response []byte, request *Request, o *VerifyOptions) (*Report, error
 	if request == nil {
 		return nil, errs.New(errs.ErrFormat, "tsp: no request to verify against")
 	}
-	parsed, err := ParseResponse(response)
+	parsed, err := ParseResponse(response, policy.Limits{})
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +201,7 @@ func VerifyTokenDigest(token []byte, h crypto.Hash, digest []byte, o *VerifyOpti
 }
 
 func verifyToken(token []byte, o *VerifyOptions, over func(*Info) bool) (*Report, error) {
-	parsed, err := ParseResponse(token)
+	parsed, err := ParseResponse(token, policy.Limits{})
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +272,7 @@ func verify(parsed *Response, request *Request, over func(*Info) bool, o *Verify
 	case request.Nonce != nil && (info.Nonce == nil || info.Nonce.Cmp(request.Nonce) != 0):
 		r.add(RuleNonce, errs.ErrTampered, "RFC 3161 2.4.2", "the nonce is not echoed")
 	}
-	if request != nil && request.Policy != nil && !request.Policy.Equal(info.Policy) {
+	if request != nil && request.TSAPolicy != nil && !request.TSAPolicy.Equal(info.TSAPolicy) {
 		r.add(RulePolicyID, errs.ErrPolicy, "RFC 3161 2.4.2", "not the policy asked for")
 	}
 

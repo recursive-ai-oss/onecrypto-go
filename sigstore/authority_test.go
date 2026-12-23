@@ -61,7 +61,7 @@ func TestListedTimestampCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authority := &tsp.Authority{Certificate: other, Signer: otherKey, Policy: asn1.ObjectIdentifier{1, 2, 3}}
+	authority := &tsp.Authority{Certificate: other, Key: otherKey, TSAPolicy: asn1.ObjectIdentifier{1, 2, 3}}
 	response, err := authority.Respond(request.Raw, now)
 	if err != nil {
 		t.Fatal(err)

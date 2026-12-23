@@ -270,7 +270,7 @@ func ExampleNewASiCManifest() {
 	files := []ades.ASiCFile{{Name: "invoice.txt", Data: []byte("an invoice")}}
 	manifest, err := ades.NewASiCManifest("META-INF/signature001.p7s", "application/pkcs7-signature", files, 0, "")
 	check(err)
-	m, err := ades.ParseASiCManifest(manifest)
+	m, err := ades.ParseASiCManifest(manifest, xmldsig.Limits{})
 	check(err)
 	fmt.Println(m.Signature, m.Objects[0].Name)
 	// Output:

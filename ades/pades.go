@@ -129,7 +129,7 @@ func (r *PAdESResult) ValidationData() (PDFStore, error) {
 		}
 	}
 	for i, c := range r.exams {
-		if e := r.Signatures[i].Error; e != nil {
+		if e := r.Signatures[i].Err; e != nil {
 			return PDFStore{}, e
 		}
 		// A budget of this call: a result may be read from several goroutines.
@@ -376,14 +376,14 @@ func (d *pdfDocument) examineTimestamp(i int, result *PAdESSignature) (*examinat
 		// The process asked for does not use time-stamps; this one is what
 		// is being verified.
 		if err := c.readStamp(own, c.proofFor(own)); err != nil {
-			own.result.Status, own.result.Error = Failed, err
+			own.result.Status, own.result.Err = Failed, err
 		} else {
 			own.result.Status = Passed
 		}
 	}
 	c.out.Timestamps = []*Timestamp{own.result}
 	c.out.Certificate = own.result.Certificate
-	if err := own.result.Error; err != nil {
+	if err := own.result.Err; err != nil {
 		switch {
 		case errors.Is(err, errs.ErrTampered):
 			c.fail(TotalFailed, HashFailure, err)

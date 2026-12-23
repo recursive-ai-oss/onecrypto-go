@@ -42,7 +42,7 @@ func stampedOctets(octets func() ([]byte, error)) stamped {
 
 // tokenHash returns the hash function of the imprint of a token.
 func tokenHash(sd *cms.SignedData) (crypto.Hash, error) {
-	info, err := tsp.ParseInfo(sd.Content)
+	info, err := tsp.ParseInfo(sd.Content, policy.Limits{})
 	if err != nil {
 		return 0, err
 	}

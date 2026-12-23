@@ -134,8 +134,8 @@ func TestEd448(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var restored cms.Prepared
-	if err := restored.UnmarshalBinary(state); err != nil {
+	restored, err := cms.ParsePrepared(state, policy.Limits{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	tbs := restored.ToBeSigned()[0]

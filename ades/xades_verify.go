@@ -54,8 +54,8 @@ type Timestamp struct {
 	// its authority is trusted and not known to be revoked. Only then is Time
 	// proof of anything.
 	Status Check
-	// Error says why Status is Failed.
-	Error error
+	// Err says why Status is Failed.
+	Err error
 	// Warnings lists weak or deprecated algorithms that the policy flags but
 	// accepts in the hash index of an archive time-stamp, such as SHA-1. They
 	// do not change Status.
@@ -357,8 +357,8 @@ func (c *xadesExam) integrity() {
 	}
 	c.out.Integrity = Failed
 	var e *xmldsig.Error
-	if !errors.As(s.Error, &e) {
-		c.fail(TotalFailed, FormatFailure, s.Error)
+	if !errors.As(s.Err, &e) {
+		c.fail(TotalFailed, FormatFailure, s.Err)
 		return
 	}
 	if e.Rule != "manifest" {
@@ -366,7 +366,7 @@ func (c *xadesExam) integrity() {
 		if e.Reference >= 0 && e.Reference < len(s.References) {
 			r = s.References[e.Reference]
 		}
-		c.failed(e.Rule, r, s.Error)
+		c.failed(e.Rule, r, s.Err)
 		return
 	}
 	// Each entry that failed counts, so that one that could not be read does
@@ -374,8 +374,8 @@ func (c *xadesExam) integrity() {
 	for _, m := range s.Manifests {
 		for _, r := range m.References {
 			var entry *xmldsig.Error
-			if errors.As(r.Error, &entry) {
-				c.failed(entry.Rule, r, r.Error)
+			if errors.As(r.Err, &entry) {
+				c.failed(entry.Rule, r, r.Err)
 			}
 		}
 	}

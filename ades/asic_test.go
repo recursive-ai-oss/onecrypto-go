@@ -14,6 +14,7 @@ import (
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/ades"
 	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/xmldsig"
 )
 
 var twoFiles = []ades.ASiCFile{{Name: "a.txt", Data: []byte("first")}, {Name: "docs/b.txt", Data: []byte("second")}}
@@ -262,7 +263,7 @@ func TestASiCArchiveTokenNotListed(t *testing.T) {
 			t.Fatal(listed, res.ArchiveTimestamps)
 		}
 		if got := res.ArchiveTimestamps[1].Status == ades.Passed; got != listed {
-			t.Error("token listed:", listed, "passed:", got, res.ArchiveTimestamps[1].Error)
+			t.Error("token listed:", listed, "passed:", got, res.ArchiveTimestamps[1].Err)
 		}
 	}
 }
@@ -275,7 +276,7 @@ func TestASiCManifestRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := ades.ParseASiCManifest(good)
+	m, err := ades.ParseASiCManifest(good, xmldsig.Limits{})
 	if err != nil || len(m.Objects) != 2 || !m.Objects[0].Rootfile {
 		t.Fatal(err)
 	}
@@ -286,7 +287,7 @@ func TestASiCManifestRefusals(t *testing.T) {
 		"truncated": {"</asic:ASiCManifest>", ""},
 	} {
 		bad := bytes.Replace(good, []byte(c[0]), []byte(c[1]), 1)
-		if _, err := ades.ParseASiCManifest(bad); !errors.Is(err, onecrypto.ErrFormat) {
+		if _, err := ades.ParseASiCManifest(bad, xmldsig.Limits{}); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Error(name, err)
 		}
 	}

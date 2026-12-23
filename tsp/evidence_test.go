@@ -61,7 +61,7 @@ func stamp(t *testing.T, usage x509.KeyUsage) (*pkix.Identity, *pkix.Certificate
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := (&tsp.Authority{Certificate: x, Signer: k, Policy: policyID}).Respond(q.Raw, now.AddDate(0, 0, -1))
+	response, err := (&tsp.Authority{Certificate: x, Key: k, TSAPolicy: policyID}).Respond(q.Raw, now.AddDate(0, 0, -1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func stamp(t *testing.T, usage x509.KeyUsage) (*pkix.Identity, *pkix.Certificate
 
 func TestTokenIsOverTheData(t *testing.T) {
 	ca, _, response, _ := stamp(t, x509.KeyUsageDigitalSignature)
-	parsed, err := tsp.ParseResponse(response)
+	parsed, err := tsp.ParseResponse(response, policy.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestRevocationInTheToken(t *testing.T) {
 		return l
 	}
 	revoked := list(now.Add(-time.Minute), pkix.RevocationEntry{SerialNumber: c.SerialNumber, RevocationDate: now.Add(-48 * time.Hour), Reason: pkix.ReasonKeyCompromise, HasReason: true})
-	parsed, err := tsp.ParseResponse(response)
+	parsed, err := tsp.ParseResponse(response, policy.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -116,7 +116,7 @@ func TestSignDigest(t *testing.T) {
 	}
 	s := identities()["p256"].signer()
 	bare, other := s, s
-	bare.NoSignedAttributes, other.Digest = true, crypto.SHA512
+	bare.NoSignedAttributes, other.Hash = true, crypto.SHA512
 	for name, c := range map[string]struct {
 		h      crypto.Hash
 		digest []byte

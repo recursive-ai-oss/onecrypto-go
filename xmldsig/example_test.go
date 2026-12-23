@@ -130,9 +130,9 @@ func ExamplePrepare() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	h := prepared.Hash().New()
-	h.Write(prepared.SignedInfo())
-	value, err := key.Sign(rand.Reader, h.Sum(nil), prepared.Hash())
+	h := prepared.SignerOpts().HashFunc().New()
+	h.Write(prepared.ToSign())
+	value, err := key.Sign(rand.Reader, h.Sum(nil), prepared.SignerOpts())
 	if err != nil {
 		log.Fatal(err)
 	}

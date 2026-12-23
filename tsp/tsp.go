@@ -78,11 +78,21 @@ func oidOfHash(h crypto.Hash) (asn1.ObjectIdentifier, bool) {
 func malformed(what string) error { return errs.New(errs.ErrFormat, "tsp: malformed "+what) }
 
 // decode reads one element, a private copy of which the result aliases.
-func decode(data []byte, max int, what string) (der.Element, error) {
+func decode(data []byte, max int, limits policy.Limits, what string) (der.Element, error) {
+	if limits.MaxMessageOverhead > 0 {
+		max = limits.MaxMessageOverhead
+	}
+	opts := decoding
+	if limits.MaxDepth > 0 {
+		opts.MaxDepth = limits.MaxDepth
+	}
+	if limits.MaxElements > 0 {
+		opts.MaxElements = limits.MaxElements
+	}
 	if len(data) > max {
 		return der.Element{}, errs.New(errs.ErrLimit, "tsp: "+what+" too large")
 	}
-	e, err := decoding.Decode(bytes.Clone(data))
+	e, err := opts.Decode(bytes.Clone(data))
 	if err != nil {
 		return der.Element{}, errs.Wrap(errs.ErrFormat, "tsp: malformed "+what, err)
 	}
@@ -117,8 +127,8 @@ type Request struct {
 	Raw           []byte
 	HashAlgorithm pkix.AlgorithmIdentifier
 	Digest        []byte
-	// Policy and Nonce are nil when absent.
-	Policy     asn1.ObjectIdentifier
+	// TSAPolicy and Nonce are nil when absent.
+	TSAPolicy  asn1.ObjectIdentifier
 	Nonce      *big.Int
 	CertReq    bool
 	Extensions pkix.Extensions
@@ -133,7 +143,7 @@ func (r *Request) Hash() crypto.Hash { return hashOf(r.HashAlgorithm) }
 // RequestOptions adjusts a request. The zero value asks for the authority's
 // certificate and sends a random nonce.
 type RequestOptions struct {
-	Policy asn1.ObjectIdentifier
+	TSAPolicy asn1.ObjectIdentifier
 	// Nonce replaces the random nonce; NoNonce sends none, after which a
 	// replayed token cannot be told from a fresh one.
 	Nonce          *big.Int
@@ -176,8 +186,8 @@ func NewRequest(h crypto.Hash, digest []byte, o *RequestOptions) (*Request, erro
 			})
 			b.OctetString(digest)
 		})
-		if opts.Policy != nil {
-			b.OID(opts.Policy)
+		if opts.TSAPolicy != nil {
+			b.OID(opts.TSAPolicy)
 		}
 		if nonce != nil {
 			b.BigInt(nonce)
@@ -190,7 +200,7 @@ func NewRequest(h crypto.Hash, digest []byte, o *RequestOptions) (*Request, erro
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrFormat, "tsp: request", err)
 	}
-	return ParseRequest(raw)
+	return ParseRequest(raw, policy.Limits{})
 }
 
 func imprintOf(e der.Element) (pkix.AlgorithmIdentifier, []byte, error) {
@@ -210,9 +220,12 @@ func imprintOf(e der.Element) (pkix.AlgorithmIdentifier, []byte, error) {
 }
 
 // ParseRequest reads a request of at most 64 KiB.
-func ParseRequest(data []byte) (*Request, error) {
+//
+// A zero field of limits means the default of this package; MaxMessageOverhead
+// bounds the size of the input.
+func ParseRequest(data []byte, limits policy.Limits) (*Request, error) {
 	const what = "time-stamp request"
-	e, err := decode(data, maxRequestSize, what)
+	e, err := decode(data, maxRequestSize, limits, what)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +242,7 @@ func ParseRequest(data []byte) (*Request, error) {
 	}
 	f = f[2:]
 	if len(f) > 0 && f[0].IsUniversal(der.TagOID) {
-		if r.Policy, err = f[0].OID(); err != nil {
+		if r.TSAPolicy, err = f[0].OID(); err != nil {
 			return nil, malformed(what)
 		}
 		f = f[1:]
@@ -365,9 +378,12 @@ type Response struct {
 
 // ParseResponse reads a response of at most 1 MiB. A bare token is accepted
 // and marked.
-func ParseResponse(data []byte) (*Response, error) {
+//
+// A zero field of limits means the default of this package; MaxMessageOverhead
+// bounds the size of the input.
+func ParseResponse(data []byte, limits policy.Limits) (*Response, error) {
 	const what = "time-stamp response"
-	e, err := decode(data, maxResponseSize, what)
+	e, err := decode(data, maxResponseSize, limits, what)
 	if err != nil {
 		return nil, err
 	}
@@ -441,7 +457,7 @@ func tokenInfo(token []byte) (*Info, error) {
 	if !sd.ContentType.Equal(OIDTSTInfo) || sd.Content == nil {
 		return nil, malformed("token: it does not carry a TSTInfo")
 	}
-	return ParseInfo(sd.Content)
+	return ParseInfo(sd.Content, policy.Limits{})
 }
 
 // Accuracy bounds how far the time of a token may be from the true time.
@@ -458,7 +474,7 @@ func (a Accuracy) Duration() time.Duration {
 type Info struct {
 	// Raw is the structure as received, which the signature covers.
 	Raw           []byte
-	Policy        asn1.ObjectIdentifier
+	TSAPolicy     asn1.ObjectIdentifier
 	HashAlgorithm pkix.AlgorithmIdentifier
 	Digest        []byte
 	SerialNumber  *big.Int
@@ -475,9 +491,12 @@ type Info struct {
 func (i *Info) Hash() crypto.Hash { return hashOf(i.HashAlgorithm) }
 
 // ParseInfo reads a TSTInfo.
-func ParseInfo(data []byte) (*Info, error) {
+//
+// A zero field of limits means the default of this package; MaxMessageOverhead
+// bounds the size of the input.
+func ParseInfo(data []byte, limits policy.Limits) (*Info, error) {
 	const what = "TSTInfo"
-	e, err := decode(data, maxResponseSize, what)
+	e, err := decode(data, maxResponseSize, limits, what)
 	if err != nil {
 		return nil, err
 	}
@@ -492,7 +511,7 @@ func ParseInfo(data []byte) (*Info, error) {
 	if !f[1].IsUniversal(der.TagOID) {
 		return nil, malformed(what)
 	}
-	if r.Policy, err = f[1].OID(); err != nil {
+	if r.TSAPolicy, err = f[1].OID(); err != nil {
 		return nil, malformed(what)
 	}
 	if r.HashAlgorithm, r.Digest, err = imprintOf(f[2]); err != nil {
