@@ -110,7 +110,7 @@ func signatureValue(key *packet.PublicKey, s *packet.Signature, signer crypto.Si
 
 // setSignatureValue encodes the answer of a crypto.Signer in s.
 func setSignatureValue(key *packet.PublicKey, s *packet.Signature, value []byte) error {
-	bad := errs.New(errs.ErrTampered, "openpgp: the signature value is not one of the key")
+	bad := func() error { return errs.New(errs.ErrTampered, "openpgp: the signature value is not one of the key") }
 	s.MPIs, s.Raw = nil, nil
 	switch key.Algorithm {
 	case packet.RSA, packet.RSASignOnly:
@@ -118,12 +118,12 @@ func setSignatureValue(key *packet.PublicKey, s *packet.Signature, value []byte)
 	case packet.ECDSA:
 		var rs struct{ R, S *big.Int }
 		if rest, err := asn1.Unmarshal(value, &rs); err != nil || len(rest) != 0 || rs.R.Sign() <= 0 || rs.S.Sign() <= 0 {
-			return bad
+			return bad()
 		}
 		s.MPIs = []packet.MPI{newMPI(rs.R.Bytes()), newMPI(rs.S.Bytes())}
 	case packet.EdDSALegacy:
 		if len(value) != ed25519.SignatureSize {
-			return bad
+			return bad()
 		}
 		s.MPIs = []packet.MPI{newMPI(value[:32]), newMPI(value[32:])}
 	case packet.Ed25519, packet.Ed448, packet.MLDSA65Ed25519, packet.MLDSA87Ed448, packet.SLHDSASHAKE128s,
@@ -388,7 +388,9 @@ func (s *signing) digest(sig *packet.Signature) (hash.Hash, error) {
 
 // sign completes sig, whose digest state holds the signed data, and verifies
 // the result under the public key before it is used: a fault or a signer that
-// answers wrongly must not release anything.
+// answers wrongly must not release anything. The standard library's own
+// in-memory keys are its answer already, so for those only the key's use is
+// judged.
 func (s *signing) sign(o *SignOptions, sig *packet.Signature, h hash.Hash, digest []byte) error {
 	var message []byte
 	if r, ok := h.(*recorder); ok {
@@ -396,6 +398,11 @@ func (s *signing) sign(o *SignOptions, sig *packet.Signature, h hash.Hash, diges
 	}
 	sig.HashPrefix = [2]byte{digest[0], digest[1]}
 	if err := signatureValue(s.key.Public, sig, s.signer, message, digest, o.Rand); err != nil {
+		return err
+	}
+	switch s.signer.(type) {
+	case ed25519.PrivateKey, *ecdsa.PrivateKey, *rsa.PrivateKey:
+		_, _, err := checkUse(s.key.Public, sig, o.Policy, o.Time)
 		return err
 	}
 	return checkPrefix(s.key.Public, sig, digest, o.Policy, o.Time)

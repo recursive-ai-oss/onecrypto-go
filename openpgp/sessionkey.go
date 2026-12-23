@@ -260,14 +260,14 @@ func hkdfRecipient(alg packet.PublicKeyAlgorithm, ephemeral, recipient, shared [
 // octets: X25519 ignores the top bit of one, so two encodings of a point can
 // get different stand-ins.
 func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher packet.CipherAlgorithm) (out candidate, encrypted []byte, err error) {
-	bad := malformed("public-key session key")
+	bad := func() error { return malformed("public-key session key") }
 	v3 := p.Version == 3
 	encrypted = p.Fields
 	switch p.Algorithm {
 	case packet.RSA, packet.RSAEncryptOnly:
 		m, rest, err := packet.ParseMPIs(p.Fields, 1, policy.Limits{})
 		if err != nil || len(rest) != 0 {
-			return out, nil, bad
+			return out, nil, bad()
 		}
 		pub, err := publicKey(k.Public)
 		if err != nil {
@@ -281,7 +281,7 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		// integer.
 		c := leftPad(packet.NewMPI(m[0].Bytes).Bytes, r.Size())
 		if c == nil {
-			return out, nil, bad
+			return out, nil, bad()
 		}
 		encrypted = c
 		// RFC 8017 7.2.2: a value not below the modulus is no ciphertext.
@@ -293,7 +293,7 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 	case packet.ECDH:
 		m, rest, err := packet.ParseMPIs(p.Fields, 1, policy.Limits{})
 		if err != nil || len(rest) < 1 || int(rest[0]) != len(rest)-1 || ops.agreer == nil {
-			return out, nil, bad
+			return out, nil, bad()
 		}
 		point := m[0].Bytes
 		// The native curves put 0x40 before the point; LibrePGP may leave it
@@ -301,7 +301,7 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		switch {
 		case slices.Equal(k.Public.Curve, oidCurve25519):
 			if len(point) != 33 || point[0] != 0x40 {
-				return out, nil, bad
+				return out, nil, bad()
 			}
 			point = point[1:]
 		case slices.Equal(k.Public.Curve, oidX448):
@@ -333,14 +333,14 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		}
 		f := p.Fields
 		if len(f) < size+1 || int(f[size]) != len(f)-size-1 || ops.agreer == nil {
-			return out, nil, bad
+			return out, nil, bad()
 		}
 		ephemeral, wrapped := f[:size], f[size+1:]
 		c := dataCipher
 		if v3 {
 			// The cipher octet is in the clear, and always AES.
 			if len(wrapped) < 1 {
-				return out, nil, bad
+				return out, nil, bad()
 			}
 			c, wrapped = packet.CipherAlgorithm(wrapped[0]), wrapped[1:]
 		}
@@ -364,16 +364,16 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		n := size + params.CiphertextSize()
 		f := p.Fields
 		if len(f) < n+1 || int(f[n]) != len(f)-n-1 {
-			return out, nil, bad
+			return out, nil, bad()
 		}
 		ephemeral, ciphertext, wrapped := f[:size], f[size:n], f[n+1:]
 		c := dataCipher
 		if v3 {
 			if len(wrapped) < 1 {
-				return out, nil, bad
+				return out, nil, bad()
 			}
 			if c, wrapped = packet.CipherAlgorithm(wrapped[0]), wrapped[1:]; c < packet.AES128 || c > packet.AES256 {
-				return out, nil, bad
+				return out, nil, bad()
 			}
 		}
 		shared, err := ops.kem.ecc.SharedSecret(ephemeral)
@@ -384,7 +384,7 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		// ML-KEM rejects a bad ciphertext implicitly; only its length fails.
 		quantum, err := ops.kem.pq.Decapsulate(ciphertext)
 		if err != nil {
-			return out, nil, bad
+			return out, nil, bad()
 		}
 		defer clear(quantum)
 		kek := compositeKEK(p.Algorithm, quantum, shared, ephemeral, ops.kem.point)
@@ -397,16 +397,16 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		}
 		m, rest, err := packet.ParseMPIs(p.Fields, 1, policy.Limits{})
 		if err != nil || len(rest) < 4 {
-			return out, nil, bad
+			return out, nil, bad()
 		}
 		size := ops.kem.pq.Parameters().CiphertextSize()
 		if len(rest) < 4+size+2 || rest[0] != 0 || rest[1] != 0 || int(rest[2])<<8|int(rest[3]) != size {
-			return out, nil, bad
+			return out, nil, bad()
 		}
 		ciphertext, tail := rest[4:4+size], rest[4+size:]
 		c, wrapped := packet.CipherAlgorithm(tail[0]), tail[2:]
 		if c < packet.AES128 || c > packet.AES256 || int(tail[1]) != len(wrapped) {
-			return out, nil, bad
+			return out, nil, bad()
 		}
 		curve := kyberCurve(k.Public.Curve)
 		ephemeral := nativePoint(curve, m[0].Bytes)
@@ -419,7 +419,7 @@ func openPKESK(p *packet.PublicKeySessionKey, k *Key, ops privateOps, dataCipher
 		defer clear(shared)
 		quantum, err := ops.kem.pq.Decapsulate(ciphertext)
 		if err != nil {
-			return out, nil, bad
+			return out, nil, bad()
 		}
 		defer clear(quantum)
 		kek := kyberKEK(curve, shared, ephemeral, ops.kem.point, quantum, ciphertext, c, k.Fingerprint())

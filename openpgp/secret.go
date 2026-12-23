@@ -75,14 +75,11 @@ func (u *unlocker) private(k *Key) (any, error) {
 	return r.key, r.err
 }
 
-// parseKept is parsePrivate, kept between calls for an RSA key held
-// unprotected. A locked key is built, and dropped, by each call that opens it.
+// parseKept is parsePrivate, kept between calls for a key held unprotected. A
+// locked key is built, and dropped, by each call that opens it.
 func parseKept(k *Key, fields []byte) (any, error) {
-	switch k.Public.Algorithm {
-	case packet.RSA, packet.RSASignOnly, packet.RSAEncryptOnly:
-		if k.memo != nil && k.Secret.Protection.Usage == 0 {
-			return k.memo.rsaPrivate(k.Public, fields)
-		}
+	if k.memo != nil && k.Secret.Protection.Usage == 0 {
+		return k.memo.privateKey(k.Public, fields)
 	}
 	return parsePrivate(k.Public, fields)
 }
