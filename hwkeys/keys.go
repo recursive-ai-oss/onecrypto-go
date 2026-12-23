@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
+	"errors"
 	"io"
 
 	"recursiveai.org/go/onecrypto/brainpool"
@@ -16,7 +17,8 @@ import (
 )
 
 // Key is a private key on a token: an [RSAKey], an [ECKey] or an [EdKey]. It
-// is a crypto.Signer, and usable until its session is closed.
+// is a crypto.Signer, and usable until its session is closed or the user logs
+// out: see [Session.Logout].
 type Key interface {
 	crypto.Signer
 	// Info returns what the token says about the key.
@@ -32,8 +34,9 @@ type keyBase struct {
 	object  uint64
 	info    KeyInfo
 	public  crypto.PublicKey
-	// destroyed is guarded by the module's lock.
-	destroyed bool
+	// ended is set once the key is destroyed or the token no longer knows it.
+	// It is guarded by the module's lock.
+	ended bool
 }
 
 func (k *keyBase) base() *keyBase { return k }
@@ -57,20 +60,34 @@ func (k *keyBase) GoString() string { return k.String() }
 // use runs f with the module locked, the session open and the key in place.
 func (k *keyBase) use(f func(*pkcs11.Lib) error) error {
 	return k.session.use(func(l *pkcs11.Lib) error {
-		if k.destroyed {
-			return fail(ReasonKey, "the key was destroyed")
+		if k.ended {
+			return errKeyEnded
+		}
+		// The token is asked for the key before anything is sent to it: it
+		// ends keys on a logout, in any session, and not every operation has a
+		// step of its own that would tell.
+		if _, _, err := l.GetAttribute(k.session.handle, k.object, pkcs11.CKAClass); err != nil {
+			var p *pkcs11.Error
+			if errors.As(err, &p) && p.Lie == "" &&
+				(p.RV == pkcs11.CKRObjectHandleInvalid || p.RV == pkcs11.CKRKeyHandleInvalid) {
+				k.ended = true
+				return errKeyEnded
+			}
+			return err
 		}
 		return f(l)
 	})
 }
 
+var errKeyEnded = &Error{Reason: Closed, Err: errors.New("the key was destroyed, or the token ended it at a logout")}
+
 // allowed is called with the module locked.
 func (k *keyBase) allowed(usage bool, mechanism uint64) error {
 	if !usage {
-		return fail(ReasonKey, "the key is not allowed this operation")
+		return fail(NotAllowed, "the key may not be used for it")
 	}
 	if !k.session.offers(mechanism) {
-		return fail(ReasonMechanism, "the token does not offer the mechanism for this")
+		return fail(Algorithm, "the token does not offer the mechanism for this")
 	}
 	return nil
 }
@@ -108,7 +125,7 @@ func (k *keyBase) signWith(m pkcs11.Mechanism, data []byte, size int) ([]byte, e
 	return nil, err
 }
 
-var errBadSignature = &Error{Reason: ReasonBadSignature}
+var errBadSignature = &Error{Reason: BadSignature}
 
 // checked releases sig only if it verifies under the public key, or if it
 // cannot be checked and the session allows that.
@@ -117,7 +134,7 @@ func (k *keyBase) checked(input, sig []byte, opts crypto.SignerOpts) ([]byte, er
 		if k.session.opts.AllowUncheckedSignatures {
 			return sig, nil
 		}
-		return nil, fail(ReasonMechanism, "a signature of so small a key cannot be checked")
+		return nil, fail(Algorithm, "a signature of so small a key cannot be checked")
 	}
 	if !sigcheck.Verify(k.public, input, sig, opts) {
 		return nil, errBadSignature
@@ -144,7 +161,7 @@ var hashes = map[crypto.Hash]hashMechanism{
 		"\x30\x51\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x03\x05\x00\x04\x40"},
 }
 
-func unsupported(what string) error { return unattempted(fail(ReasonMechanism, what)) }
+func unsupported(what string) error { return unattempted(fail(Algorithm, what)) }
 
 // RSAKey is an RSA key on a token: a crypto.Signer and a crypto.Decrypter.
 type RSAKey struct {
@@ -312,7 +329,7 @@ func (k *ECKey) SharedSecret(peer []byte) ([]byte, error) {
 			return err
 		}
 		if len(v) != n {
-			return fail(ReasonDevice, "a shared secret of the wrong length")
+			return fail(Device, "a shared secret of the wrong length")
 		}
 		secret = v
 		return nil

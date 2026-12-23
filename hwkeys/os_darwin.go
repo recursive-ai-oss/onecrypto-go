@@ -14,13 +14,38 @@ import (
 	"recursiveai.org/go/onecrypto/hwkeys/internal/seckey"
 )
 
-func findOSKey(cert *x509.Certificate, o *OSKeyOptions) (OSKey, error) {
+func checkDarwinOptions(o *OSKeyOptions) error {
 	if o.LocalMachine || o.Store != "" || o.Provider != "" {
-		return nil, unsupportedOS("certificate stores and providers are a Windows notion")
+		return unsupportedOS("certificate stores and providers are a Windows notion")
 	}
 	// A relative name would be looked for among the user's own keychains.
 	if o.Keychain != "" && (!filepath.IsAbs(o.Keychain) || strings.ContainsRune(o.Keychain, 0)) {
-		return nil, fail(ReasonToken, "a keychain is named by an absolute path")
+		return fail(Argument, "a keychain is named by an absolute path")
+	}
+	return nil
+}
+
+func osCertificates(o *OSKeyOptions) ([][]byte, error) {
+	if err := checkDarwinOptions(o); err != nil {
+		return nil, err
+	}
+	var raw [][]byte
+	err := seckey.Run(false, func() (err error) {
+		raw, err = seckey.ListCertificates(o.Keychain, maxObjects, maxTotal)
+		return err
+	})
+	if errors.Is(err, seckey.ErrTooMany) {
+		return nil, fail(Limit, "the keychains hold more than is read")
+	}
+	if err != nil {
+		return nil, darwinError(err)
+	}
+	return raw, nil
+}
+
+func findOSKey(cert *x509.Certificate, o *OSKeyOptions) (OSKey, error) {
+	if err := checkDarwinOptions(o); err != nil {
+		return nil, err
 	}
 	var ref seckey.Ref
 	err := seckey.Run(o.AllowPrompt, func() (err error) {
@@ -119,28 +144,27 @@ func (b *secBackend) close() {
 var darwinStatus = map[int32]struct {
 	name   string
 	reason Reason
-	cause  error
 }{
-	-25300: {"errSecItemNotFound", ReasonKey, ErrKeyNotFound},
-	-25308: {"errSecInteractionNotAllowed", ReasonPIN, ErrPromptRequired},
-	-25293: {"errSecAuthFailed", ReasonPIN, nil},
-	-128:   {"errSecUserCanceled", ReasonPIN, nil},
-	-25294: {"errSecNoSuchKeychain", ReasonToken, nil},
-	-25295: {"errSecInvalidKeychain", ReasonToken, nil},
-	-4:     {"errSecUnimplemented", ReasonMechanism, nil},
-	-50:    {"errSecParam", ReasonMechanism, nil},
+	-25300: {"errSecItemNotFound", KeyNotFound},
+	-25308: {"errSecInteractionNotAllowed", PromptRequired},
+	-25293: {"errSecAuthFailed", BadPIN},
+	-128:   {"errSecUserCanceled", Cancelled},
+	-25294: {"errSecNoSuchKeychain", TokenAbsent},
+	-25295: {"errSecInvalidKeychain", TokenAbsent},
+	-4:     {"errSecUnimplemented", Algorithm},
+	-50:    {"errSecParam", Algorithm},
 }
 
 // darwinError turns an error of the call layer into an *Error.
 func darwinError(err error) error {
 	var c *seckey.Error
 	if !errors.As(err, &c) {
-		return &Error{Reason: ReasonModule, detail: "the system libraries cannot be used", cause: err}
+		return &Error{Reason: Unavailable, Err: fmt.Errorf("the system libraries cannot be used: %w", err)}
 	}
 	s, known := darwinStatus[c.Status]
 	if !known {
-		return &Error{Reason: ReasonDevice, Function: c.Function, Code: uint64(uint32(c.Status)),
-			detail: fmt.Sprintf("status %d", c.Status)}
+		return &Error{Reason: Device, Function: c.Function, Code: uint64(uint32(c.Status)),
+			Err: fmt.Errorf("status %d", c.Status)}
 	}
-	return &Error{Reason: s.reason, Function: c.Function, Code: uint64(uint32(c.Status)), detail: s.name, cause: s.cause}
+	return &Error{Reason: s.reason, Function: c.Function, Code: uint64(uint32(c.Status)), Err: errors.New(s.name)}
 }

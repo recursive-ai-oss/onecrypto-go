@@ -64,7 +64,7 @@ func talk(path string, use func(*hwkeys.Session) error) error {
 }
 
 func talkWith(path string, opts *hwkeys.SessionOptions, use func(*hwkeys.Session) error) error {
-	m, err := hwkeys.Load(path)
+	m, err := hwkeys.LoadModule(path)
 	if err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func talkWith(path string, opts *hwkeys.SessionOptions, use func(*hwkeys.Session
 	if _, err := m.Info(); err != nil {
 		return err
 	}
-	slot, err := m.Token("liar")
+	slot, err := m.FindSlot("liar")
 	if err != nil {
 		return err
 	}
@@ -123,37 +123,37 @@ func TestLyingModule(t *testing.T) {
 		use    func(*hwkeys.Session) error
 		reason hwkeys.Reason
 	}{
-		{"initialize-fails", rsaSign, hwkeys.ReasonModule},
-		{"version-unknown", rsaSign, hwkeys.ReasonModule},
-		{"no-list", rsaSign, hwkeys.ReasonModule},
-		{"slot-count-huge", rsaSign, hwkeys.ReasonLimit},
-		{"slot-count-grows", rsaSign, hwkeys.ReasonDevice},
-		{"slot-list-always-small", rsaSign, hwkeys.ReasonDevice},
-		{"mechanism-count-huge", rsaSign, hwkeys.ReasonLimit},
-		{"no-session-handle", rsaSign, hwkeys.ReasonDevice},
-		{"pin-locked", rsaSign, hwkeys.ReasonPINLocked},
-		{"find-count-huge", rsaSign, hwkeys.ReasonDevice},
-		{"find-never-ends", rsaSign, hwkeys.ReasonLimit},
-		{"no-object-handle", rsaSign, hwkeys.ReasonDevice},
-		{"attribute-huge", rsaSign, hwkeys.ReasonLimit},
-		{"label-large", func(s *hwkeys.Session) error { _, err := s.Keys(hwkeys.Query{}); return err }, hwkeys.ReasonLimit},
-		{"attribute-grows", rsaSign, hwkeys.ReasonDevice},
-		{"modulus-hidden", rsaSign, hwkeys.ReasonKey},
-		{"function-missing", rsaSign, hwkeys.ReasonDevice},
-		{"vendor-code", rsaSign, hwkeys.ReasonDevice},
-		{"too-small", rsaSign, hwkeys.ReasonDevice},
-		{"output-huge", rsaSign, hwkeys.ReasonDevice},
-		{"output-longer", rsaSign, hwkeys.ReasonDevice},
-		{"output-short", rsaSign, hwkeys.ReasonBadSignature},
-		{"output-empty", rsaSign, hwkeys.ReasonBadSignature},
-		{"output-long", rsaSign, hwkeys.ReasonBadSignature},
-		{"output-long", ec, hwkeys.ReasonBadSignature},
-		{"", rsaSign, hwkeys.ReasonBadSignature},
-		{"", pss, hwkeys.ReasonBadSignature},
-		{"", ec, hwkeys.ReasonBadSignature},
-		{"output-short", ec, hwkeys.ReasonBadSignature},
-		{"output-empty", ec, hwkeys.ReasonBadSignature},
-		{"output-huge", ec, hwkeys.ReasonDevice},
+		{"initialize-fails", rsaSign, hwkeys.Unavailable},
+		{"version-unknown", rsaSign, hwkeys.Unavailable},
+		{"no-list", rsaSign, hwkeys.Unavailable},
+		{"slot-count-huge", rsaSign, hwkeys.Limit},
+		{"slot-count-grows", rsaSign, hwkeys.Device},
+		{"slot-list-always-small", rsaSign, hwkeys.Device},
+		{"mechanism-count-huge", rsaSign, hwkeys.Limit},
+		{"no-session-handle", rsaSign, hwkeys.Device},
+		{"pin-locked", rsaSign, hwkeys.PINLocked},
+		{"find-count-huge", rsaSign, hwkeys.Device},
+		{"find-never-ends", rsaSign, hwkeys.Limit},
+		{"no-object-handle", rsaSign, hwkeys.Device},
+		{"attribute-huge", rsaSign, hwkeys.Limit},
+		{"label-large", func(s *hwkeys.Session) error { _, err := s.Keys(hwkeys.Query{}); return err }, hwkeys.Limit},
+		{"attribute-grows", rsaSign, hwkeys.Device},
+		{"modulus-hidden", rsaSign, hwkeys.BadPublicKey},
+		{"function-missing", rsaSign, hwkeys.Device},
+		{"vendor-code", rsaSign, hwkeys.Device},
+		{"too-small", rsaSign, hwkeys.Device},
+		{"output-huge", rsaSign, hwkeys.Device},
+		{"output-longer", rsaSign, hwkeys.Device},
+		{"output-short", rsaSign, hwkeys.BadSignature},
+		{"output-empty", rsaSign, hwkeys.BadSignature},
+		{"output-long", rsaSign, hwkeys.BadSignature},
+		{"output-long", ec, hwkeys.BadSignature},
+		{"", rsaSign, hwkeys.BadSignature},
+		{"", pss, hwkeys.BadSignature},
+		{"", ec, hwkeys.BadSignature},
+		{"output-short", ec, hwkeys.BadSignature},
+		{"output-empty", ec, hwkeys.BadSignature},
+		{"output-huge", ec, hwkeys.Device},
 	} {
 		t.Run(c.lie, func(t *testing.T) {
 			err := talk(liar(t, c.lie), c.use)
@@ -227,16 +227,16 @@ func TestLyingModule(t *testing.T) {
 }
 
 func TestHostileStrings(t *testing.T) {
-	m, err := hwkeys.Load(liar(t, "strings-unterminated"))
+	m, err := hwkeys.LoadModule(liar(t, "strings-unterminated"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	slot, err := m.Token("liar")
+	slot, err := m.FindSlot("liar")
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := slot.Token()
+	info, err := slot.TokenInfo()
 	if err != nil {
 		t.Fatal(err)
 	}

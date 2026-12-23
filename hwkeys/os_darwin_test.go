@@ -179,6 +179,13 @@ func TestKeychainThatIsNotThere(t *testing.T) {
 	if !errors.As(err, &e) || e.Function != "SecKeychainGetStatus" || errors.Is(err, ErrKeyNotFound) {
 		t.Errorf("%v", err)
 	}
+	// A file that is not there never means the user's own keychains.
+	if got, err := OSCertificates(&OSKeyOptions{Keychain: missing}); !errors.As(err, &e) || e.Function != "SecKeychainGetStatus" || got != nil {
+		t.Errorf("OSCertificates: %d, %v", len(got), err)
+	}
+	if _, err := OSCertificates(&OSKeyOptions{Keychain: "relative.keychain"}); !errors.Is(err, onecrypto.ErrFormat) {
+		t.Errorf("OSCertificates with a relative path: %v", err)
+	}
 	if _, err := FindOSKey(cert, &OSKeyOptions{Keychain: "relative.keychain"}); err == nil {
 		t.Error("a relative path")
 	}

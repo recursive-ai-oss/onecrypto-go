@@ -2,6 +2,7 @@ package hwkeys
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -37,48 +38,59 @@ type Module struct {
 	sessions []*Session
 }
 
-// Load loads and starts the module at path, which must be absolute: nothing is
+// LoadModule loads and starts the module at path, which must be absolute: nothing is
 // searched for, because whatever is loaded runs inside the program. Loading a
 // library that is already loaded shares it. The library itself stays in the
 // process until the process ends.
-func Load(path string) (*Module, error) {
+func LoadModule(path string) (*Module, error) {
 	if !filepath.IsAbs(path) {
-		return nil, fail(ReasonModule, "the path of a module must be absolute")
+		return nil, fail(Argument, "the path of a module must be absolute")
 	}
-	registryMu.Lock()
-	defer registryMu.Unlock()
-	lib, err := pkcs11.Load(path)
-	if errors.Is(err, ffi.ErrUnsupported) {
-		return nil, &Error{Reason: ReasonModule, detail: "PKCS #11 modules cannot be loaded on this platform",
-			cause: onecrypto.ErrUnsupported}
-	}
-	var p *pkcs11.Error
-	if errors.As(err, &p) {
-		e := wrap(err).(*Error)
-		e.Reason = ReasonModule
-		return nil, e
-	}
+	s, err := shareOf(path)
 	if err != nil {
-		return nil, &Error{Reason: ReasonModule, detail: "cannot load the module", cause: err}
+		return nil, err
 	}
-	s := registry[lib.List]
-	if s == nil {
-		s = &shared{lib: lib}
-	}
+	// The registry is not locked here, so that a module that is busy holds up
+	// no other.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.users == 0 {
 		ours, err := s.lib.Initialize()
 		if err != nil {
 			e := wrap(err).(*Error)
-			e.Reason = ReasonModule
+			e.Reason = Unavailable
 			return nil, e
 		}
 		s.ours = ours
 	}
 	s.users++
-	registry[lib.List] = s
 	return &Module{s: s}, nil
+}
+
+// shareOf loads the library at path and returns what the process knows it by.
+func shareOf(path string) (*shared, error) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	lib, err := pkcs11.Load(path)
+	if errors.Is(err, ffi.ErrUnsupported) {
+		return nil, &Error{Reason: Unavailable,
+			Err: fmt.Errorf("PKCS #11 modules cannot be loaded on this platform: %w", onecrypto.ErrUnsupported)}
+	}
+	var p *pkcs11.Error
+	if errors.As(err, &p) {
+		e := wrap(err).(*Error)
+		e.Reason = Unavailable
+		return nil, e
+	}
+	if err != nil {
+		return nil, &Error{Reason: Unavailable, Err: err}
+	}
+	s := registry[lib.List]
+	if s == nil {
+		s = &shared{lib: lib}
+		registry[lib.List] = s
+	}
+	return s, nil
 }
 
 // use runs f with the module locked, unless m is closed.
@@ -86,16 +98,15 @@ func (m *Module) use(f func(*pkcs11.Lib) error) error {
 	m.s.mu.Lock()
 	defer m.s.mu.Unlock()
 	if m.closed {
-		return fail(ReasonModule, "the module is closed")
+		return fail(Closed, "the module is closed")
 	}
 	return wrap(f(m.s.lib))
 }
 
 // Close closes every session opened through m and, when no other Module shares
-// the library, calls C_Finalize. Closing twice does nothing.
+// the library, calls C_Finalize. It waits for a call into the module that is
+// still running. Closing twice does nothing.
 func (m *Module) Close() error {
-	registryMu.Lock()
-	defer registryMu.Unlock()
 	m.s.mu.Lock()
 	defer m.s.mu.Unlock()
 	if m.closed {
@@ -120,19 +131,19 @@ func (m *Module) Close() error {
 // Version is a version of two numbers.
 type Version struct{ Major, Minor int }
 
-// Info describes a module. Its strings are the module's own.
-type Info struct {
+// ModuleInfo describes a module. Its strings are the module's own.
+type ModuleInfo struct {
 	Manufacturer, Description string
 	// Cryptoki is the version of PKCS #11 the module implements.
 	Cryptoki, Library Version
 }
 
 // Info returns what the module says about itself.
-func (m *Module) Info() (Info, error) {
-	var out Info
+func (m *Module) Info() (ModuleInfo, error) {
+	var out ModuleInfo
 	err := m.use(func(l *pkcs11.Lib) error {
 		i, err := l.GetInfo()
-		out = Info{Manufacturer: i.Manufacturer, Description: i.Description,
+		out = ModuleInfo{Manufacturer: i.Manufacturer, Description: i.Description,
 			Cryptoki: Version{int(i.CryptokiMajor), int(i.CryptokiMinor)},
 			Library:  Version{int(i.LibraryMajor), int(i.LibraryMinor)}}
 		return err
@@ -174,10 +185,11 @@ func (m *Module) Slots() ([]Slot, error) {
 	return out, nil
 }
 
-// Token returns the slot that holds the token with the label. It fails if no
-// token or more than one has it. A label is not proof of which token this is:
-// anyone can give a token any label.
-func (m *Module) Token(label string) (Slot, error) {
+// FindSlot returns the slot that holds the initialised token with the label,
+// or for "" the only initialised token there is. It fails if no token or more
+// than one matches. A label is not proof of which token this is: anyone can
+// give a token any label.
+func (m *Module) FindSlot(label string) (Slot, error) {
 	slots, err := m.Slots()
 	if err != nil {
 		return Slot{}, err
@@ -187,21 +199,21 @@ func (m *Module) Token(label string) (Slot, error) {
 		if !s.TokenPresent {
 			continue
 		}
-		info, err := s.Token()
+		info, err := s.TokenInfo()
 		if err != nil {
 			continue // a token that cannot be read has no label to match
 		}
-		if info.Initialized && info.Label == label {
+		if info.Initialized && (label == "" || info.Label == label) {
 			found = append(found, s)
 		}
 	}
 	switch len(found) {
 	case 0:
-		return Slot{}, fail(ReasonToken, "no token with that label")
+		return Slot{}, fail(TokenAbsent, "none matches")
 	case 1:
 		return found[0], nil
 	}
-	return Slot{}, fail(ReasonToken, "several tokens have that label")
+	return Slot{}, fail(AmbiguousToken, "name one by a label that only it has, or take it from Slots")
 }
 
 // TokenInfo describes a token.
@@ -216,8 +228,8 @@ type TokenInfo struct {
 	MinPINLength, MaxPINLength  int
 }
 
-// Token describes the token in the slot.
-func (s Slot) Token() (TokenInfo, error) {
+// TokenInfo describes the token in the slot.
+func (s Slot) TokenInfo() (TokenInfo, error) {
 	var out TokenInfo
 	err := s.use(func(l *pkcs11.Lib) error {
 		t, err := l.GetTokenInfo(s.ID)
@@ -255,7 +267,7 @@ func (s Slot) Mechanisms() ([]Mechanism, error) {
 
 func (s Slot) use(f func(*pkcs11.Lib) error) error {
 	if s.module == nil {
-		return fail(ReasonToken, "not a slot of a module")
+		return fail(Argument, "not a slot of a module")
 	}
 	return s.module.use(f)
 }

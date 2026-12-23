@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,12 +56,12 @@ func softHSM(t *testing.T, opts *hwkeys.SessionOptions) *hwkeys.Session {
 	if err != nil {
 		t.Fatalf("softhsm2-util: %v: %s", err, out)
 	}
-	module, err := hwkeys.Load(path)
+	module, err := hwkeys.LoadModule(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { module.Close() })
-	slot, err := module.Token("test")
+	slot, err := module.FindSlot("test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,8 +251,9 @@ func TestLifetimesAndErrors(t *testing.T) {
 	if _, err := s.SignRaw(key, 0x1044, nil, digest[:]); !errors.Is(err, onecrypto.ErrUnsupported) {
 		t.Errorf("SignRaw with an unchecked mechanism: %v", err)
 	}
-	if err := s.Login([]byte("11111111")); err == nil {
-		t.Error("a second login succeeded")
+	var again *hwkeys.Error
+	if err := s.Login([]byte("11111111")); !errors.As(err, &again) || again.Reason != hwkeys.AlreadyLoggedIn {
+		t.Errorf("a second login: %v", err)
 	}
 	if err := s.Logout(); err != nil {
 		t.Fatal(err)
@@ -269,7 +271,7 @@ func TestLifetimesAndErrors(t *testing.T) {
 	if err := s.Destroy(opened); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := opened.Sign(nil, digest[:], nil); !errors.Is(err, onecrypto.ErrWrongKey) {
+	if _, err := opened.Sign(nil, digest[:], nil); !errors.Is(err, fs.ErrClosed) || errors.Is(err, onecrypto.ErrWrongKey) {
 		t.Errorf("destroyed key: %v", err)
 	}
 	if err := s.Close(); err != nil {
@@ -280,7 +282,7 @@ func TestLifetimesAndErrors(t *testing.T) {
 	}
 	_, err = key.Sign(io.Reader(nil), digest[:], nil)
 	var e *hwkeys.Error
-	if !errors.As(err, &e) || e.Reason != hwkeys.ReasonToken || !errors.Is(err, onecrypto.ErrKeyUnavailable) {
+	if !errors.As(err, &e) || e.Reason != hwkeys.Closed || !errors.Is(err, onecrypto.ErrKeyUnavailable) {
 		t.Errorf("closed session: %v", err)
 	}
 	if _, err := key.SharedSecret(append([]byte{4}, make([]byte, 64)...)); err == nil {

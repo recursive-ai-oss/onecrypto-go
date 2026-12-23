@@ -7,6 +7,7 @@ package seckey
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -43,6 +44,8 @@ var api struct {
 	certificate, identity, identityKey, keyCreate, sign, decrypt, exchange, isSupported uintptr
 	keychainOpen, keychainStatus, getInteraction, setInteraction                        uintptr
 	keyCallBacks, valueCallBacks                                                        uintptr
+	arrayCreate, arrayCount, arrayValue, arrayCallBacks, booleanTrue                    uintptr
+	copyMatching, identityCertificate, certificateData                                  uintptr
 	security                                                                            uintptr
 }
 
@@ -69,12 +72,18 @@ func load() error {
 			"CFRelease": &api.release, "CFDataCreate": &api.dataCreate, "CFDataGetLength": &api.dataLength,
 			"CFDataGetBytePtr": &api.dataBytes, "CFDictionaryCreate": &api.dictionaryCreate,
 			"CFErrorGetCode": &api.errorCode,
+			"CFArrayCreate":  &api.arrayCreate, "CFArrayGetCount": &api.arrayCount,
+			"CFArrayGetValueAtIndex": &api.arrayValue,
+			// A structure and a variable: their addresses are bound.
+			"kCFTypeArrayCallBacks": &api.arrayCallBacks, "kCFBooleanTrue": &api.booleanTrue,
 			// Structures: their addresses are what is passed.
 			"kCFTypeDictionaryKeyCallBacks": &api.keyCallBacks, "kCFTypeDictionaryValueCallBacks": &api.valueCallBacks,
 		})
 		api.security = bind("/System/Library/Frameworks/Security.framework/Security", map[string]*uintptr{
 			"SecCertificateCreateWithData": &api.certificate, "SecIdentityCreateWithCertificate": &api.identity,
-			"SecIdentityCopyPrivateKey": &api.identityKey, "SecKeyCreateWithData": &api.keyCreate,
+			"SecIdentityCopyPrivateKey": &api.identityKey,
+			"SecItemCopyMatching":       &api.copyMatching, "SecIdentityCopyCertificate": &api.identityCertificate,
+			"SecCertificateCopyData": &api.certificateData, "SecKeyCreateWithData": &api.keyCreate,
 			"SecKeyCreateSignature": &api.sign, "SecKeyCreateDecryptedData": &api.decrypt,
 			"SecKeyCopyKeyExchangeResult": &api.exchange, "SecKeyIsAlgorithmSupported": &api.isSupported,
 			"SecKeychainOpen": &api.keychainOpen, "SecKeychainGetStatus": &api.keychainStatus,
@@ -222,6 +231,130 @@ func NewKey(external []byte, rsa, private bool) (Ref, error) {
 	return key, nil
 }
 
+// openKeychain opens the keychain file at path. It never returns 0 without an
+// error, so that nothing falls back to the user's own keychains.
+func openKeychain(pins *mem.Pins, path string) (Ref, error) {
+	name, nameAt := pins.Alloc(len(path) + 1)
+	copy(name, path)
+	out, outAt := pins.Alloc(8)
+	if s := int32(ffi.Call(api.keychainOpen, nameAt, outAt)); s != 0 {
+		return 0, &Error{Function: "SecKeychainOpen", Status: s}
+	}
+	keychain := Ref(binary.LittleEndian.Uint64(out))
+	if keychain == 0 {
+		return 0, &Error{Function: "SecKeychainOpen"}
+	}
+	// Opening a file that is not there succeeds; asking for its status does
+	// not.
+	_, statusAt := pins.Alloc(4)
+	if s := int32(ffi.Call(api.keychainStatus, uintptr(keychain), statusAt)); s != 0 {
+		Release(keychain)
+		return 0, &Error{Function: "SecKeychainGetStatus", Status: s}
+	}
+	return keychain, nil
+}
+
+// ErrTooMany is returned by ListCertificates where there is more than it was
+// asked to read.
+var ErrTooMany = errors.New("seckey: too many identities")
+
+// ListCertificates returns the certificates of the identities, which are the
+// certificates with a private key, in the keychain file at path alone, or in the
+// user's keychains when path is "". No key is used. It returns at most entries
+// of them and at most octets together.
+func ListCertificates(path string, entries, octets int) ([][]byte, error) {
+	if err := load(); err != nil {
+		return nil, err
+	}
+	var pins mem.Pins
+	defer pins.Free()
+
+	var pairs []Ref
+	for _, name := range []string{"kSecClass", "kSecClassIdentity", "kSecMatchLimit", "kSecMatchLimitAll", "kSecReturnRef"} {
+		c, err := constant(name)
+		if err != nil {
+			return nil, err
+		}
+		pairs = append(pairs, c)
+	}
+	pairs = append(pairs, Ref(binary.LittleEndian.Uint64(mem.Read(api.booleanTrue, 8))))
+	if path != "" {
+		keychain, err := openKeychain(&pins, path)
+		if err != nil {
+			return nil, err
+		}
+		defer Release(keychain)
+		item, itemAt := pins.Alloc(8)
+		binary.LittleEndian.PutUint64(item, uint64(keychain))
+		list := Ref(ffi.Call(api.arrayCreate, 0, itemAt, 1, api.arrayCallBacks))
+		if list == 0 {
+			// Without the list the search would be of the user's keychains.
+			return nil, &Error{Function: "CFArrayCreate"}
+		}
+		defer Release(list)
+		key, err := constant("kSecMatchSearchList")
+		if err != nil {
+			return nil, err
+		}
+		pairs = append(pairs, key, list)
+	}
+	query, err := dictionary(pairs...)
+	if err != nil {
+		return nil, err
+	}
+	defer Release(query)
+
+	found, foundAt := pins.Alloc(8)
+	switch s := int32(ffi.Call(api.copyMatching, uintptr(query), foundAt)); s {
+	case 0:
+	case -25300: // errSecItemNotFound
+		return nil, nil
+	default:
+		return nil, &Error{Function: "SecItemCopyMatching", Status: s}
+	}
+	identities := Ref(binary.LittleEndian.Uint64(found))
+	defer Release(identities)
+	n := int(ffi.Call(api.arrayCount, uintptr(identities)))
+	if n < 0 || n > entries {
+		return nil, ErrTooMany
+	}
+	var out [][]byte
+	total := 0
+	for i := range n {
+		// The array keeps the identity.
+		identity := ffi.Call(api.arrayValue, uintptr(identities), uintptr(i))
+		der, err := certificateOf(identity, octets-total)
+		if err != nil {
+			return nil, err
+		}
+		total += len(der)
+		out = append(out, der)
+	}
+	return out, nil
+}
+
+// certificateOf copies the certificate of an identity, of most octets at most.
+func certificateOf(identity uintptr, most int) ([]byte, error) {
+	var pins mem.Pins
+	defer pins.Free()
+	out, outAt := pins.Alloc(8)
+	if s := int32(ffi.Call(api.identityCertificate, identity, outAt)); s != 0 {
+		return nil, &Error{Function: "SecIdentityCopyCertificate", Status: s}
+	}
+	certificate := Ref(binary.LittleEndian.Uint64(out))
+	defer Release(certificate)
+	d := Ref(ffi.Call(api.certificateData, uintptr(certificate)))
+	if d == 0 {
+		return nil, &Error{Function: "SecCertificateCopyData"}
+	}
+	defer Release(d)
+	n := int(ffi.Call(api.dataLength, uintptr(d)))
+	if n < 0 || n > most {
+		return nil, ErrTooMany
+	}
+	return mem.Read(ffi.Call(api.dataBytes, uintptr(d)), n), nil
+}
+
 // FindKey returns the private key of the certificate encoded as der, searching
 // the keychain file at path alone, or the user's keychains when path is "".
 func FindKey(der []byte, path string) (Ref, error) {
@@ -233,24 +366,11 @@ func FindKey(der []byte, path string) (Ref, error) {
 
 	var keychain Ref
 	if path != "" {
-		name, nameAt := pins.Alloc(len(path) + 1)
-		copy(name, path)
-		out, outAt := pins.Alloc(8)
-		if s := int32(ffi.Call(api.keychainOpen, nameAt, outAt)); s != 0 {
-			return 0, &Error{Function: "SecKeychainOpen", Status: s}
+		var err error
+		if keychain, err = openKeychain(&pins, path); err != nil {
+			return 0, err
 		}
-		keychain = Ref(binary.LittleEndian.Uint64(out))
 		defer Release(keychain)
-		// Opening a file that is not there succeeds; asking for its status does
-		// not.
-		_, statusAt := pins.Alloc(4)
-		if s := int32(ffi.Call(api.keychainStatus, uintptr(keychain), statusAt)); s != 0 {
-			return 0, &Error{Function: "SecKeychainGetStatus", Status: s}
-		}
-		if keychain == 0 {
-			// Never search the default list instead.
-			return 0, &Error{Function: "SecKeychainOpen"}
-		}
 	}
 
 	d, err := data(der)

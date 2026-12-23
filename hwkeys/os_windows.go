@@ -43,6 +43,24 @@ func findOSKey(cert *x509.Certificate, o *OSKeyOptions) (OSKey, error) {
 	return newOSKey(cert.PublicKey, b, o)
 }
 
+func osCertificates(o *OSKeyOptions) ([][]byte, error) {
+	if err := checkWindowsOptions(o); err != nil {
+		return nil, err
+	}
+	store := o.Store
+	if store == "" {
+		store = "MY"
+	}
+	raw, err := cng.ListCertificates(store, o.LocalMachine, maxObjects, maxTotal)
+	if errors.Is(err, cng.ErrTooMany) {
+		return nil, fail(Limit, "the store holds more than is read")
+	}
+	if err != nil {
+		return nil, windowsError(err)
+	}
+	return raw, nil
+}
+
 func openCNGKey(name string, o *OSKeyOptions) (OSKey, error) {
 	if err := checkWindowsOptions(o); err != nil {
 		return nil, err
@@ -209,7 +227,7 @@ func (b *cngBackend) agree(peer []byte) ([]byte, error) {
 		return nil, windowsError(err)
 	}
 	if len(secret) != n {
-		return nil, fail(ReasonDevice, "a shared secret of the wrong length")
+		return nil, fail(Device, "a shared secret of the wrong length")
 	}
 	secret = bytes.Clone(secret)
 	slices.Reverse(secret)
@@ -221,37 +239,36 @@ func (b *cngBackend) close() { b.key.Close() }
 var windowsStatus = map[uint32]struct {
 	name   string
 	reason Reason
-	cause  error
 }{
-	0x80090016: {"NTE_BAD_KEYSET", ReasonKey, ErrKeyNotFound},
-	0x8009000d: {"NTE_NO_KEY", ReasonKey, ErrKeyNotFound},
-	0x80090011: {"NTE_NOT_FOUND", ReasonKey, ErrKeyNotFound},
-	0x80090015: {"NTE_BAD_PUBLIC_KEY", ReasonKey, nil},
-	0x8009200b: {"CRYPT_E_NO_KEY_PROPERTY", ReasonKey, ErrKeyNotFound},
-	0x80090022: {"NTE_SILENT_CONTEXT", ReasonPIN, ErrPromptRequired},
-	0x8010006e: {"SCARD_W_CANCELLED_BY_USER", ReasonPIN, nil},
-	0x8010006b: {"SCARD_W_WRONG_CHV", ReasonPIN, nil},
-	0x8010006c: {"SCARD_W_CHV_BLOCKED", ReasonPINLocked, nil},
-	0x80090008: {"NTE_BAD_ALGID", ReasonMechanism, nil},
-	0x80090009: {"NTE_BAD_FLAGS", ReasonMechanism, nil},
-	0x80090010: {"NTE_PERM", ReasonMechanism, nil},
-	0x80090027: {"NTE_INVALID_PARAMETER", ReasonMechanism, nil},
-	0x80090029: {"NTE_NOT_SUPPORTED", ReasonMechanism, nil},
+	0x80090016: {"NTE_BAD_KEYSET", KeyNotFound},
+	0x8009000d: {"NTE_NO_KEY", KeyNotFound},
+	0x80090011: {"NTE_NOT_FOUND", KeyNotFound},
+	0x80090015: {"NTE_BAD_PUBLIC_KEY", BadPublicKey},
+	0x8009200b: {"CRYPT_E_NO_KEY_PROPERTY", KeyNotFound},
+	0x80090022: {"NTE_SILENT_CONTEXT", PromptRequired},
+	0x8010006e: {"SCARD_W_CANCELLED_BY_USER", Cancelled},
+	0x8010006b: {"SCARD_W_WRONG_CHV", BadPIN},
+	0x8010006c: {"SCARD_W_CHV_BLOCKED", PINLocked},
+	0x80090008: {"NTE_BAD_ALGID", Algorithm},
+	0x80090009: {"NTE_BAD_FLAGS", Algorithm},
+	0x80090010: {"NTE_PERM", Algorithm},
+	0x80090027: {"NTE_INVALID_PARAMETER", Algorithm},
+	0x80090029: {"NTE_NOT_SUPPORTED", Algorithm},
 }
 
 // windowsError turns an error of the call layer into an *Error.
 func windowsError(err error) error {
 	if errors.Is(err, cng.ErrNoCertificate) {
-		return ErrKeyNotFound
+		return fail(KeyNotFound, "the store holds no such certificate with a key")
 	}
 	var c *cng.Error
 	if !errors.As(err, &c) {
-		return &Error{Reason: ReasonModule, detail: "the system libraries cannot be used", cause: err}
+		return &Error{Reason: Unavailable, Err: fmt.Errorf("the system libraries cannot be used: %w", err)}
 	}
 	s, known := windowsStatus[c.Status]
 	if !known {
-		return &Error{Reason: ReasonDevice, Function: c.Function, Code: uint64(c.Status),
-			detail: fmt.Sprintf("status 0x%08x", c.Status)}
+		return &Error{Reason: Device, Function: c.Function, Code: uint64(c.Status),
+			Err: fmt.Errorf("status 0x%08x", c.Status)}
 	}
-	return &Error{Reason: s.reason, Function: c.Function, Code: uint64(c.Status), detail: s.name, cause: s.cause}
+	return &Error{Reason: s.reason, Function: c.Function, Code: uint64(c.Status), Err: errors.New(s.name)}
 }
