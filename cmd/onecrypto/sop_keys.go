@@ -366,7 +366,7 @@ func withUserID(c *openpgp.Certificate, id string) (*openpgp.Certificate, error)
 		return c, nil
 	}
 	var b bytes.Buffer
-	if _, err := c.WriteTo(&b); err != nil {
+	if _, err := c.WriteSecretTo(&b); err != nil {
 		return nil, err
 	}
 	packets, err := packet.Parse(b.Bytes(), policy.Limits{})

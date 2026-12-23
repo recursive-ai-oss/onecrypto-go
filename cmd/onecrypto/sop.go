@@ -294,7 +294,11 @@ func (in *invocation) writeCerts(blockType string, list openpgp.Keyring) error {
 	legacy := false
 	for _, c := range list {
 		legacy = legacy || c.Primary.Version() < 6
-		if _, err := c.WriteTo(&b); err != nil {
+		write := c.WriteTo
+		if blockType == packet.ArmorPrivateKey {
+			write = c.WriteSecretTo
+		}
+		if _, err := write(&b); err != nil {
 			return err
 		}
 	}

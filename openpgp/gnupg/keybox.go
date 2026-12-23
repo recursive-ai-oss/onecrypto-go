@@ -283,7 +283,7 @@ func (k *Keybox) add(c *openpgp.Certificate, part func(*openpgp.Certificate) (*o
 		}
 	}
 	var data bytes.Buffer
-	if _, err := public.WriteTo(&data); err != nil {
+	if _, err := public.WriteWithLocalTo(&data); err != nil {
 		return err
 	}
 	raw, err := newBlob(public, data.Bytes(), time.Now())

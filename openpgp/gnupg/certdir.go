@@ -254,7 +254,7 @@ func (d *CertDir) insert(ctx context.Context, name string, c *openpgp.Certificat
 		return err
 	}
 	var data bytes.Buffer
-	if _, err := c.WriteTo(&data); err != nil {
+	if _, err := c.WriteSecretTo(&data); err != nil {
 		return err
 	}
 	// A new file renamed into place: readers see the old one or the new one.
@@ -290,7 +290,7 @@ func (d *CertDir) insert(ctx context.Context, name string, c *openpgp.Certificat
 // revocations are lost: [CertDir.Insert] stores it and returns the error.
 func Merge(existing, incoming *openpgp.Certificate) (merged *openpgp.Certificate, changed bool, err error) {
 	var before bytes.Buffer
-	if _, err := existing.WriteTo(&before); err != nil {
+	if _, err := existing.WriteSecretTo(&before); err != nil {
 		return nil, false, err
 	}
 	limits := Limits{}.withDefaults().OpenPGP
@@ -305,7 +305,7 @@ func Merge(existing, incoming *openpgp.Certificate) (merged *openpgp.Certificate
 		return nil, false, mergeErr
 	}
 	var after bytes.Buffer
-	if _, err := merged.WriteTo(&after); err != nil {
+	if _, err := merged.WriteSecretTo(&after); err != nil {
 		return nil, false, err
 	}
 	changed = !bytes.Equal(before.Bytes(), after.Bytes())

@@ -48,7 +48,7 @@ func TestAutocryptRoundTrip(t *testing.T) {
 }
 
 func TestLookupRefusesSecretsAndForeignDomains(t *testing.T) {
-	armored, err := alice(t).Armored()
+	armored, err := alice(t).ArmoredSecret()
 	if err != nil {
 		t.Fatal(err)
 	}
