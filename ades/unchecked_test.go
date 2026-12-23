@@ -8,6 +8,7 @@ import (
 
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/ades"
+	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/pkix/validate"
 )
 
@@ -39,7 +40,7 @@ func TestRevocationUnknownOnlyWhenAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o.CRLs = [][]byte{revoked.Raw}
+	o.CRLs = []*pkix.CRL{revoked}
 	if _, err := one(t, signed, o); err == nil || errors.Is(err, validate.ErrRevocationUnknown) {
 		t.Error("revoked:", err)
 	}

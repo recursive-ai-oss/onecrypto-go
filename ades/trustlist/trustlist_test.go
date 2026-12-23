@@ -244,12 +244,12 @@ func TestSignatureQualification(t *testing.T) {
 	}
 	for name, test := range map[string]struct {
 		status, since string
-		lists         [][]byte
+		lists         []*pkix.CRL
 		indication    ades.Indication
 		qualification ades.Qualification
 	}{
-		"granted":   {"granted", granted, [][]byte{crl.Raw}, ades.TotalPassed, ades.QES},
-		"withdrawn": {"withdrawn", "2025-01-01T00:00:00Z", [][]byte{crl.Raw}, ades.Indeterminate, ades.QualificationIndeterminate},
+		"granted":   {"granted", granted, []*pkix.CRL{crl}, ades.TotalPassed, ades.QES},
+		"withdrawn": {"withdrawn", "2025-01-01T00:00:00Z", []*pkix.CRL{crl}, ades.Indeterminate, ades.QualificationIndeterminate},
 		// Nothing is called qualified without knowing it is not revoked.
 		"no revocation data": {"granted", granted, nil, ades.TotalPassed, ades.QualificationIndeterminate},
 	} {

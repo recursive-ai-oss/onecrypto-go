@@ -183,14 +183,24 @@ func callerEvidence(o *VerifyOptions) (*evidence, error) {
 			return nil, fmt.Errorf("ades: a certificate of the options: %w", err)
 		}
 	}
-	for i, der := range o.CRLs {
-		if err := e.addCRL(der, false); err != nil {
+	for i, list := range o.CRLs {
+		if list == nil {
+			return nil, formatError("a nil revocation list in the options")
+		}
+		if err := e.addCRL(list.Raw, false); err != nil {
 			return nil, fmt.Errorf("ades: VerifyOptions.CRLs[%d]: %w", i, err)
 		}
 	}
-	for i, der := range o.OCSPResponses {
-		if err := e.addOCSP(der, false); err != nil {
-			return nil, fmt.Errorf("ades: VerifyOptions.OCSPResponses[%d]: %w", i, err)
+	for i, answer := range o.OCSP {
+		if answer == nil {
+			return nil, formatError("a nil OCSP response in the options")
+		}
+		response, err := ocspResponse(answer.Raw)
+		if err == nil {
+			err = e.addOCSP(response, false)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("ades: VerifyOptions.OCSP[%d]: %w", i, err)
 		}
 	}
 	return e, nil

@@ -3,7 +3,6 @@ package ades_test
 import (
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"errors"
 	"strings"
 	"testing"
@@ -51,7 +50,7 @@ func TestCallerRevocationIsNotCrowdedOut(t *testing.T) {
 		lists = append(lists, c.Raw)
 	}
 	stuffed := withRevocationValues(doc, crlValues(lists...))
-	verify := &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: [][]byte{revoked.Raw}}
+	verify := &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: []*pkix.CRL{revoked}}
 	s, err := one(t, stuffed, verify)
 	if err == nil || s.Revocation != ades.RevocationRevoked || s.SubIndication != ades.RevokedNoProof {
 		t.Error("revoked signer:", s.Indication, s.SubIndication, s.Revocation)
@@ -97,7 +96,7 @@ func TestUnreadEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(1100 * time.Millisecond)
-	v := &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: [][]byte{revoked.Raw}}
+	v := &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: []*pkix.CRL{revoked}}
 	s, _ := one(t, withRevocationValues(doc, crlValues([]byte("junk"))), v)
 	if s.Revocation != ades.RevocationRevoked {
 		t.Error("revoked:", s.Revocation)
@@ -107,10 +106,9 @@ func TestUnreadEvidence(t *testing.T) {
 func TestCallerEvidenceMustBeReadable(t *testing.T) {
 	p := newPKI(t)
 	doc := p.sign(t, invoice, nil)
-	text := pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: p.crl})
 	for name, change := range map[string]func(*ades.VerifyOptions){
-		"PEM list":        func(o *ades.VerifyOptions) { o.CRLs = append(o.CRLs, text) },
-		"junk OCSP":       func(o *ades.VerifyOptions) { o.OCSPResponses = [][]byte{{1}} },
+		"nil list":        func(o *ades.VerifyOptions) { o.CRLs = append(o.CRLs, nil) },
+		"empty OCSP":      func(o *ades.VerifyOptions) { o.OCSP = []*pkix.OCSPBasicResponse{{}} },
 		"nil certificate": func(o *ades.VerifyOptions) { o.Certificates = []*x509.Certificate{nil} },
 		"empty root":      func(o *ades.VerifyOptions) { o.Roots = append(o.Roots, &x509.Certificate{}) },
 	} {

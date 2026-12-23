@@ -293,14 +293,12 @@ type VerifyOptions struct {
 	Certificates []*x509.Certificate
 	// PKIXCertificates is Certificates in the other form; set one of them.
 	PKIXCertificates []*pkix.Certificate
-	// CRLs holds DER revocation lists. These, OCSPResponses, Certificates and
-	// Roots are taken in before anything the signature carries, and do not
-	// share its bounds (up to 4096 of each kind, 256 MiB together). One that
-	// cannot be read, a PEM block for example, is an error of the call: no
-	// signature is judged without it.
-	CRLs [][]byte
-	// OCSPResponses holds DER OCSPResponse structures.
-	OCSPResponses [][]byte
+	// CRLs and OCSP are revocation data. These, Certificates and Roots are
+	// taken in before anything the signature carries, and do not share its
+	// bounds (up to 4096 of each kind, 256 MiB together). An entry that cannot
+	// be taken in is an error of the call: no signature is judged without it.
+	CRLs []*pkix.CRL
+	OCSP []*pkix.OCSPBasicResponse
 	// Time is the instant of verification. Zero means now. A signature with a
 	// trusted time-stamp is judged at the time-stamp's time.
 	Time time.Time

@@ -258,7 +258,7 @@ func TestASiCArchiveTokenNotListed(t *testing.T) {
 		a.Files = append(a.Files, previous, tokenFile,
 			ades.ASiCFile{Name: "META-INF/ASiCArchiveManifest.xml", Data: latest},
 			ades.ASiCFile{Name: "META-INF/timestamp002.tst", Data: stamp(other, second, latest)})
-		res, _ := verifyContainer(t, a, &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: [][]byte{crl.Raw}, Time: verification})
+		res, _ := verifyContainer(t, a, &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: []*pkix.CRL{crl}, Time: verification})
 		if len(res.ArchiveTimestamps) != 2 || res.ArchiveTimestamps[0].Status != ades.Passed {
 			t.Fatal(listed, res.ArchiveTimestamps)
 		}

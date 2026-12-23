@@ -26,7 +26,7 @@ func TestProofsOfExistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	trust := func(change func(*ades.VerifyOptions)) *ades.VerifyOptions {
-		o := &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: [][]byte{list.Raw}}
+		o := &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: []*pkix.CRL{list}}
 		if change != nil {
 			change(o)
 		}

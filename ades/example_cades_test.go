@@ -61,7 +61,7 @@ func exampleSetup() (cms.Signer, *ades.VerifyOptions, ades.Timestamper) {
 		return cms.SignBytes(info, []cms.Signer{{Key: tsa.PrivateKey, Certificate: authority}},
 			&cms.SignOptions{ContentType: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 1, 4}})
 	})
-	verify := &ades.VerifyOptions{Roots: []*x509.Certificate{root}, CRLs: [][]byte{crl.Raw}}
+	verify := &ades.VerifyOptions{Roots: []*x509.Certificate{root}, CRLs: []*pkix.CRL{crl}}
 	return cms.Signer{Key: id.PrivateKey, Certificate: certificate}, verify, stamper
 }
 

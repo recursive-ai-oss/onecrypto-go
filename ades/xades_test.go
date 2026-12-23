@@ -98,8 +98,21 @@ func timestamperAt(t testing.TB, id *pkix.Identity, at *time.Time) ades.Timestam
 	})
 }
 
+// crls parses the revocation lists of the encodings.
+func crls(encoded ...[]byte) []*pkix.CRL {
+	var out []*pkix.CRL
+	for _, der := range encoded {
+		list, err := pkix.ParseCRL(der)
+		if err != nil {
+			panic(err)
+		}
+		out = append(out, list)
+	}
+	return out
+}
+
 func (p *pki) trust() *ades.VerifyOptions {
-	return &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: [][]byte{p.crl}}
+	return &ades.VerifyOptions{Roots: []*x509.Certificate{p.root}, CRLs: crls(p.crl)}
 }
 
 const invoice = `<?xml version="1.0"?><invoice><total Id="total">100.00</total></invoice>`
@@ -308,7 +321,7 @@ func TestNegative(t *testing.T) {
 		t.Fatal(err)
 	}
 	revoked := p.trust()
-	revoked.CRLs = append(revoked.CRLs, list.Raw)
+	revoked.CRLs = append(revoked.CRLs, list)
 	revoked.AllowUnknownRevocation = true
 	s, _ = one(t, plain, revoked)
 	if s.SubIndication != ades.RevokedNoProof || s.Revocation != ades.RevocationRevoked {
