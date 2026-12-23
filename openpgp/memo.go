@@ -92,9 +92,9 @@ func signatureID(key *packet.PublicKey, s *packet.Signature, digest []byte) (id 
 // privateKey is parsePrivate for a key held unprotected. Building one derives
 // the public key from the secret, or checks an RSA key's values against each
 // other, which costs about as much as using the key, so the result is kept for
-// as long as the public key and the secret fields are the same. The secret is in
-// memory in the clear for as long as the certificate is, so keeping it built
-// exposes nothing more.
+// as long as the public key and the secret fields are the same. The built key,
+// of whatever kind, stays in memory as long as the certificate does, also if
+// the secret data is wiped or removed afterwards.
 func (m *keyMemo) privateKey(pub *packet.PublicKey, fields []byte) (any, error) {
 	h := sha256.New()
 	h.Write([]byte{pub.Version, byte(pub.Algorithm)})
