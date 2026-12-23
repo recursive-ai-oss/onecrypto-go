@@ -62,6 +62,13 @@ func (c *cfbReader) Read(p []byte) (int, error) {
 // version 1 data (RFC 9580 5.13.1).
 const mdcTrailer = 2 + sha1.Size
 
+// The buffers of version 1 data start small, so that a short message does not
+// pay for the buffer of a long one.
+const (
+	mdcMinBuffer = 4 << 10
+	mdcMaxBuffer = 32 << 10
+)
+
 // mdcReader returns the plaintext of version 1 data and checks its Modification
 // Detection Code at the end.
 type mdcReader struct {
@@ -77,7 +84,7 @@ type mdcReader struct {
 // two octets repeat the two before them, which is deliberately not checked:
 // telling an attacker whether they do breaks the encryption.
 func newMDCReader(src io.Reader, blockSize int) (*mdcReader, error) {
-	m := &mdcReader{src: src, hash: sha1.New(), buf: make([]byte, 32<<10+mdcTrailer)}
+	m := &mdcReader{src: src, hash: sha1.New(), buf: make([]byte, mdcMinBuffer+mdcTrailer)}
 	prefix := m.buf[:blockSize+2]
 	if _, err := io.ReadFull(src, prefix); err != nil {
 		if err == io.EOF {
@@ -105,6 +112,9 @@ func (m *mdcReader) Read(p []byte) (int, error) {
 		m.start = 0
 		n, err := m.src.Read(m.buf[m.end:])
 		m.end += n
+		if m.end == len(m.buf) && m.end < mdcMaxBuffer+mdcTrailer {
+			m.buf = append(make([]byte, 0, mdcMaxBuffer+mdcTrailer), m.buf...)[:mdcMaxBuffer+mdcTrailer]
+		}
 		if err == io.EOF {
 			m.eof = true
 		} else if err != nil {

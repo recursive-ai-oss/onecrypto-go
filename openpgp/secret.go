@@ -62,7 +62,7 @@ func (u *unlocker) private(k *Key) (any, error) {
 	var r unlocked
 	fields, err := u.fields(k)
 	if err == nil {
-		if r.key, err = parsePrivate(k.Public, fields); err != nil {
+		if r.key, err = parseKept(k, fields); err != nil {
 			// A two octet checksum lets some wrong passphrases through.
 			if p := k.Secret.Protection.Usage; p != 0 && p != 253 && p != 254 {
 				err = errWrongPassphrase
@@ -73,6 +73,18 @@ func (u *unlocker) private(k *Key) (any, error) {
 	r.err = err
 	u.done[k] = r
 	return r.key, r.err
+}
+
+// parseKept is parsePrivate, kept between calls for an RSA key held
+// unprotected. A locked key is built, and dropped, by each call that opens it.
+func parseKept(k *Key, fields []byte) (any, error) {
+	switch k.Public.Algorithm {
+	case packet.RSA, packet.RSASignOnly, packet.RSAEncryptOnly:
+		if k.memo != nil && k.Secret.Protection.Usage == 0 {
+			return k.memo.rsaPrivate(k.Public, fields)
+		}
+	}
+	return parsePrivate(k.Public, fields)
 }
 
 // fields returns a copy of the plain secret fields of k, without checksum.

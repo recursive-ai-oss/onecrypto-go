@@ -251,19 +251,22 @@ func recipientDigest(s *signing, list []*recipient, p *policy.Policy, at time.Ti
 	return s.hash, s.id
 }
 
-// preference returns the value of a subpacket of the self-signature that
-// describes the certificate, or nil.
-func (c *Certificate) preference(at time.Time, p *policy.Policy, t packet.SubpacketType) []byte {
+// preferences returns the values of the subpackets of the self-signature that
+// describes the certificate, judging it once. A value is nil when there is
+// none.
+func (c *Certificate) preferences(at time.Time, p *policy.Policy) func(packet.SubpacketType) []byte {
 	state, binding := c.judge(at, at, p).primary()
-	if !state.Valid {
-		return nil
+	return func(t packet.SubpacketType) []byte {
+		if !state.Valid {
+			return nil
+		}
+		s := binding.from(c.Primary.Public.Version, t)
+		if s == nil {
+			return nil
+		}
+		v, _ := s.HashedSubpacket(t)
+		return v
 	}
-	s := binding.from(c.Primary.Public.Version, t)
-	if s == nil {
-		return nil
-	}
-	v, _ := s.HashedSubpacket(t)
-	return v
 }
 
 // private returns the signer of the key: the caller's, which has to match the

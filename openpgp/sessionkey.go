@@ -140,10 +140,14 @@ func rsaSession(ops privateOps, ciphertext []byte, withCipher bool, keyLen int) 
 		return sessionValue(m, withCipher, keyLen), nil
 	}
 	lengths := []int{keyLen + 2}
-	if withCipher {
+	switch {
+	case withCipher && keyLen == 0:
 		// The cipher is named inside, so each size a cipher has is tried, with
 		// the same work whatever the padding is.
 		lengths = []int{16 + 3, 24 + 3, 32 + 3}
+	case withCipher:
+		// The data packet names the cipher, so only its size can be right.
+		lengths = []int{keyLen + 3}
 	}
 	for _, n := range lengths {
 		// What bad padding leaves behind: no cipher and no checksum fits it.
