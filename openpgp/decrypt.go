@@ -131,7 +131,7 @@ func readDataHeader(tag packet.Tag, r io.Reader) (*dataHeader, error) {
 		}
 		return b
 	}
-	bad := malformed("encrypted data")
+	bad := func() error { return malformed("encrypted data") }
 	switch tag {
 	case packet.TagSymmetricallyEncrypted:
 		return h, nil
@@ -148,12 +148,12 @@ func readDataHeader(tag packet.Tag, r io.Reader) (*dataHeader, error) {
 		}
 		h.libre = true
 	default:
-		return nil, bad
+		return nil, bad()
 	}
 	b := read(3)
 	h.cipher, h.aead, h.chunk = packet.CipherAlgorithm(b[0]), packet.AEADAlgorithm(b[1]), b[2]
 	if short {
-		return nil, bad
+		return nil, bad()
 	}
 	if !isModern(h.cipher) || h.aead.NonceSize() == 0 {
 		return nil, unsupported("this cipher or AEAD mode")
@@ -167,7 +167,7 @@ func readDataHeader(tag packet.Tag, r io.Reader) (*dataHeader, error) {
 		h.salt = read(32)
 	}
 	if short {
-		return nil, bad
+		return nil, bad()
 	}
 	return h, nil
 }

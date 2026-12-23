@@ -1,7 +1,6 @@
 package openpgp
 
 import (
-	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
@@ -21,13 +20,15 @@ type keyMemo struct {
 	mu sync.Mutex
 	// good are the signatures of this key whose value was found to verify.
 	good map[[sha256.Size]byte]struct{}
-	// rsa is the private key last built from unprotected secret data.
-	rsa atomic.Pointer[builtRSA]
+	// private is the private key last built from unprotected secret data.
+	private atomic.Pointer[builtKey]
 }
 
-type builtRSA struct {
+// builtKey is a private key as parsePrivate returned it. It is shared by the
+// calls that find it, none of which may change or wipe it.
+type builtKey struct {
 	from [sha256.Size]byte
-	key  *rsa.PrivateKey
+	key  any
 }
 
 // maxGoodSignatures bounds the memory of one key: past it, signatures are
@@ -88,24 +89,28 @@ func signatureID(key *packet.PublicKey, s *packet.Signature, digest []byte) (id 
 	return id
 }
 
-// rsaPrivate is parsePrivate for an RSA key held unprotected. Building one
-// checks the private values against each other, which costs about as much as
-// using the key, so the result is kept for as long as the public values and
-// the secret fields are the same. The secret is in memory in the clear for as
-// long as the certificate is, so keeping it built exposes nothing more.
-func (m *keyMemo) rsaPrivate(pub *packet.PublicKey, fields []byte) (any, error) {
+// privateKey is parsePrivate for a key held unprotected. Building one derives
+// the public key from the secret, or checks an RSA key's values against each
+// other, which costs about as much as using the key, so the result is kept for
+// as long as the public key and the secret fields are the same. The built key,
+// of whatever kind, stays in memory as long as the certificate does, also if
+// the secret data is wiped or removed afterwards.
+func (m *keyMemo) privateKey(pub *packet.PublicKey, fields []byte) (any, error) {
 	h := sha256.New()
-	h.Write([]byte{byte(pub.Algorithm)})
+	h.Write([]byte{pub.Version, byte(pub.Algorithm)})
+	hashField(h, pub.Curve)
 	hashMPIs(h, pub.MPIs)
+	hashField(h, pub.Raw)
+	hashField(h, pub.KEM)
 	hashField(h, fields)
 	var from [sha256.Size]byte
 	h.Sum(from[:0])
-	if b := m.rsa.Load(); b != nil && subtle.ConstantTimeCompare(b.from[:], from[:]) == 1 {
+	if b := m.private.Load(); b != nil && subtle.ConstantTimeCompare(b.from[:], from[:]) == 1 {
 		return b.key, nil
 	}
 	key, err := parsePrivate(pub, fields)
-	if k, ok := key.(*rsa.PrivateKey); ok && err == nil {
-		m.rsa.Store(&builtRSA{from: from, key: k})
+	if err == nil {
+		m.private.Store(&builtKey{from: from, key: key})
 	}
 	return key, err
 }

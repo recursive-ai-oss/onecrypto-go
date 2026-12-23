@@ -141,14 +141,16 @@ func TestRefused(t *testing.T) {
 	}
 }
 
-func TestServerKeyGen(t *testing.T) {
-	generated, other := newKey(t), newKey(t)
-	csr := request(t, newKey(t))
+// keyGenReplies is a request, and replies to it that carry the key generated
+// with a certificate for the key named.
+func keyGenReplies(t *testing.T) (generated, other *ecdsa.PrivateKey, csr []byte, reply func(*ecdsa.PrivateKey, string) server) {
+	generated, other = newKey(t), newKey(t)
+	csr = request(t, newKey(t))
 	der, err := pkcs8.Marshal(generated)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply := func(certKey *ecdsa.PrivateKey, tail string) server {
+	reply = func(certKey *ecdsa.PrivateKey, tail string) server {
 		body := "--x\r\nContent-Type: application/pkcs8\r\n\r\n" + base64.StdEncoding.EncodeToString(der) +
 			"\r\n--x\r\nContent-Type: application/pkcs7-mime; smime-type=certs-only\r\n\r\n" +
 			string(issue(t, []string{"a.test"}, certKey, 0)) + tail
@@ -156,12 +158,14 @@ func TestServerKeyGen(t *testing.T) {
 			return 200, http.Header{"Content-Type": {"multipart/mixed; boundary=x"}}, []byte(body)
 		}
 	}
+	return
+}
+
+func TestServerKeyGen(t *testing.T) {
+	generated, other, csr, reply := keyGenReplies(t)
 	r, err := client(reply(generated, "\r\n--x--\r\n")).ServerKeyGen(context.Background(), csr, nil)
-	if err != nil || !bytes.Equal(r.PrivateKey, der) {
+	if want, _ := pkcs8.Marshal(generated); err != nil || !bytes.Equal(r.PrivateKey, want) {
 		t.Fatal(err)
-	}
-	if _, err := client(reply(other, "\r\n--x--\r\n")).ServerKeyGen(context.Background(), csr, nil); !errors.Is(err, onecrypto.ErrTampered) {
-		t.Error("another key:", err)
 	}
 	if _, err := client(reply(generated, "")).ServerKeyGen(context.Background(), csr, nil); !errors.Is(err, onecrypto.ErrFormat) {
 		t.Error("unterminated:", err)

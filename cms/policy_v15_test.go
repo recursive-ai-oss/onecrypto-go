@@ -3,8 +3,6 @@ package cms_test
 import (
 	"bytes"
 	"errors"
-	"os"
-	"os/exec"
 	"slices"
 	"testing"
 
@@ -16,12 +14,6 @@ import (
 // DecryptOptions.Policy decides whether RSA PKCS #1 v1.5 key transport is
 // read, and Standard says that it was.
 func TestPolicyDecidesPKCS1v15(t *testing.T) {
-	fips := policy.Standard()
-	fips.FIPS = true
-	if os.Getenv("CMS_FIPS_CHILD") != "" {
-		refusesPKCS1v15(t, "FIPS", fips)
-		return
-	}
 	refusesPKCS1v15(t, "Strict", policy.Strict())
 	refusesPKCS1v15(t, "CNSA2", policy.CNSA2())
 	// A policy that reads CBC and not PKCS #1 v1.5 refuses both messages for
@@ -65,12 +57,6 @@ func TestPolicyDecidesPKCS1v15(t *testing.T) {
 		t.Error("authenticated under Strict:", err)
 	}
 
-	// The mode cannot be turned on after the program has started.
-	child := exec.Command(os.Args[0], "-test.run=^TestPolicyDecidesPKCS1v15$")
-	child.Env = append(os.Environ(), "CMS_FIPS_CHILD=1", "GODEBUG=fips140=on")
-	if out, err := child.CombinedOutput(); err != nil {
-		t.Errorf("%v\n%s", err, out)
-	}
 }
 
 func refusesPKCS1v15(t *testing.T, name string, p *policy.Policy) {

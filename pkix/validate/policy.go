@@ -37,9 +37,17 @@ type policyState struct {
 
 var anyKey = oidAnyPolicy.String()
 
-func newPolicyState(n int, e *engine) *policyState {
-	root := &policyNode{id: oidAnyPolicy, expected: []asn1.ObjectIdentifier{oidAnyPolicy}}
-	return &policyState{e: e, n: n, levels: []level{{anyKey: root}}, explicit: n + 1, mapping: n + 1, inhibitAny: n + 1}
+// newPolicyState starts the processing of a path of n certificates below its
+// anchor. first says that the one the anchor issued names policies: without
+// any there the graph is NULL from the start (RFC 5280 6.1.3 (e)), and its
+// root is not built.
+func newPolicyState(n int, e *engine, first bool) *policyState {
+	s := &policyState{e: e, n: n, explicit: n + 1, mapping: n + 1, inhibitAny: n + 1}
+	if first {
+		root := &policyNode{id: oidAnyPolicy, expected: []asn1.ObjectIdentifier{oidAnyPolicy}}
+		s.levels = []level{{anyKey: root}}
+	}
+	return s
 }
 
 // apply sets the caller's inputs (RFC 5280 6.1.2 (d) to (f)).

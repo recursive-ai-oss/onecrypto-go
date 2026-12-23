@@ -14,20 +14,22 @@ import (
 	"recursiveai.org/go/onecrypto/xmldsig"
 )
 
+// otherFault is a signer's certificate and what is wrong with it.
+type otherFault struct {
+	usage   x509.KeyUsage
+	expired bool
+	revoked bool
+	sub     ades.SubIndication
+	// The signer's certificate is on hold instead, and with compromised
+	// a second list revokes it for good.
+	held, compromised bool
+}
+
 // EN 319 102-1 section 5.2.6.4: a revocation is found in step 2, before the
 // constraints of step 3 and the validity period of step 5.
 func TestRevokedWithOtherFault(t *testing.T) {
-	for name, c := range map[string]struct {
-		usage   x509.KeyUsage
-		expired bool
-		revoked bool
-		sub     ades.SubIndication
-		// The signer's certificate is on hold instead, and with compromised
-		// a second list revokes it for good.
-		held, compromised bool
-	}{
+	checkOtherFaults(t, map[string]otherFault{
 		"unfit and revoked":   {x509.KeyUsageKeyAgreement, false, true, ades.RevokedNoProof, false, false},
-		"unfit and good":      {x509.KeyUsageKeyAgreement, false, false, ades.ChainConstraintsFailure, false, false},
 		"expired and revoked": {x509.KeyUsageDigitalSignature, true, true, ades.RevokedNoProof, false, false},
 		"expired and good":    {x509.KeyUsageDigitalSignature, true, false, ades.OutOfBoundsNoProof, false, false},
 		// Step 2 c).
@@ -35,7 +37,12 @@ func TestRevokedWithOtherFault(t *testing.T) {
 		"unfit and held":   {x509.KeyUsageKeyAgreement, false, true, ades.RevocationDataNotYetObtained, true, false},
 		"expired and held": {x509.KeyUsageDigitalSignature, true, true, ades.RevocationDataNotYetObtained, true, false},
 		"held and revoked": {x509.KeyUsageDigitalSignature, false, true, ades.RevokedNoProof, true, true},
-	} {
+	})
+}
+
+func checkOtherFaults(t *testing.T, cases map[string]otherFault) {
+	t.Helper()
+	for name, c := range cases {
 		p := newPKI(t)
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {

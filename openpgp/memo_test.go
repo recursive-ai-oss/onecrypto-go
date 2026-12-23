@@ -2,11 +2,18 @@ package openpgp
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ed25519"
 	"crypto/rsa"
+	"errors"
+	"io"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
@@ -123,5 +130,78 @@ func TestKeyMemoBound(t *testing.T) {
 	none.remember([32]byte{})
 	if none.verified([32]byte{}) {
 		t.Fatal("nothing is kept")
+	}
+}
+
+// Elliptic curve keys are kept the same way, and what is kept signs and
+// decrypts as a fresh one would.
+func TestKeyMemoCurve25519(t *testing.T) {
+	made, err := Generate(&GenerateOptions{UserIDs: []string{"A <a@example.org>"}, Version: 4, Type: Curve25519})
+	if err != nil {
+		t.Fatal(err)
+	}
+	armored, err := made.ArmoredSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring, err := ParseCertificates(armored, policy.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range ring[0].Keys() {
+		open := func() (any, error) { return newUnlocker(nil, &budget{}).private(k) }
+		first, err := open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if second, err := open(); err != nil || !reflect.DeepEqual(first, second) || k.memo.private.Load().key == nil {
+			t.Fatal("not kept", err)
+		}
+		data := k.Secret.Data
+		altered := bytes.Clone(data)
+		// Inside the scalar, with the checksum still holding.
+		i := 10
+		for altered[i] == 0xff || altered[i+1] == 0 {
+			i++
+		}
+		altered[i]++
+		altered[i+1]--
+		k.Secret.Data = altered
+		if _, err := open(); err == nil {
+			t.Fatal("an altered secret answered with the old key")
+		}
+		k.Secret.Data = data
+		if _, err := open(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// otherSigner claims one public key and signs with another.
+type otherSigner struct {
+	crypto.Signer
+	claimed crypto.PublicKey
+}
+
+func (s otherSigner) Public() crypto.PublicKey { return s.claimed }
+
+// A signer from outside is verified before its signature is released.
+func TestSignVerifiesOutsideSigner(t *testing.T) {
+	made, err := Generate(&GenerateOptions{UserIDs: []string{"A <a@example.org>"}, Version: 4, Type: Curve25519})
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, err := newUnlocker(nil, &budget{}).private(made.Primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, other, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := Signer{Certificate: made, Subkey: made.Primary, Key: otherSigner{other, priv.(ed25519.PrivateKey).Public()}}
+	err = SignDetached(io.Discard, strings.NewReader("text"), []Signer{signer}, nil)
+	if !errors.Is(err, onecrypto.ErrTampered) {
+		t.Fatal(err)
 	}
 }

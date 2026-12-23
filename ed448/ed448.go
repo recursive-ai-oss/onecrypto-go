@@ -7,6 +7,10 @@
 // Signing and key generation run in constant time with respect to the private
 // key. Verification handles public values only and does not.
 //
+// To sign faster, the package remembers the public keys it derived most
+// recently, each with a hash of its seed. They stay in memory until other keys
+// replace them or the process ends. The seed itself is not kept.
+//
 // Verification is strict: a public key or R that is not canonically encoded,
 // an S that is not below the group order and a public key of small order are
 // all refused. The equation is checked without the cofactor, as crypto/ed25519
@@ -134,7 +138,7 @@ func (priv PrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOp
 	if err != nil {
 		return nil, err
 	}
-	return sign(priv[:SeedSize], message, o.Prehashed, o.Context), nil
+	return sign(priv[:SeedSize], priv[SeedSize:], message, o.Prehashed, o.Context), nil
 }
 
 // GenerateKey makes a key pair. A nil random means crypto/rand.Reader, which
@@ -171,7 +175,7 @@ func Sign(priv PrivateKey, message []byte) []byte {
 	if len(priv) != PrivateKeySize {
 		panic("ed448: bad private key length: " + strconv.Itoa(len(priv)))
 	}
-	return sign(priv[:SeedSize], message, false, "")
+	return sign(priv[:SeedSize], priv[SeedSize:], message, false, "")
 }
 
 // Verify reports whether sig is an Ed448 signature of message with an empty

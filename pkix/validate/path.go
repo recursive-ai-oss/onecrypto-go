@@ -140,7 +140,7 @@ func (e *engine) check(path []*node, req request) *attempt {
 	anchor := path[n]
 	at := o.Time.Truncate(time.Second)
 
-	policies := newPolicyState(n, e)
+	policies := newPolicyState(n, e, n > 0 && len(path[n-1].read().policies) > 0)
 	if !req.nested {
 		policies.apply(o)
 	}
