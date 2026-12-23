@@ -137,7 +137,8 @@ func TestASiCWithoutDataFiles(t *testing.T) {
 		{Name: "META-INF/signature001.p7s", Data: p.cadesSign(t, string(manifest), &ades.CAdESOptions{Detached: true})},
 	}}
 	res, err := verifyContainer(t, a, p.trust())
-	if err == nil || !slices.Contains(res.Findings, ades.FindingStructure) || res.Signatures[0].Indication != ades.TotalPassed {
+	if err == nil || !slices.Contains(res.Findings, ades.FindingStructure) || !slices.Contains(res.Findings, ades.FindingNoDataObject) ||
+		res.Signatures[0].Indication != ades.TotalFailed {
 		t.Error(err, res.Findings)
 	}
 }
