@@ -1,0 +1,60 @@
+name: ci
+
+# Linux only, on the oldest supported Go release and on the current one:
+#   - gofmt (current release), vet, build and tests of the main module and of the
+#     nested modules cmd/onecrypto and hwkeys;
+#   - tests run with the race detector, except those of the openpgp package, which
+#     need more memory under it than a hosted runner has and run without it;
+#   - the pdf module is not tested here, nor are interop and bench.
+# Some tests also check messages with the runner's openssl command. A check that
+# needs a newer OpenSSL than the runner has is left out ("go test -v" says so).
+# No PKCS#11 token is installed, so the hwkeys tests that need one are skipped.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (linux, go ${{ matrix.go }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.24.x", stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: cmd/onecrypto/go.sum
+      - name: gofmt
+        if: matrix.go == 'stable'
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: vet
+        run: |
+          go vet ./...
+          go -C cmd/onecrypto vet ./...
+          go -C hwkeys vet ./...
+      - name: build
+        run: |
+          go build ./...
+          go -C cmd/onecrypto build ./...
+          go -C hwkeys build ./...
+      - name: test
+        run: |
+          packages=$(go list ./... | grep -vx recursiveai.org/go/onecrypto/openpgp)
+          # shellcheck disable=SC2086 # one argument per package
+          go test -race -count=1 $packages
+          go test -count=1 ./openpgp
+          go -C cmd/onecrypto test -race -count=1 ./...
+          go -C hwkeys test -race -count=1 ./...

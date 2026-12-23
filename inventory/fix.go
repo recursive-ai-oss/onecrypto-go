@@ -222,6 +222,8 @@ func (f *fixer) add(suffix string, data []byte, private bool) {
 // a key-encapsulation target (the default) adds a post-quantum encryption
 // subkey; an ML-DSA target makes a new key with the same user IDs, certified by
 // the old one, and writes the old key's revocation without applying it.
+// A key file that holds more than the key, other text or a second block, is
+// refused: the new key takes its place and the rest would be lost.
 //
 // Certificates and messages read are not trusted. A certificate that a CA of
 // the caller issues takes over only the extensions that describe its subject

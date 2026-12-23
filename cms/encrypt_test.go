@@ -72,10 +72,23 @@ func recipientCases(t *testing.T) []recipientCase {
 		cms.RecipientKey{Password: []byte("secret")}, []string{"-pwri_password", "secret"}})
 }
 
+// authEnvelopedDataOID is the DER of id-ct-authEnvelopedData,
+// 1.2.840.113549.1.9.16.1.23, the content type at the start of such a message.
+var authEnvelopedDataOID = []byte{6, 11, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 16, 1, 23}
+
 func opensslDecrypts(t *testing.T, msg, want []byte, args []string) {
 	t.Helper()
-	path, err := exec.LookPath("openssl")
-	if err != nil || args == nil {
+	if args == nil {
+		return
+	}
+	major, minor := 1, 1
+	// OpenSSL reads AuthEnvelopedData (RFC 5083), which carries AES-GCM, from
+	// version 3.0.
+	if bytes.Contains(msg[:min(len(msg), 24)], authEnvelopedDataOID) {
+		major, minor = 3, 0
+	}
+	path := opensslNeeding(t, major, minor)
+	if path == "" {
 		return
 	}
 	dir := t.TempDir()

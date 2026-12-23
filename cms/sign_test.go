@@ -77,13 +77,19 @@ var identities = sync.OnceValue(func() map[string]identity {
 	return out
 })
 
-// openssl verifies msg with the openssl command, the independent reader. It is
-// skipped where there is none.
-func openssl(t *testing.T, msg, content []byte, detached bool, extra ...string) {
+// openssl verifies msg with the openssl command, the independent reader. res
+// is what this package made of msg.
+func openssl(t *testing.T, res *cms.Result, msg, content []byte, detached bool, extra ...string) {
 	t.Helper()
-	path, err := exec.LookPath("openssl")
-	if err != nil {
-		t.Log("no openssl command: not checked against it")
+	major, minor := 1, 1
+	for _, s := range res.Signers {
+		// Older versions cannot verify EdDSA in CMS (RFC 8419).
+		if s.KeyAlgorithm == policy.Ed25519 || s.KeyAlgorithm == policy.Ed448 {
+			major, minor = 3, 5
+		}
+	}
+	path := opensslNeeding(t, major, minor)
+	if path == "" {
 		return
 	}
 	dir := t.TempDir()
@@ -127,7 +133,7 @@ func verified(t *testing.T, msg, content []byte, detached bool, external bool) *
 		t.Fatal(err)
 	}
 	if external {
-		openssl(t, msg, content, detached)
+		openssl(t, res, msg, content, detached)
 	}
 	return res
 }
@@ -270,7 +276,7 @@ func TestSignSeveral(t *testing.T) {
 	if err := os.WriteFile(bundle, anchors, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	openssl(t, msg, content, false, "-cades", "-CAfile", bundle, "-partial_chain", "-purpose", "any")
+	openssl(t, res, msg, content, false, "-cades", "-CAfile", bundle, "-partial_chain", "-purpose", "any")
 	if len(res.Signers) != 3 || len(res.Certificates) != 4 || len(res.CRLs) != 1 {
 		t.Fatal(len(res.Signers), len(res.Certificates), len(res.CRLs))
 	}
