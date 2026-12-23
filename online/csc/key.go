@@ -64,7 +64,7 @@ func (c *Client) Key(ctx context.Context, id string, opts KeyOptions) (*Key, err
 	var pub crypto.PublicKey
 	if x, err := x509.ParseCertificate(cred.Certificates[0]); err == nil {
 		pub = x.PublicKey
-	} else if own, err := pkix.ParseCertificate(cred.Certificates[0]); err == nil {
+	} else if own, err := pkix.ParseCertificate(cred.Certificates[0], nil); err == nil {
 		// Brainpool curves, which crypto/x509 does not read.
 		pub, err = own.PublicKey.Key()
 		if err != nil {

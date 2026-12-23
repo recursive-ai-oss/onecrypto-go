@@ -426,7 +426,7 @@ func readCertificate(der []byte) *candidate {
 	if err != nil {
 		c = nil
 	}
-	full, err := pkix.ParseCertificate(der)
+	full, err := pkix.ParseCertificate(der, nil)
 	if err != nil {
 		if c == nil || c.PublicKey == nil {
 			return nil

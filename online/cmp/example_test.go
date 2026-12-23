@@ -15,8 +15,15 @@ func ExampleEnroll() {
 	c := &cmp.Client{URL: "http://ca.example/pkix/", Protection: cmp.Protection{
 		Secret: []byte("a long random shared secret"), KeyID: []byte("device-42")}}
 	get := func(ctx context.Context) error {
-		cert, key, err := cmp.Enroll(ctx, c, "CN=device.example")
-		_, _ = cert, key
+		got, err := cmp.Enroll(ctx, c, "CN=device.example")
+		var pending *cmp.PendingError
+		if errors.As(err, &pending) {
+			// Keep pending.Key and call c.Poll with pending.Transaction later.
+			return err
+		}
+		if err == nil {
+			_, _, _ = got.Certificate, got.Chain, got.Key
+		}
 		return err
 	}
 	_ = get // Calling it contacts the server.
@@ -77,4 +84,13 @@ func ExampleParse() {
 	_, err := cmp.Parse([]byte("not a message"))
 	fmt.Println(errors.Is(err, onecrypto.ErrFormat))
 	// Output: true
+}
+
+func ExampleClient_Poll() {
+	poll := func(ctx context.Context, c *cmp.Client, pending *cmp.PendingError) (*cmp.Response, error) {
+		return c.Poll(ctx, pending.Transaction)
+	}
+	_ = poll // Calling it contacts the server.
+	fmt.Println((&cmp.PendingError{}).Error())
+	// Output: cmp: the request is pending
 }

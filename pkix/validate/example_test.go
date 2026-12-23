@@ -11,7 +11,7 @@ import (
 )
 
 func ExampleValidate() {
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func (a authorities) Revocation(context.Context, *pkix.Certificate, *pkix.Certif
 }
 
 func ExampleValidateContext() {
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	if err != nil {
 		log.Fatal(err)
 	}

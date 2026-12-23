@@ -121,7 +121,22 @@ func TestPending(t *testing.T) {
 		return 202, http.Header{"Retry-After": {"120"}}, nil
 	})
 	r, err := c.Enroll(context.Background(), request(t, newKey(t)))
-	if err != nil || !r.Pending || r.Certificate != nil || r.RetryAfter != 2*time.Minute {
+	var pending *PendingError
+	if r != nil || !errors.As(err, &pending) || pending.RetryAfter != 2*time.Minute || len(pending.Request) == 0 || pending.Key != nil {
+		t.Fatal(r, err)
+	}
+}
+
+// A refusal carries the authority's reason.
+func TestRefused(t *testing.T) {
+	c := client(func(*http.Request) (int, http.Header, []byte) {
+		return 400, nil, []byte("no such profile\r\n\x1b")
+	})
+	r, err := c.Enroll(context.Background(), request(t, newKey(t)))
+	var refused *StatusError
+	var fetch *online.Error
+	if r != nil || !errors.As(err, &refused) || refused.Status != 400 || refused.Text != "no such profile" ||
+		!errors.Is(err, online.ErrRejected) || !errors.As(err, &fetch) {
 		t.Fatal(r, err)
 	}
 }

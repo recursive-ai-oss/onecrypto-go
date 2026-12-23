@@ -10,6 +10,7 @@ import (
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/pbe"
 	"recursiveai.org/go/onecrypto/internal/pemutil"
+	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/scrypt"
 )
 
@@ -60,7 +61,7 @@ func Encrypt(privateKeyInfo, password []byte, opts *EncryptOptions) ([]byte, err
 	if opts != nil {
 		o = *opts
 	}
-	if _, err := Parse(privateKeyInfo); err != nil {
+	if _, err := Parse(privateKeyInfo, policy.Limits{}); err != nil {
 		return nil, err
 	}
 	prf, ok := prfNames[o.PRF]
@@ -107,13 +108,13 @@ func IsEncrypted(data []byte) bool {
 // password. A wrong password and altered data give the same error, which
 // matches both onecrypto.ErrPassphrase and onecrypto.ErrTampered. Key
 // derivation is bounded by MaxPBKDF2Iterations, MaxScryptWork, MaxKDFMemory
-// and MaxSaltSize of [Options.Limits] before it starts.
-func Decrypt(data, password []byte) (*PrivateKeyInfo, error) {
-	return Options{}.Decrypt(data, password)
+// and MaxSaltSize of limits before it starts.
+// A zero limits means the default limits.
+func Decrypt(data, password []byte, limits policy.Limits) (*PrivateKeyInfo, error) {
+	return options{Limits: limits}.decrypt(data, password)
 }
 
-// Decrypt is [Decrypt] under the limits of o.
-func (o Options) Decrypt(data, password []byte) (*PrivateKeyInfo, error) {
+func (o options) decrypt(data, password []byte) (*PrivateKeyInfo, error) {
 	if _, err := o.decode(data); err != nil {
 		return nil, err
 	}
@@ -128,7 +129,7 @@ func (o Options) Decrypt(data, password []byte) (*PrivateKeyInfo, error) {
 	var key *PrivateKeyInfo
 	meter := pbe.NewMeter(o.Limits)
 	out, err := pbe.Decrypt(meter, alg, ct, pbe.Password{UTF8: password}, func(p []byte) bool {
-		key, err = o.Parse(p)
+		key, err = o.parse(p)
 		return err == nil
 	})
 	clear(out)
@@ -154,12 +155,12 @@ func isPrivateKeyLabel(label string) bool {
 //
 // DEK-Info encryption derives its key with one round of MD5 and has no
 // integrity check. It is read and never written.
-func ParsePEM(data, password []byte) (*PrivateKeyInfo, error) {
-	return Options{}.ParsePEM(data, password)
+// A zero limits means the default limits.
+func ParsePEM(data, password []byte, limits policy.Limits) (*PrivateKeyInfo, error) {
+	return options{Limits: limits}.parsePEM(data, password)
 }
 
-// ParsePEM is [ParsePEM] under the limits of o.
-func (o Options) ParsePEM(data, password []byte) (*PrivateKeyInfo, error) {
+func (o options) parsePEM(data, password []byte) (*PrivateKeyInfo, error) {
 	if int64(len(data)) > o.limits().MaxContentSize {
 		return nil, errs.New(errs.ErrLimit, "pkcs8: input too large")
 	}
@@ -172,26 +173,32 @@ func (o Options) ParsePEM(data, password []byte) (*PrivateKeyInfo, error) {
 			return nil, malformed("PEM: no private key block")
 		}
 		if isPrivateKeyLabel(block.Type) {
-			return o.ParseBlock(block, password)
+			return o.parseBlock(block, password)
 		}
 		data = rest
 	}
 }
 
-// ParseBlock reads one PEM block of the types [ParsePEM] reads.
-func (o Options) ParseBlock(block *pem.Block, password []byte) (*PrivateKeyInfo, error) {
+// ParseBlock reads one PEM block holding a private key: PKCS #8, encrypted or
+// not, or the older RSA, EC and DSA forms. A zero limits means the default
+// limits.
+func ParseBlock(block *pem.Block, password []byte, limits policy.Limits) (*PrivateKeyInfo, error) {
+	return options{Limits: limits}.parseBlock(block, password)
+}
+
+func (o options) parseBlock(block *pem.Block, password []byte) (*PrivateKeyInfo, error) {
 	var convert func([]byte) (*PrivateKeyInfo, error)
 	switch block.Type {
 	case "PRIVATE KEY":
-		convert = o.Parse
+		convert = o.parse
 	case "ENCRYPTED PRIVATE KEY":
-		return o.Decrypt(block.Bytes, password)
+		return o.decrypt(block.Bytes, password)
 	case "RSA PRIVATE KEY":
-		convert = o.FromPKCS1
+		convert = o.fromPKCS1
 	case "EC PRIVATE KEY":
-		convert = o.FromSEC1
+		convert = o.fromSEC1
 	case "DSA PRIVATE KEY":
-		convert = o.FromDSA
+		convert = o.fromDSA
 	default:
 		return nil, unusable("PEM block type")
 	}

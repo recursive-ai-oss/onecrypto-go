@@ -78,7 +78,7 @@ func (r *Report) AddTLSEndpoint(e TLSEndpoint) {
 			continue
 		}
 		at := location + "!certificate-" + strconv.Itoa(i+1)
-		parsed, err := pkix.ParseCertificate(c.Raw)
+		parsed, err := pkix.ParseCertificate(c.Raw, nil)
 		if err != nil {
 			r.Issues = append(r.Issues, Issue{at, Malformed, err.Error()})
 			continue
@@ -167,7 +167,7 @@ func (r *Report) AddSystemRoots(ctx context.Context) error {
 			}
 			seen[string(b.Bytes)] = true
 			at := location + "!" + strconv.Itoa(n)
-			c, err := pkix.ParseCertificate(b.Bytes)
+			c, err := pkix.ParseCertificate(b.Bytes, nil)
 			if err != nil {
 				r.Issues = append(r.Issues, Issue{at, Malformed, err.Error()})
 				continue

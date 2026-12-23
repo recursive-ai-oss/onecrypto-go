@@ -68,6 +68,17 @@ func RetryAfter(h http.Header, now time.Time) (time.Duration, bool) {
 	return min(max(t.Sub(now), 0), day), true
 }
 
+// Without returns certs without the leaf, for the chain of an answer.
+func Without(certs []*pkix.Certificate, leaf *pkix.Certificate) []*pkix.Certificate {
+	var out []*pkix.Certificate
+	for _, c := range certs {
+		if !bytes.Equal(c.Raw, leaf.Raw) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // Poll bounds the waiting of one polling loop.
 type Poll struct {
 	deadline time.Time
@@ -186,7 +197,7 @@ type Requested struct {
 
 // FromRequest takes what a PKCS #10 request asks for.
 func FromRequest(csr []byte) (Requested, error) {
-	r, err := pkix.ParseRequest(csr)
+	r, err := pkix.ParseRequest(csr, nil)
 	if err != nil {
 		return Requested{}, err
 	}

@@ -131,7 +131,7 @@ func (c *OCSP) Query(ctx context.Context, cert, issuer *pkix.Certificate) (*OCSP
 		if c.UseCache && nonce == nil {
 			r.Cache = ContentCache
 			r.Reusable = func(body []byte) bool {
-				res, err := pkix.ParseOCSPResponse(body)
+				res, err := pkix.ParseOCSPResponse(body, nil)
 				if err != nil || res.Status != pkix.OCSPSuccessful {
 					return false
 				}
@@ -163,7 +163,7 @@ func (c *OCSP) Query(ctx context.Context, cert, issuer *pkix.Certificate) (*OCSP
 		return nil, err
 	}
 
-	parsed, err := pkix.ParseOCSPResponse(res.Body)
+	parsed, err := pkix.ParseOCSPResponse(res.Body, nil)
 	if err != nil {
 		return nil, err
 	}

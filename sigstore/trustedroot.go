@@ -121,7 +121,7 @@ func ParseTrustedRoot(data []byte, limits policy.Limits) (*TrustedRoot, error) {
 			for _, c := range r.list(chain, "certificates", maxAuthorityCertificates) {
 				der := r.needOctets(r.object(c, "certificates", "rawBytes"), "rawBytes")
 				if r.err == nil {
-					if _, err := pkix.ParseCertificate(der); err != nil {
+					if _, err := pkix.ParseCertificate(der, nil); err != nil {
 						r.fail("a certificate does not parse")
 					}
 				}

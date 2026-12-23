@@ -48,9 +48,10 @@
 // # Errors
 //
 // A status that is not success over HTTP is an *online.Error, which matches
-// online.ErrRejected. A refusal of the request is not an error but a
-// [Response] with status Failure. An answer that cannot be read matches
-// onecrypto.ErrFormat, one that does not prove what it claims
+// online.ErrRejected. A nil error means the certificate or list asked for is
+// there. A refusal of the request is a [*StatusError], which matches
+// online.ErrRejected too, and a request the authority has not decided yet is a
+// [*PendingError]. An answer that cannot be read matches onecrypto.ErrFormat, one that does not prove what it claims
 // onecrypto.ErrTampered, a weak algorithm that was not allowed
 // onecrypto.ErrPolicy and an exceeded bound onecrypto.ErrLimit.
 //
@@ -68,6 +69,7 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -136,44 +138,16 @@ type Capabilities struct {
 	GetNextCACert                           bool
 }
 
-// Status is the pkiStatus of a reply.
-type Status int
-
-// The statuses.
-const (
-	Success Status = 0
-	Failure Status = 2
-	Pending Status = 3
-)
-
-// String returns "success", "failure" or "pending".
-func (s Status) String() string {
-	switch s {
-	case Success:
-		return "success"
-	case Failure:
-		return "failure"
-	case Pending:
-		return "pending"
-	}
-	return "unknown"
-}
-
-// Response is the answer to a request.
+// Response is what a request got: a nil error from a [Client] method means
+// what was asked for is in it.
 type Response struct {
-	Status Status
-	// FailInfo says why, for Failure: "bad-alg", "bad-message-check",
-	// "bad-request", "bad-time" or "bad-cert-id".
-	FailInfo string
-	// Certificate is the issued or retrieved certificate.
+	// Certificate is the issued or retrieved certificate, nil after GetCRL.
 	Certificate *pkix.Certificate
-	// Certificates is everything the reply carried.
+	// Certificates is everything the reply carried, none of it validated.
 	Certificates []*pkix.Certificate
 	// CRL is the DER revocation list of GetCRL. Its signature and currency are
 	// for the caller to check.
 	CRL []byte
-	// Transaction is what [Client.Poll] takes, set when Pending.
-	Transaction *Transaction
 }
 
 // Transaction is a pending enrolment. It holds the key that signs and
@@ -225,21 +199,40 @@ const (
 var failNames = map[string]string{"0": "bad-alg", "1": "bad-message-check", "2": "bad-request", "3": "bad-time",
 	"4": "bad-cert-id"}
 
-// Enroll makes a 3072-bit RSA key, asks for a certificate for subject
-// (written as in RFC 4514) with the challenge password, if not empty, and
-// returns both. A pending answer is a [*PendingError]. c.AllowPKCS1v15 and
-// c.Fingerprint (or c.TrustFirstAnswer) must be set.
-func Enroll(ctx context.Context, c *Client, subject, challenge string) (*pkix.Certificate, crypto.Signer, error) {
+// Enrollment is what [Enroll] got.
+type Enrollment struct {
+	// Certificate is the issued certificate.
+	Certificate *pkix.Certificate
+	// Chain is the other certificates of the reply, as sent: none of them is
+	// validated.
+	Chain []*pkix.Certificate
+	// Key is the private key made for the certificate. It is secret.
+	Key crypto.Signer `json:"-"`
+}
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Enrollment) String() string { return "scep.Enrollment" }
+
+// GoString does the same for %#v.
+func (v Enrollment) GoString() string { return v.String() }
+
+// Enroll makes a 3072-bit RSA key and asks for a certificate for subject
+// (written as in RFC 4514) with the challenge password, if not empty. A nil
+// error means the certificate is there. A pending request is a
+// [*PendingError], which holds the key; a refusal is a [*StatusError].
+// c.AllowPKCS1v15 and c.Fingerprint (or c.TrustFirstAnswer) must be set.
+func Enroll(ctx context.Context, c *Client, subject, challenge string) (*Enrollment, error) {
 	if err := c.ready(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	name, err := pkix.ParseNameString(subject)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 3072)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	t := &pkix.RequestTemplate{Subject: name}
 	if challenge != "" {
@@ -247,34 +240,33 @@ func Enroll(ctx context.Context, c *Client, subject, challenge string) (*pkix.Ce
 		b.UTF8String(challenge)
 		value, err := b.Bytes()
 		if err != nil {
-			return nil, nil, enroll.Unsupported("scep: the challenge password is not text")
+			return nil, enroll.Unsupported("scep: the challenge password is not text")
 		}
 		t.Attributes = []pkix.Attribute{{Type: oidChallengePassword, Values: [][]byte{value}}}
 	}
 	csr, err := pkix.CreateRequest(t, key, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	r, err := c.Enroll(ctx, csr.Raw, key)
-	switch {
-	case err != nil:
-		return nil, nil, err
-	case r.Status == Pending:
-		return nil, nil, &PendingError{Transaction: r.Transaction, Key: key}
-	case r.Status != Success:
-		return nil, nil, &FailureError{r.FailInfo}
+	if err != nil {
+		var pending *PendingError
+		if errors.As(err, &pending) {
+			pending.Key = key
+		}
+		return nil, err
 	}
-	return r.Certificate, key, nil
+	return &Enrollment{Certificate: r.Certificate, Chain: enroll.Without(r.Certificates, r.Certificate), Key: key}, nil
 }
 
-// PendingError is returned by [Enroll] when the authority has not issued yet.
-// It holds the private key: handle the error value as the secret it carries.
-// Encoding it as JSON leaves the key out.
+// PendingError reports that the authority has not issued yet. Wait, then call
+// [Client.Poll] with Transaction. It holds the private key: handle the error
+// value as the secret it carries. Encoding it as JSON leaves the key out.
 type PendingError struct {
 	// Transaction is what [Client.Poll] takes.
 	Transaction *Transaction
-	// Key is the private key the certificate is asked for, which [Enroll]
-	// made. It is secret: keep it until the certificate arrives.
+	// Key is the private key [Enroll] made, and nil from the methods of Client,
+	// whose caller has it. It is secret: keep it until the certificate arrives.
 	Key crypto.Signer `json:"-"`
 }
 
@@ -288,14 +280,18 @@ func (v PendingError) GoString() string { return v.String() }
 // Error says that the request is pending.
 func (e *PendingError) Error() string { return "scep: the request is pending" }
 
-// FailureError is the refusal [Enroll] reports. It matches online.ErrRejected.
-type FailureError struct{ FailInfo string }
+// StatusError is a refusal by the authority. It matches online.ErrRejected.
+type StatusError struct {
+	// FailInfo is the reason: "bad-alg", "bad-message-check", "bad-request",
+	// "bad-time" or "bad-cert-id".
+	FailInfo string
+}
 
 // Error names the reason.
-func (e *FailureError) Error() string { return "scep: the authority refused: " + e.FailInfo }
+func (e *StatusError) Error() string { return "scep: the authority refused: " + e.FailInfo }
 
 // Is matches online.ErrRejected.
-func (e *FailureError) Is(target error) bool { return target == online.ErrRejected }
+func (e *StatusError) Is(target error) bool { return target == online.ErrRejected }
 
 func (c *Client) get(ctx context.Context, operation, message string) (*online.Response, error) {
 	q := "operation=" + operation
@@ -399,7 +395,7 @@ func (c *Client) CACertificates(ctx context.Context) ([]*pkix.Certificate, error
 // parseCACert reads the answer to GetCACert: one certificate, or a certs-only
 // message (RFC 8894 4.2.1).
 func parseCACert(body []byte) ([]*pkix.Certificate, error) {
-	if c, err := pkix.ParseCertificate(body); err == nil {
+	if c, err := pkix.ParseCertificate(body, nil); err == nil {
 		return []*pkix.Certificate{c}, nil
 	}
 	sd, err := degenerate(body)
@@ -659,7 +655,7 @@ func (c *Client) request(csr []byte, key crypto.Signer) (*Transaction, error) {
 	if c.AllowOtherNames {
 		want.Subject, want.Names = pkix.Name{}, nil
 	}
-	parsed, err := pkix.ParseRequest(csr)
+	parsed, err := pkix.ParseRequest(csr, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -758,8 +754,13 @@ func (c *Client) retrieve(ctx context.Context, messageType string, serial *big.I
 	rand.Read(random)
 	t := &Transaction{id: hex.EncodeToString(random), signer: cert, key: key}
 	r, err := c.operation(ctx, messageType, data, t)
-	if err != nil || r.Status != Success {
-		return r, err
+	var pending *PendingError
+	if errors.As(err, &pending) {
+		// RFC 8894 3.2.1.3: only an enrolment can be polled for.
+		return nil, enroll.Malformed("scep: the reply to a retrieval is pending")
+	}
+	if err != nil {
+		return nil, err
 	}
 	if messageType == getCRL {
 		if r.CRL == nil {

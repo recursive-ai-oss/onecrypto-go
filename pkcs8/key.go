@@ -16,6 +16,7 @@ import (
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/pqkey"
 	"recursiveai.org/go/onecrypto/pkix"
+	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/x448"
 )
 
@@ -79,7 +80,7 @@ type ecPrivateKey struct {
 	curve          asn1.ObjectIdentifier
 }
 
-func (o Options) parseEC(data []byte) (ecPrivateKey, error) {
+func (o options) parseEC(data []byte) (ecPrivateKey, error) {
 	var k ecPrivateKey
 	bad := malformed("EC private key")
 	e, err := o.decode(data)
@@ -156,7 +157,7 @@ func (k *PrivateKeyInfo) Key() (crypto.PrivateKey, error) {
 		if err != nil {
 			return nil, err
 		}
-		ec, err := Options{}.parseEC(k.PrivateKey)
+		ec, err := options{}.parseEC(k.PrivateKey)
 		if err != nil {
 			return nil, err
 		}
@@ -195,7 +196,7 @@ func (k *PrivateKeyInfo) Key() (crypto.PrivateKey, error) {
 		if alg.Parameters != nil {
 			return nil, malformed("key parameters")
 		}
-		e, err := Options{}.decode(k.PrivateKey)
+		e, err := options{}.decode(k.PrivateKey)
 		if err != nil || !e.IsUniversal(der.TagOctetString) {
 			return nil, malformed("private key")
 		}
@@ -228,8 +229,9 @@ func (k *PrivateKeyInfo) Key() (crypto.PrivateKey, error) {
 
 // ParsePrivateKey reads an unencrypted PrivateKeyInfo and returns its key, as
 // [PrivateKeyInfo.Key] does.
-func ParsePrivateKey(data []byte) (crypto.PrivateKey, error) {
-	k, err := Parse(data)
+// A zero limits means the default limits.
+func ParsePrivateKey(data []byte, limits policy.Limits) (crypto.PrivateKey, error) {
+	k, err := Parse(data, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -373,10 +375,12 @@ func (k *PrivateKeyInfo) MarshalPublicKey() ([]byte, error) {
 }
 
 // FromPKCS1 wraps an RSAPrivateKey (RFC 8017 A.1.2) in a PrivateKeyInfo.
-func FromPKCS1(data []byte) (*PrivateKeyInfo, error) { return Options{}.FromPKCS1(data) }
+// A zero limits means the default limits.
+func FromPKCS1(data []byte, limits policy.Limits) (*PrivateKeyInfo, error) {
+	return options{Limits: limits}.fromPKCS1(data)
+}
 
-// FromPKCS1 is [FromPKCS1] under the limits of o.
-func (o Options) FromPKCS1(data []byte) (*PrivateKeyInfo, error) {
+func (o options) fromPKCS1(data []byte) (*PrivateKeyInfo, error) {
 	f, err := o.integers(data, 9, 10)
 	if err != nil {
 		return nil, err
@@ -390,7 +394,7 @@ func (o Options) FromPKCS1(data []byte) (*PrivateKeyInfo, error) {
 	return build(oidRSA, null, data)
 }
 
-func (o Options) integers(data []byte, min, max int) ([]der.Element, error) {
+func (o options) integers(data []byte, min, max int) ([]der.Element, error) {
 	e, err := o.decode(data)
 	if err != nil {
 		return nil, err
@@ -404,10 +408,12 @@ func (o Options) integers(data []byte, min, max int) ([]der.Element, error) {
 
 // FromSEC1 converts an ECPrivateKey (SEC 1 C.4, RFC 5915), which has to name
 // its curve, to a PrivateKeyInfo.
-func FromSEC1(data []byte) (*PrivateKeyInfo, error) { return Options{}.FromSEC1(data) }
+// A zero limits means the default limits.
+func FromSEC1(data []byte, limits policy.Limits) (*PrivateKeyInfo, error) {
+	return options{Limits: limits}.fromSEC1(data)
+}
 
-// FromSEC1 is [FromSEC1] under the limits of o.
-func (o Options) FromSEC1(data []byte) (*PrivateKeyInfo, error) {
+func (o options) fromSEC1(data []byte) (*PrivateKeyInfo, error) {
 	ec, err := o.parseEC(data)
 	if err != nil {
 		return nil, err
@@ -435,10 +441,12 @@ func (o Options) FromSEC1(data []byte) (*PrivateKeyInfo, error) {
 
 // FromDSA converts the DSA private key form of OpenSSL, a SEQUENCE of the
 // version, p, q, g, y and x, to a PrivateKeyInfo.
-func FromDSA(data []byte) (*PrivateKeyInfo, error) { return Options{}.FromDSA(data) }
+// A zero limits means the default limits.
+func FromDSA(data []byte, limits policy.Limits) (*PrivateKeyInfo, error) {
+	return options{Limits: limits}.fromDSA(data)
+}
 
-// FromDSA is [FromDSA] under the limits of o.
-func (o Options) FromDSA(data []byte) (*PrivateKeyInfo, error) {
+func (o options) fromDSA(data []byte) (*PrivateKeyInfo, error) {
 	f, err := o.integers(data, 6, 6)
 	if err != nil {
 		return nil, err

@@ -38,9 +38,9 @@ func newRevokedCA(t *testing.T) *revokedCA {
 			t.Fatal(err)
 		}
 	}
-	root, err := pkix.CreateCA("Root")
+	root, err := pkix.NewCA("Root")
 	check(err)
-	namesake, err := pkix.CreateCA("Inter")
+	namesake, err := pkix.NewCA("Inter")
 	check(err)
 	now := time.Now().UTC().Truncate(time.Second)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -69,7 +69,7 @@ func newRevokedCA(t *testing.T) *revokedCA {
 		list(r.inter, 1),
 	}
 	for range 8 {
-		c, err := pkix.CreateCA("Inter")
+		c, err := pkix.NewCA("Inter")
 		check(err)
 		r.junkCerts = append(r.junkCerts, certificate(t, c.Certificate))
 	}

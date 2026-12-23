@@ -199,7 +199,7 @@ func (s *scanner) der(it *Item, data []byte) (bool, error) {
 }
 
 func (s *scanner) certificate(it *Item, data []byte) error {
-	c, err := pkix.ParseCertificate(data)
+	c, err := pkix.ParseCertificate(data, nil)
 	if err != nil {
 		return err
 	}
@@ -208,7 +208,7 @@ func (s *scanner) certificate(it *Item, data []byte) error {
 }
 
 func (s *scanner) request(it *Item, data []byte) error {
-	r, err := pkix.ParseRequest(data)
+	r, err := pkix.ParseRequest(data, nil)
 	if err != nil {
 		return err
 	}
@@ -219,7 +219,7 @@ func (s *scanner) request(it *Item, data []byte) error {
 }
 
 func (s *scanner) crl(it *Item, data []byte) error {
-	c, err := pkix.ParseCRL(data)
+	c, err := pkix.ParseCRL(data, nil)
 	if err != nil {
 		return err
 	}
@@ -228,7 +228,7 @@ func (s *scanner) crl(it *Item, data []byte) error {
 }
 
 func (s *scanner) ocsp(it *Item, data []byte) error {
-	r, err := pkix.ParseOCSPResponse(data)
+	r, err := pkix.ParseOCSPResponse(data, nil)
 	if err != nil {
 		return err
 	}

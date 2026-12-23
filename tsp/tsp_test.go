@@ -21,7 +21,7 @@ var policyID = []int{1, 3, 6, 1, 4, 1, 32473, 1}
 
 func setup(t testing.TB) (*pkix.Identity, *tsp.Authority) {
 	t.Helper()
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func FuzzParse(f *testing.F) {
 }
 
 func Example() {
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	if err != nil {
 		log.Fatal(err)
 	}

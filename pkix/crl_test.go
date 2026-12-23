@@ -28,7 +28,7 @@ func fixture(t testing.TB, name string) []byte {
 }
 
 func certificate(t testing.TB, name string) *pkix.Certificate {
-	c, err := pkix.ParseCertificate(fixture(t, name))
+	c, err := pkix.ParseCertificate(fixture(t, name), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func certificate(t testing.TB, name string) *pkix.Certificate {
 
 func TestCRLFromOpenSSL(t *testing.T) {
 	ca, leaf := certificate(t, "ca.der"), certificate(t, "leaf.der")
-	l, err := pkix.ParseCRL(fixture(t, "crl.der"))
+	l, err := pkix.ParseCRL(fixture(t, "crl.der"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestCRLFromStandardLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := pkix.ParseCRL(raw)
+	l, err := pkix.ParseCRL(raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestCRLFromStandardLibrary(t *testing.T) {
 	if i != 3000 {
 		t.Fatal(i)
 	}
-	if _, err := (pkix.ParseOptions{MaxCRLSize: len(raw) - 1}).ParseCRL(raw); !errors.Is(err, onecrypto.ErrLimit) {
+	if _, err := pkix.ParseCRL(raw, &pkix.ParseOptions{MaxCRLSize: len(raw) - 1}); !errors.Is(err, onecrypto.ErrLimit) {
 		t.Fatal(err)
 	}
 }
@@ -114,11 +114,11 @@ func TestCRLFromStandardLibrary(t *testing.T) {
 func TestMalformedCRL(t *testing.T) {
 	raw := fixture(t, "crl.der")
 	for i := range len(raw) {
-		if _, err := pkix.ParseCRL(raw[:i]); !errors.Is(err, onecrypto.ErrFormat) {
+		if _, err := pkix.ParseCRL(raw[:i], nil); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Fatal(i, err)
 		}
 	}
-	if _, err := pkix.ParseCRL(append(bytes.Clone(raw), 0)); !errors.Is(err, onecrypto.ErrFormat) {
+	if _, err := pkix.ParseCRL(append(bytes.Clone(raw), 0), nil); !errors.Is(err, onecrypto.ErrFormat) {
 		t.Fatal("trailing data:", err)
 	}
 	// Any altered octet either stops the parse or the signature.
@@ -126,7 +126,7 @@ func TestMalformedCRL(t *testing.T) {
 	for i := range len(raw) {
 		altered := bytes.Clone(raw)
 		altered[i] ^= 1
-		l, err := pkix.ParseCRL(altered)
+		l, err := pkix.ParseCRL(altered, nil)
 		if err != nil {
 			continue
 		}
@@ -212,7 +212,7 @@ func TestNameMatch(t *testing.T) {
 func FuzzParseCRL(f *testing.F) {
 	f.Add(fixture(f, "crl.der"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		l, err := pkix.ParseCRL(data)
+		l, err := pkix.ParseCRL(data, nil)
 		if err != nil {
 			return
 		}
@@ -227,7 +227,7 @@ func FuzzParseCRL(f *testing.F) {
 		}
 		readAll(l.Extensions)
 		l.UnknownCritical()
-		if _, err := pkix.ParseCRL(l.Raw); err != nil {
+		if _, err := pkix.ParseCRL(l.Raw, nil); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -288,9 +288,9 @@ func ExampleCRL_Lookup() {
 		}
 		return data
 	}
-	ca, _ := pkix.ParseCertificate(read("ca.der"))
-	leaf, _ := pkix.ParseCertificate(read("leaf.der"))
-	list, err := pkix.ParseCRL(read("crl.der"))
+	ca, _ := pkix.ParseCertificate(read("ca.der"), nil)
+	leaf, _ := pkix.ParseCertificate(read("leaf.der"), nil)
+	list, err := pkix.ParseCRL(read("crl.der"), nil)
 	if err != nil {
 		panic(err)
 	}

@@ -12,7 +12,7 @@ import (
 )
 
 func ExampleSignXAdES() {
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func ExampleAugmentXAdES() {
 }
 
 func ExamplePrepareXAdES() {
-	ca, err := pkix.CreateCA("Example Root")
+	ca, err := pkix.NewCA("Example Root")
 	if err != nil {
 		log.Fatal(err)
 	}

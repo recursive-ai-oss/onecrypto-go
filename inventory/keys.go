@@ -38,7 +38,7 @@ func keyAsset(info *pkcs8.PrivateKeyInfo) Asset {
 }
 
 func (s *scanner) privateKey(it *Item, data []byte) error {
-	info, err := pkcs8.Options{Limits: s.o.Limits}.Parse(data)
+	info, err := pkcs8.Parse(data, s.o.Limits)
 	if err != nil {
 		return err
 	}
@@ -51,9 +51,9 @@ func (s *scanner) otherPrivateKey(it *Item, data []byte) error {
 	if len(data) > maxPrivateKey {
 		return errors.New("not a key")
 	}
-	info, err := pkcs8.FromPKCS1(data)
+	info, err := pkcs8.FromPKCS1(data, policy.Limits{})
 	if err != nil {
-		if info, err = pkcs8.FromSEC1(data); err != nil {
+		if info, err = pkcs8.FromSEC1(data, policy.Limits{}); err != nil {
 			return err
 		}
 	}
@@ -108,7 +108,7 @@ func (s *scanner) encryptedKey(it *Item, data []byte) error {
 	}
 	a := Asset{Kind: PrivateKey}
 	if s.unlock(it.Location) {
-		if info, err := (pkcs8.Options{Limits: s.o.Limits}).Decrypt(data, s.o.Password); err == nil {
+		if info, err := pkcs8.Decrypt(data, s.o.Password, s.o.Limits); err == nil {
 			a = keyAsset(info)
 		} else {
 			s.issue(it.Location, Encrypted, "the password does not open this key")
@@ -128,7 +128,7 @@ func (s *scanner) legacyKey(it *Item, b *pem.Block, text []byte) error {
 		if len(b.Bytes) > maxPrivateKey {
 			return errors.New("key too large")
 		}
-		info, err := pkcs8.Options{Limits: s.o.Limits}.ParseBlock(b, nil)
+		info, err := pkcs8.ParseBlock(b, nil, s.o.Limits)
 		if err != nil {
 			return err
 		}
@@ -142,7 +142,7 @@ func (s *scanner) legacyKey(it *Item, b *pem.Block, text []byte) error {
 	}
 	a := Asset{Kind: PrivateKey, Algorithms: []AlgorithmUse{use(family, policy.RoleKey, "", 0, "")}}
 	if s.unlock(it.Location) {
-		if info, err := (pkcs8.Options{Limits: s.o.Limits}).ParseBlock(b, s.o.Password); err == nil {
+		if info, err := pkcs8.ParseBlock(b, s.o.Password, s.o.Limits); err == nil {
 			a = keyAsset(info)
 		} else if errors.Is(err, onecrypto.ErrPassphrase) {
 			s.issue(it.Location, Encrypted, "the password does not open this key")
@@ -155,7 +155,7 @@ func (s *scanner) legacyKey(it *Item, b *pem.Block, text []byte) error {
 
 // pkcs12 reads a key store (RFC 7292), reporting whether it is one.
 func (s *scanner) pkcs12(it *Item, data []byte) bool {
-	outline, err := pkcs12.Inspect(data)
+	outline, err := pkcs12.Inspect(data, policy.Limits{})
 	if err != nil {
 		return false
 	}
@@ -170,7 +170,7 @@ func (s *scanner) pkcs12(it *Item, data []byte) bool {
 	if !s.unlock(it.Location) {
 		return true
 	}
-	file, err := pkcs12.Options{Limits: s.o.Limits}.Parse(data, s.o.Password)
+	file, err := pkcs12.Parse(data, s.o.Password, &pkcs12.ParseOptions{Limits: s.o.Limits})
 	if err != nil {
 		if errors.Is(err, onecrypto.ErrPassphrase) {
 			s.issue(it.Location, Encrypted, "the password does not open this file")

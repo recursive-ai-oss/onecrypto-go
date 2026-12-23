@@ -89,7 +89,7 @@ func SystemAnchors(target *pkix.Certificate, o *Options) ([]Anchor, error) {
 		if slices.ContainsFunc(out, func(a Anchor) bool { return bytes.Equal(a.Certificate.Raw, raw) }) {
 			continue
 		}
-		if root, err := pkix.ParseCertificate(raw); err == nil {
+		if root, err := pkix.ParseCertificate(raw, nil); err == nil {
 			out = append(out, Anchor{Certificate: root})
 		}
 	}

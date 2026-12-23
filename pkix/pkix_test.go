@@ -36,7 +36,7 @@ func certFiles(t testing.TB) map[string][]byte {
 func TestAgainstX509(t *testing.T) {
 	compared := 0
 	for name, data := range certFiles(t) {
-		c, err := pkix.ParseCertificate(data)
+		c, err := pkix.ParseCertificate(data, nil)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
@@ -77,16 +77,16 @@ func TestAgainstX509(t *testing.T) {
 func TestMalformed(t *testing.T) {
 	data := certFiles(t)["../cms/testdata/openssl/rsa.cer"]
 	for n := range len(data) {
-		if _, err := pkix.ParseCertificate(data[:n]); !errors.Is(err, onecrypto.ErrFormat) {
+		if _, err := pkix.ParseCertificate(data[:n], nil); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Fatalf("truncated at %d: %v", n, err)
 		}
 	}
-	if _, err := pkix.ParseCertificate(append(bytes.Clone(data), 0)); !errors.Is(err, onecrypto.ErrFormat) {
+	if _, err := pkix.ParseCertificate(append(bytes.Clone(data), 0), nil); !errors.Is(err, onecrypto.ErrFormat) {
 		t.Error("trailing data:", err)
 	}
 	// The result does not alias the caller's buffer.
 	buf := bytes.Clone(data)
-	c, err := pkix.ParseCertificate(buf)
+	c, err := pkix.ParseCertificate(buf, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func FuzzParseCertificate(f *testing.F) {
 		f.Add(b)
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		c, err := pkix.ParseCertificate(data)
+		c, err := pkix.ParseCertificate(data, nil)
 		if err != nil {
 			return
 		}
@@ -117,7 +117,7 @@ func FuzzParseCertificate(f *testing.F) {
 		c.KeyUsage()
 		c.SubjectKeyID()
 		c.PublicKey.Key()
-		if again, err := pkix.ParseCertificate(c.Raw); err != nil || !bytes.Equal(again.RawTBS, c.RawTBS) {
+		if again, err := pkix.ParseCertificate(c.Raw, nil); err != nil || !bytes.Equal(again.RawTBS, c.RawTBS) {
 			t.Fatal("re-parse", err)
 		}
 	})
@@ -125,7 +125,7 @@ func FuzzParseCertificate(f *testing.F) {
 
 func FuzzParseName(f *testing.F) {
 	for _, b := range certFiles(f) {
-		if c, err := pkix.ParseCertificate(b); err == nil {
+		if c, err := pkix.ParseCertificate(b, nil); err == nil {
 			f.Add(c.Subject.Raw)
 		}
 	}
@@ -144,7 +144,7 @@ func ExampleParseCertificate() {
 		fmt.Println(err)
 		return
 	}
-	c, err := pkix.ParseCertificate(data)
+	c, err := pkix.ParseCertificate(data, nil)
 	if err != nil {
 		fmt.Println(err)
 		return

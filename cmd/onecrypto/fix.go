@@ -37,7 +37,7 @@ func (e *environment) certificates(name string) ([]*pkix.Certificate, error) {
 			break
 		}
 		if b.Type == "CERTIFICATE" {
-			c, err := pkix.ParseCertificate(b.Bytes)
+			c, err := pkix.ParseCertificate(b.Bytes, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -45,7 +45,7 @@ func (e *environment) certificates(name string) ([]*pkix.Certificate, error) {
 		}
 	}
 	if out == nil {
-		c, err := pkix.ParseCertificate(data)
+		c, err := pkix.ParseCertificate(data, nil)
 		if err != nil {
 			return nil, fmt.Errorf("%s holds no certificate", name)
 		}

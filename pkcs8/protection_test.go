@@ -32,7 +32,9 @@ func TestEncryptNilPassword(t *testing.T) {
 
 func TestProtectionWarnings(t *testing.T) {
 	parse := func(name string) func() (*pkcs8.PrivateKeyInfo, error) {
-		return func() (*pkcs8.PrivateKeyInfo, error) { return pkcs8.Decrypt(read(t, name), []byte("secret")) }
+		return func() (*pkcs8.PrivateKeyInfo, error) {
+			return pkcs8.Decrypt(read(t, name), []byte("secret"), policy.Limits{})
+		}
 	}
 	write := func(o pkcs8.EncryptOptions) func() (*pkcs8.PrivateKeyInfo, error) {
 		return func() (*pkcs8.PrivateKeyInfo, error) {
@@ -40,7 +42,7 @@ func TestProtectionWarnings(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			return pkcs8.Decrypt(b, []byte("secret"))
+			return pkcs8.Decrypt(b, []byte("secret"), policy.Limits{})
 		}
 	}
 	for name, c := range map[string]struct {
@@ -49,7 +51,7 @@ func TestProtectionWarnings(t *testing.T) {
 	}{
 		"3DES of PKCS #12": {parse("p256.3des.der"), []string{"3DES-CBC", "PBKDF2", "SHA-1"}},
 		"DEK-Info": {func() (*pkcs8.PrivateKeyInfo, error) {
-			return pkcs8.ParsePEM(read(t, "p256.dek.pem"), []byte("secret"))
+			return pkcs8.ParsePEM(read(t, "p256.dek.pem"), []byte("secret"), policy.Limits{})
 		}, []string{"MD5"}},
 		"SHA-1 PRF":  {write(pkcs8.EncryptOptions{PRF: crypto.SHA1, Iterations: 10_000}), []string{"SHA-1"}},
 		"1000 times": {write(pkcs8.EncryptOptions{Iterations: 1000}), []string{"PBKDF2"}},

@@ -279,7 +279,7 @@ func (s *Session) publicKey(l *pkcs11.Lib, a *attributes, info KeyInfo) (crypto.
 			return nil, err
 		}
 		for _, c := range certs {
-			parsed, err := pkix.ParseCertificate(c.Raw)
+			parsed, err := pkix.ParseCertificate(c.Raw, nil)
 			if err != nil {
 				continue
 			}
@@ -470,7 +470,7 @@ func (s *Session) certificates(l *pkcs11.Lib, q Query) ([]Certificate, error) {
 // a read-write session. Give it the label and ID of its private key, so that
 // the two are found together.
 func (s *Session) ImportCertificate(der []byte, label string, id []byte) error {
-	c, err := pkix.ParseCertificate(der)
+	c, err := pkix.ParseCertificate(der, nil)
 	if err != nil {
 		return err
 	}

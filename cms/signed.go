@@ -227,7 +227,7 @@ func (sd *SignedData) setCertificates(e der.Element, l policy.Limits) error {
 	}
 	for _, it := range items {
 		if it.IsUniversal(der.TagSequence) {
-			if c, err := pkix.ParseCertificate(it.Raw); err == nil {
+			if c, err := pkix.ParseCertificate(it.Raw, nil); err == nil {
 				sd.Certificates = append(sd.Certificates, c)
 				continue
 			}

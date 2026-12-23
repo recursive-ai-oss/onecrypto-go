@@ -87,7 +87,7 @@ func TestRewriteKeepsKeyProtected(t *testing.T) {
 	}
 	scalar := key.D.FillBytes(make([]byte, 32))
 	for _, nested := range []bool{false, true} {
-		parsed, err := Parse(encryptedSafe(t, f.Keys[0].Info.Raw, []byte("old"), nested), []byte("old"))
+		parsed, err := Parse(encryptedSafe(t, f.Keys[0].Info.Raw, []byte("old"), nested), []byte("old"), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +108,7 @@ func TestRewriteKeepsKeyProtected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsed, err := Parse(out, []byte("pw")); err != nil || !parsed.Keys[0].Unshrouded {
+	if parsed, err := Parse(out, []byte("pw"), nil); err != nil || !parsed.Keys[0].Unshrouded {
 		t.Fatal("plain key bag in a plain safe:", err)
 	}
 }
@@ -155,7 +155,7 @@ func TestProtectionWarnings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f, err := Parse(data, []byte("secret"))
+		f, err := Parse(data, []byte("secret"), nil)
 		if err != nil {
 			t.Fatal(name, err)
 		}

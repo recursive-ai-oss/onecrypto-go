@@ -493,19 +493,19 @@ func FromX509(c *x509.Certificate) (*Certificate, error) {
 	if c == nil {
 		return nil, malformed("certificate (nil)")
 	}
-	return ParseCertificate(c.Raw)
+	return ParseCertificate(c.Raw, nil)
 }
 
-// ParseCertificate reads one certificate with the default limits. BER length
+// ParseCertificate reads one certificate. BER length
 // forms are accepted, since the signature is checked over the received octets;
 // nothing may follow the certificate. A repeated extension is refused. The
 // result aliases a copy of data.
-func ParseCertificate(data []byte) (*Certificate, error) {
-	return ParseOptions{}.ParseCertificate(data)
+// A nil opts means the default limits.
+func ParseCertificate(data []byte, opts *ParseOptions) (*Certificate, error) {
+	return optionsOf(opts).parseCertificate(data)
 }
 
-// ParseCertificate reads one certificate within the limits of o.
-func (o ParseOptions) ParseCertificate(data []byte) (*Certificate, error) {
+func (o ParseOptions) parseCertificate(data []byte) (*Certificate, error) {
 	const what = "certificate"
 	o = o.withDefaults()
 	e, err := decodeCopy(data, o.MaxSize, what)

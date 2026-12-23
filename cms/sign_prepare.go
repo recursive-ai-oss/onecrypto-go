@@ -440,7 +440,7 @@ func (p *plan) parseSigner(e der.Element, l policy.Limits) (*signerPlan, error) 
 	if err != nil {
 		return nil, err
 	}
-	cert, err := pkix.ParseCertificate(f[0].Raw)
+	cert, err := pkix.ParseCertificate(f[0].Raw, nil)
 	if err != nil {
 		return nil, errs.Wrap(errs.ErrFormat, "cms: prepared state: certificate", err)
 	}

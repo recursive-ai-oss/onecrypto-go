@@ -10,8 +10,8 @@ import (
 	"recursiveai.org/go/onecrypto/internal/errs"
 )
 
-// ParseOptions bounds what the parse methods accept. The zero value, which the
-// package-level Parse functions use, takes the default given beside each field.
+// ParseOptions bounds what the Parse functions accept. A nil pointer to it, and
+// each zero field, mean the default given beside the field.
 type ParseOptions struct {
 	// MaxSize is the largest certificate, request, attribute certificate or
 	// OCSP message in octets. Default 1 MiB.
@@ -38,6 +38,13 @@ type ParseOptions struct {
 	// Never make a trust decision on a structure read this way without
 	// refusing duplicates yourself.
 	KeepDuplicateExtensions bool
+}
+
+func optionsOf(opts *ParseOptions) ParseOptions {
+	if opts == nil {
+		return ParseOptions{}
+	}
+	return *opts
 }
 
 func (o ParseOptions) withDefaults() ParseOptions {

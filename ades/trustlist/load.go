@@ -204,7 +204,7 @@ func (o *Options) member(ctx context.Context, p Pointer, fetch Fetch) Outcome {
 // Real lists name certificates that are not well formed, which crypto/x509
 // reads.
 func publicKey(der []byte) crypto.PublicKey {
-	if c, err := pkix.ParseCertificate(der); err == nil {
+	if c, err := pkix.ParseCertificate(der, nil); err == nil {
 		if key, err := c.PublicKey.Key(); err == nil {
 			return key
 		}

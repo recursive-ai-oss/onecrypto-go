@@ -66,7 +66,7 @@ func TestSystemAnchors(t *testing.T) {
 }
 
 func ExampleSystemAnchors() {
-	ca, err := pkix.CreateCA("Private Root")
+	ca, err := pkix.NewCA("Private Root")
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -167,7 +167,7 @@ func (p *Prepared) CompleteCertificate(signature []byte) (*Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ParseCertificate(raw)
+	return ParseCertificate(raw, nil)
 }
 
 // CreateCertificate makes a certificate of the template, issued by parent and
@@ -359,7 +359,7 @@ func (p *Prepared) CompleteCRL(signature []byte) (*CRL, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ParseCRL(raw)
+	return ParseCRL(raw, nil)
 }
 
 // CreateCRL makes a revocation list of issuer, signed by signer, which must

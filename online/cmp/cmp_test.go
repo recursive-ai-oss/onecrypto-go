@@ -216,7 +216,16 @@ func (s *server) response(status int64, certificate []byte) []byte {
 }
 
 func enrol(t *testing.T, f fault) (*server, *pkix.Certificate, crypto.Signer, error) {
-	ca, err := pkix.CreateCA("CA")
+	s, c := mock(t, f)
+	r, err := Enroll(context.Background(), c, "CN=device")
+	if err != nil {
+		return s, nil, nil, err
+	}
+	return s, r.Certificate, r.Key, nil
+}
+
+func mock(t *testing.T, f fault) (*server, *Client) {
+	ca, err := pkix.NewCA("CA")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,8 +244,24 @@ func enrol(t *testing.T, f fault) (*server, *pkix.Certificate, crypto.Signer, er
 	}
 	c := &Client{URL: "http://ca.test/pkix/", Protection: Protection{Secret: secret, KeyID: []byte("id")},
 		Fetcher: online.New(&online.Options{Transport: s, TransportChecksAddresses: true})}
-	cert, key, err := Enroll(context.Background(), c, "CN=device")
-	return s, cert, key, err
+	return s, c
+}
+
+// A request the server has not decided is an error that can be taken up again,
+// never a response without a certificate.
+func TestPending(t *testing.T) {
+	s, c := mock(t, fault{waiting: true})
+	c.MaxPollWait = time.Nanosecond
+	r, err := Enroll(context.Background(), c, "CN=device")
+	var pending *PendingError
+	if r != nil || !errors.As(err, &pending) || pending.Transaction == nil || pending.Key == nil {
+		t.Fatal(r, err)
+	}
+	c.MaxPollWait = 0
+	got, err := c.Poll(context.Background(), pending.Transaction)
+	if err != nil || got.Certificate == nil || !got.Confirmed || s.sent[len(s.sent)-1] != BodyCertConf {
+		t.Fatal(got, err, s.sent)
+	}
 }
 
 func TestEnroll(t *testing.T) {
@@ -286,11 +311,11 @@ func TestIterationBound(t *testing.T) {
 }
 
 func TestSignedReplies(t *testing.T) {
-	ca, err := pkix.CreateCA("CA")
+	ca, err := pkix.NewCA("CA")
 	if err != nil {
 		t.Fatal(err)
 	}
-	stranger, err := pkix.CreateCA("Stranger")
+	stranger, err := pkix.NewCA("Stranger")
 	if err != nil {
 		t.Fatal(err)
 	}

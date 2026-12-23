@@ -150,7 +150,7 @@ func (f *fixer) orderedNames(old *pkix.Certificate) ([]pkix.GeneralName, []strin
 
 func (f *fixer) reissueACME(data []byte) error {
 	a := f.q.ACME
-	old, err := pkix.ParseCertificate(derOf(data, "CERTIFICATE"))
+	old, err := pkix.ParseCertificate(derOf(data, "CERTIFICATE"), nil)
 	if err != nil {
 		return refuse(UnsupportedInput, "an ACME authority reissues certificates, and this is none")
 	}

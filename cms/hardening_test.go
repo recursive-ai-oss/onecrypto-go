@@ -157,7 +157,7 @@ func TestPKCS1v15StandInSecret(t *testing.T) {
 
 // An extended key usage that was not read is not reported as passed.
 func TestUnreadExtendedKeyUsage(t *testing.T) {
-	bp, err := pkix.ParseCertificate(read(t, "curves/bp256.cer"))
+	bp, err := pkix.ParseCertificate(read(t, "curves/bp256.cer"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

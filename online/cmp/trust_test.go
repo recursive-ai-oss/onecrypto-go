@@ -57,7 +57,7 @@ func member(t *testing.T, ca *pkix.Identity, name string, usages ...asn1.ObjectI
 // signing is a client and a server that answers with signatures of a
 // certificate of the trusted CA.
 func signing(t *testing.T, shared bool, sender string, usages ...asn1.ObjectIdentifier) (*Client, *server, *pkix.Certificate) {
-	ca, err := pkix.CreateCA("CA")
+	ca, err := pkix.NewCA("CA")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func signing(t *testing.T, shared bool, sender string, usages ...asn1.ObjectIden
 
 // both enrolls and revokes, and returns the two errors.
 func both(c *Client, held *pkix.Certificate) (enrolled, revoked error) {
-	_, _, enrolled = Enroll(context.Background(), c, "CN=device")
+	_, enrolled = Enroll(context.Background(), c, "CN=device")
 	_, revoked = c.Revoke(context.Background(), held, 1)
 	return enrolled, revoked
 }

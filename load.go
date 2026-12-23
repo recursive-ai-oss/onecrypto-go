@@ -112,12 +112,13 @@ func (k *PrivateKey) KeyAgreer() (KeyAgreer, bool) {
 
 // Loaded is what a file holds, each list in the order of the file.
 type Loaded struct {
-	Certificates []*pkix.Certificate
-	// CRLs, CertificateRequests and OCSPResponses hold encodings. Their
-	// outline has been checked, not their content.
-	CRLs                [][]byte
-	CertificateRequests [][]byte
-	OCSPResponses       [][]byte
+	// Certificates, CRLs, CertificateRequests and OCSPResponses have been
+	// parsed, not verified: no signature is checked. The Raw field of each
+	// holds its octets.
+	Certificates        []*pkix.Certificate
+	CRLs                []*pkix.CRL
+	CertificateRequests []*pkix.CertificateRequest
+	OCSPResponses       []*pkix.OCSPResponse
 	PublicKeys          []pkix.PublicKeyInfo
 	PrivateKeys         []*PrivateKey
 	SSHPublicKeys       []*sshkey.PublicKey
@@ -167,7 +168,8 @@ func (e *LoadError) Unwrap() error { return e.Err }
 //   - OpenSSH private keys, public keys and certificates, as blobs, as
 //     authorized_keys lines or as an RFC 4716 file.
 //
-// OpenPGP, age and other formats are not read here. Loading verifies no
+// OpenPGP, age and other formats are not read here: ASCII-armored OpenPGP data
+// is an error matching ErrUnsupported (see package openpgp). Loading verifies no
 // signature and makes no trust decision. Nothing is returned unless the whole
 // file loads. A PKCS #12 file without a passphrase is tried with the empty
 // one, and one without a MAC is refused.
@@ -265,7 +267,11 @@ func (l *loader) load(data []byte) error {
 		return nil
 	}
 	l.consider("SSH wire blob: no key type name")
-	block, rest, err := pemutil.Next(pemutil.Text(data))
+	text := pemutil.Text(data)
+	if err := openPGP(text); err != nil {
+		return err
+	}
+	block, rest, err := pemutil.Next(text)
 	if block != nil || err != nil {
 		l.consider("PEM")
 		return l.pem(block, rest, err)
@@ -338,6 +344,16 @@ func (l *loader) lines(data []byte) error {
 	return nil
 }
 
+// openPGP refuses data whose next BEGIN line is ASCII armor (RFC 9580 6.2),
+// which looks like PEM and is not.
+func openPGP(data []byte) error {
+	i := bytes.Index(data, []byte("-----BEGIN "))
+	if i < 0 || !bytes.HasPrefix(data[i:], []byte("-----BEGIN PGP ")) {
+		return nil
+	}
+	return errs.New(errs.ErrUnsupported, "onecrypto: OpenPGP data is not loaded; use package openpgp")
+}
+
 func (l *loader) pem(block *pem.Block, rest []byte, err error) error {
 	for n := 1; ; n++ {
 		if err != nil {
@@ -350,6 +366,9 @@ func (l *loader) pem(block *pem.Block, rest []byte, err error) error {
 			return errs.New(errs.ErrLimit, "onecrypto: too many items in the file")
 		}
 		if err := l.block(block, n); err != nil {
+			return err
+		}
+		if err := openPGP(rest); err != nil {
 			return err
 		}
 		block, rest, err = pemutil.Next(rest)
@@ -369,19 +388,18 @@ func (l *loader) block(b *pem.Block, n int) error {
 		}
 		return l.certificate(e.Raw)
 	case "X509 CRL":
-		return l.expect(b.Bytes, kindCRL, &l.out.CRLs)
+		return l.expect(b.Bytes, kindCRL, l.crl)
 	case "CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST":
-		return l.expect(b.Bytes, kindCSR, &l.out.CertificateRequests)
+		return l.expect(b.Bytes, kindCSR, l.request)
 	case "OCSP RESPONSE":
-		return l.expect(b.Bytes, kindOCSP, &l.out.OCSPResponses)
+		return l.expect(b.Bytes, kindOCSP, l.ocspResponse)
 	case "PUBLIC KEY":
 		return l.publicKey(b.Bytes)
 	case "RSA PUBLIC KEY":
 		return l.rsaPublicKey(b.Bytes)
 	case "PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY":
-		options := pkcs8.Options{Limits: l.limits}
 		if _, encrypted := b.Headers["DEK-Info"]; !encrypted {
-			info, err := options.ParseBlock(b, nil)
+			info, err := pkcs8.ParseBlock(b, nil, l.limits)
 			if err != nil {
 				return err
 			}
@@ -389,7 +407,7 @@ func (l *loader) block(b *pem.Block, n int) error {
 		}
 		var info *pkcs8.PrivateKeyInfo
 		if err := l.open(item, func(pass []byte) (err error) {
-			info, err = options.ParseBlock(b, pass)
+			info, err = pkcs8.ParseBlock(b, pass, l.limits)
 			return err
 		}); err != nil {
 			return err
@@ -445,11 +463,10 @@ func (l *loader) encryptedKey(data []byte, item string) error {
 		if pass == nil {
 			return errs.New(errs.ErrPassphrase, "onecrypto: a passphrase is needed")
 		}
-		options := pkcs8.Options{Limits: l.limits}
 		meter := pbe.NewMeter(l.limits)
 		out, err := pbe.Decrypt(meter, alg, ct, pbe.Password{UTF8: pass}, func(p []byte) bool {
 			var err error
-			info, err = options.Parse(p)
+			info, err = pkcs8.Parse(p, l.limits)
 			return err == nil
 		})
 		clear(out)
@@ -494,7 +511,7 @@ func (l *loader) sshPrivate(data []byte, item string) error {
 }
 
 func (l *loader) certificate(data []byte) error {
-	c, err := pkix.ParseCertificate(data)
+	c, err := pkix.ParseCertificate(data, nil)
 	if err != nil {
 		return err
 	}
@@ -540,10 +557,10 @@ func (l *loader) privateKey(info *pkcs8.PrivateKeyInfo) error {
 }
 
 func (l *loader) pkcs12(data []byte) error {
-	options := pkcs12.Options{Limits: l.limits}
+	options := &pkcs12.ParseOptions{Limits: l.limits}
 	var f *pkcs12.File
 	try := func(pass []byte) (err error) {
-		f, err = options.Parse(data, pass)
+		f, err = pkcs12.Parse(data, pass, options)
 		return err
 	}
 	if err := l.open("PKCS #12 file", try); err != nil {
@@ -561,7 +578,9 @@ func (l *loader) pkcs12(data []byte) error {
 		certs[c] = l.out.Certificates[len(l.out.Certificates)-1]
 	}
 	for _, c := range f.CRLs {
-		l.out.CRLs = append(l.out.CRLs, c.Raw)
+		if err := l.crl(c.Raw); err != nil {
+			return err
+		}
 	}
 	// Certificates are looked up in tables, so that a file of many keys and
 	// certificates costs no more than their sum. As in
@@ -619,7 +638,11 @@ func (l *loader) contentInfo(data []byte) error {
 		return errs.New(errs.ErrUnsupported, "onecrypto: a signed message is not loaded; use package cms")
 	}
 	l.out.Certificates = append(l.out.Certificates, sd.Certificates...)
-	l.out.CRLs = append(l.out.CRLs, slices.Clone(sd.CRLs)...)
+	for _, c := range sd.CRLs {
+		if err := l.crl(c); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -724,40 +747,65 @@ func (l *loader) outline(data []byte) kind {
 	return kindUnknown
 }
 
-func (l *loader) expect(data []byte, want kind, list *[][]byte) error {
+func (l *loader) expect(data []byte, want kind, load func([]byte) error) error {
 	if l.outline(data) != want {
 		return errs.New(errs.ErrFormat, "onecrypto: the block does not hold what its label says")
 	}
-	*list = append(*list, data)
+	return load(data)
+}
+
+func (l *loader) crl(data []byte) error {
+	c, err := pkix.ParseCRL(data, nil)
+	if err != nil {
+		return err
+	}
+	l.out.CRLs = append(l.out.CRLs, c)
+	return nil
+}
+
+func (l *loader) request(data []byte) error {
+	r, err := pkix.ParseRequest(data, nil)
+	if err != nil {
+		return err
+	}
+	l.out.CertificateRequests = append(l.out.CertificateRequests, r)
+	return nil
+}
+
+func (l *loader) ocspResponse(data []byte) error {
+	r, err := pkix.ParseOCSPResponse(data, nil)
+	if err != nil {
+		return err
+	}
+	l.out.OCSPResponses = append(l.out.OCSPResponses, r)
 	return nil
 }
 
 // asn1 loads one binary structure.
 func (l *loader) asn1(data []byte) error {
-	options := pkcs8.Options{Limits: l.limits}
-	var convert func([]byte) (*pkcs8.PrivateKeyInfo, error)
+	var convert func([]byte, policy.Limits) (*pkcs8.PrivateKeyInfo, error)
 	data = bytes.Clone(data)
 	switch l.outline(data) {
 	case kindCertificate:
 		return l.certificate(data)
 	case kindCRL:
-		return l.expect(data, kindCRL, &l.out.CRLs)
+		return l.expect(data, kindCRL, l.crl)
 	case kindCSR:
-		return l.expect(data, kindCSR, &l.out.CertificateRequests)
+		return l.expect(data, kindCSR, l.request)
 	case kindOCSP:
-		return l.expect(data, kindOCSP, &l.out.OCSPResponses)
+		return l.expect(data, kindOCSP, l.ocspResponse)
 	case kindAttributeCertificate:
 		return errs.New(errs.ErrUnsupported, "onecrypto: attribute certificates are not loaded")
 	case kindPKCS12:
 		return l.pkcs12(data)
 	case kindPKCS8:
-		convert = options.Parse
+		convert = pkcs8.Parse
 	case kindSEC1:
-		convert = options.FromSEC1
+		convert = pkcs8.FromSEC1
 	case kindRSAPrivate:
-		convert = options.FromPKCS1
+		convert = pkcs8.FromPKCS1
 	case kindDSAPrivate:
-		convert = options.FromDSA
+		convert = pkcs8.FromDSA
 	case kindRSAPublic:
 		return l.rsaPublicKey(data)
 	case kindPublicKey:
@@ -769,7 +817,7 @@ func (l *loader) asn1(data []byte) error {
 	default:
 		return unrecognized("ASN.1 structure")
 	}
-	info, err := convert(data)
+	info, err := convert(data, l.limits)
 	if err != nil {
 		return err
 	}

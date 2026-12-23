@@ -38,7 +38,7 @@ func TestCallerRevocationIsNotCrowdedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(1100 * time.Millisecond)
-	other, err := pkix.CreateCA("Unrelated")
+	other, err := pkix.NewCA("Unrelated")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestUnreadEvidence(t *testing.T) {
 	p := newPKI(t)
 	doc := p.sign(t, invoice, nil)
 	over := make([][]byte, 0, 257)
-	other, err := pkix.CreateCA("Unrelated")
+	other, err := pkix.NewCA("Unrelated")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,9 +18,10 @@
 //
 // # Errors
 //
-// A status that is not success is an *online.Error, which matches
-// online.ErrRejected. An answer that cannot be read matches
-// onecrypto.ErrFormat, one that does not prove what it claims
+// A nil error means what was asked for is in the answer. A status that is not
+// success is a [*StatusError], which matches online.ErrRejected and wraps the
+// *online.Error of the request. A request the server will answer later is a
+// [*PendingError]. An answer that cannot be read matches onecrypto.ErrFormat, one that does not prove what it claims
 // onecrypto.ErrTampered, and an exceeded bound onecrypto.ErrLimit.
 package est
 
@@ -37,6 +38,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -84,16 +86,12 @@ func (Client) String() string { return "est.Client" }
 // GoString does the same for %#v.
 func (v Client) GoString() string { return v.String() }
 
-// Response is the answer to an enrolment.
+// Response is the answer to an enrolment that issued a certificate.
 type Response struct {
-	// Certificate is the issued certificate, nil when Pending.
+	// Certificate is the issued certificate.
 	Certificate *pkix.Certificate
-	// Certificates is everything the answer carried.
+	// Certificates is everything the answer carried, none of it validated.
 	Certificates []*pkix.Certificate
-	// Pending means the server took the request and will answer it later
-	// (RFC 7030 4.2.3): send the same request again after RetryAfter.
-	Pending    bool
-	RetryAfter time.Duration
 }
 
 // KeyResponse is the answer to a server-side key generation.
@@ -120,16 +118,18 @@ type Attribute struct {
 	Values [][]byte
 }
 
-// PendingError is returned by [Enroll] when the server has not issued yet.
-// After RetryAfter, send Request again with [Client.Enroll] (RFC 7030 4.2.3).
-// It holds the private key: handle the error value as the secret it carries.
-// Encoding it as JSON leaves the key out.
+// PendingError reports that the server took the request and will answer it
+// later: after RetryAfter, send Request again with the method that returned
+// the error (RFC 7030 4.2.3). It may hold a private key: handle the error
+// value as the secret it carries. Encoding it as JSON leaves the key out.
 type PendingError struct {
+	// RetryAfter is the wait the server asked for, zero if it named none.
 	RetryAfter time.Duration
 	// Request is the DER PKCS #10 request that was sent.
 	Request []byte
-	// Key is the private key [Enroll] made for it. It is secret: keep it, or the
-	// certificate that arrives later cannot be used.
+	// Key is the private key [Enroll] made for it, and nil from the methods of
+	// Client. It is secret: keep it, or the certificate that arrives later
+	// cannot be used.
 	Key crypto.Signer `json:"-"`
 }
 
@@ -143,24 +143,77 @@ func (v PendingError) GoString() string { return v.String() }
 // Error says that the request is pending.
 func (e *PendingError) Error() string { return "est: the server will issue later" }
 
-// Enroll makes an ECDSA P-256 key, asks the server of c for a certificate over
-// names for it and returns both.
-func Enroll(ctx context.Context, c *Client, names ...string) (*pkix.Certificate, crypto.Signer, error) {
+// StatusError is a refusal by the server: an HTTP status that is not success
+// (RFC 7030 4.2.3). It matches online.ErrRejected.
+type StatusError struct {
+	// Status is the HTTP status code.
+	Status int
+	// Text is what the server wrote, shortened and without control characters.
+	// It is the server's claim: treat it as untrusted.
+	Text string
+	// Err is the failed request, with the wait the server asked for.
+	Err *online.Error
+}
+
+// Error returns the status and the server's text.
+func (e *StatusError) Error() string {
+	s := "est: the server refused: status " + strconv.Itoa(e.Status)
+	if e.Text != "" {
+		s += ": " + e.Text
+	}
+	return s
+}
+
+// Unwrap returns Err.
+func (e *StatusError) Unwrap() error {
+	if e.Err == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// Is matches online.ErrRejected.
+func (e *StatusError) Is(target error) bool { return target == online.ErrRejected }
+
+// Enrollment is what [Enroll] got.
+type Enrollment struct {
+	// Certificate is the issued certificate.
+	Certificate *pkix.Certificate
+	// Chain is the other certificates of the answer, as sent: none of them is
+	// validated.
+	Chain []*pkix.Certificate
+	// Key is the private key made for the certificate. It is secret.
+	Key crypto.Signer `json:"-"`
+}
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Enrollment) String() string { return "est.Enrollment" }
+
+// GoString does the same for %#v.
+func (v Enrollment) GoString() string { return v.String() }
+
+// Enroll makes an ECDSA P-256 key and asks the server of c for a certificate
+// over names for it. A nil error means the certificate is there. A pending
+// request is a [*PendingError], which holds the key; a refusal is a
+// [*StatusError].
+func Enroll(ctx context.Context, c *Client, names ...string) (*Enrollment, error) {
 	if c == nil {
-		return nil, nil, enroll.Unsupported("est: no client")
+		return nil, enroll.Unsupported("est: no client")
 	}
 	csr, key, err := pkix.NewRequest(names...)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	r, err := c.Enroll(ctx, csr.Raw)
 	if err != nil {
-		return nil, nil, err
+		var pending *PendingError
+		if errors.As(err, &pending) {
+			pending.Key = key
+		}
+		return nil, err
 	}
-	if r.Pending {
-		return nil, nil, &PendingError{RetryAfter: r.RetryAfter, Request: csr.Raw, Key: key}
-	}
-	return r.Certificate, key, nil
+	return &Enrollment{Certificate: r.Certificate, Chain: enroll.Without(r.Certificates, r.Certificate), Key: key}, nil
 }
 
 func (c *Client) do(ctx context.Context, operation string, csr []byte) (*online.Response, error) {
@@ -188,7 +241,16 @@ func (c *Client) do(ctx context.Context, operation string, csr []byte) (*online.
 		r.Header.Set("Content-Transfer-Encoding", "base64")
 		r.MaxRedirects = -1
 	}
-	return c.Fetcher.Do(ctx, r)
+	res, err := c.Fetcher.Do(ctx, r)
+	var fe *online.Error
+	if errors.As(err, &fe) && fe.Reason == online.HTTPStatus {
+		refused := &StatusError{Status: fe.Status, Err: fe}
+		if res != nil {
+			refused.Text = strings.TrimSpace(enroll.Text(string(res.Body[:min(len(res.Body), 1024)])))
+		}
+		return nil, refused
+	}
+	return res, err
 }
 
 func decodeBase64(data []byte) ([]byte, error) {
@@ -320,9 +382,9 @@ func (c *Client) requested(csr []byte) (enroll.Requested, error) {
 	return want, err
 }
 
-func pending(res *online.Response) Response {
+func pending(res *online.Response, csr []byte) *PendingError {
 	wait, _ := enroll.RetryAfter(res.Header, time.Now())
-	return Response{Pending: true, RetryAfter: wait}
+	return &PendingError{RetryAfter: wait, Request: bytes.Clone(csr)}
 }
 
 func (c *Client) enroll(ctx context.Context, operation string, csr []byte) (*Response, error) {
@@ -335,8 +397,7 @@ func (c *Client) enroll(ctx context.Context, operation string, csr []byte) (*Res
 		return nil, err
 	}
 	if res.Status == http.StatusAccepted {
-		r := pending(res)
-		return &r, nil
+		return nil, pending(res, csr)
 	}
 	certs, err := certsOnly(res.Body, c.MaxCertificates)
 	if err != nil {
@@ -377,7 +438,7 @@ func (c *Client) ServerKeyGen(ctx context.Context, csr []byte, decrypt *cms.Reci
 		return nil, err
 	}
 	if res.Status == http.StatusAccepted {
-		return &KeyResponse{Response: pending(res)}, nil
+		return nil, pending(res, csr)
 	}
 	max := c.MaxCertificates
 	parts, err := parseKeyReply(res.Header.Get("Content-Type"), res.Body)
@@ -481,7 +542,7 @@ func asAsked(asked, got []byte) error {
 
 // publicOf returns the SubjectPublicKeyInfo of a PKCS #8 key.
 func publicOf(key []byte) ([]byte, error) {
-	k, err := pkcs8.ParsePrivateKey(key)
+	k, err := pkcs8.ParsePrivateKey(key, policy.Limits{})
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +604,7 @@ func openKey(envelope []byte, with cms.RecipientKey) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := pkcs8.Parse(plain); err == nil {
+	if _, err := pkcs8.Parse(plain, policy.Limits{}); err == nil {
 		return plain, nil
 	}
 	message := plain

@@ -173,7 +173,7 @@ func TestRefusals(t *testing.T) {
 	// An altered request proves nothing about the key.
 	raw := bytes.Clone(request.Raw)
 	raw[len(raw)-1] ^= 1
-	altered, err := pkix.ParseRequest(raw)
+	altered, err := pkix.ParseRequest(raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestAttributeCertificate(t *testing.T) {
 		t.Fatal(a)
 	}
 	for i := range len(a.Raw) {
-		if _, err := pkix.ParseAttributeCertificate(a.Raw[:i]); !errors.Is(err, onecrypto.ErrFormat) {
+		if _, err := pkix.ParseAttributeCertificate(a.Raw[:i], nil); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Fatal(i, err)
 		}
 	}
@@ -220,13 +220,13 @@ func FuzzParseRequest(f *testing.F) {
 	}
 	f.Add(r.Raw)
 	f.Fuzz(func(t *testing.T, data []byte) {
-		r, err := pkix.ParseRequest(data)
+		r, err := pkix.ParseRequest(data, nil)
 		if err != nil {
 			return
 		}
 		r.VerifySignature(nil)
 		readAll(r.Extensions)
-		if _, err := pkix.ParseRequest(r.Raw); err != nil {
+		if _, err := pkix.ParseRequest(r.Raw, nil); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -246,9 +246,9 @@ func FuzzParseAttributeCertificate(f *testing.F) {
 	}
 	f.Add(a.Raw)
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if a, err := pkix.ParseAttributeCertificate(data); err == nil {
+		if a, err := pkix.ParseAttributeCertificate(data, nil); err == nil {
 			readAll(a.Extensions)
-			if _, err := pkix.ParseAttributeCertificate(a.Raw); err != nil {
+			if _, err := pkix.ParseAttributeCertificate(a.Raw, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -338,8 +338,8 @@ func ExampleAuthority_Issue() {
 	// Output: CN=Example CA,O=Example www.example.org 2027-07-19
 }
 
-func ExampleCreateCA() {
-	ca, err := pkix.CreateCA("Development CA")
+func ExampleNewCA() {
+	ca, err := pkix.NewCA("Development CA")
 	if err != nil {
 		panic(err)
 	}
@@ -403,12 +403,12 @@ func TestVerifySignatureSHA1CutOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := pkix.ParseCertificate(raw)
+	root, err := pkix.ParseCertificate(raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	at := func(year int) *pkix.VerifyOptions {
-		return &pkix.VerifyOptions{At: time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC), PKI: true}
+		return &pkix.VerifyOptions{Time: time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC), PKI: true}
 	}
 	if _, err := root.VerifySignature(root.PublicKey, at(2026)); !errors.Is(err, onecrypto.ErrPolicy) {
 		t.Error("2026:", err)
