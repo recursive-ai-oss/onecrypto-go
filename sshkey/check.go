@@ -68,8 +68,10 @@ type CheckOptions struct {
 	// a caller whose list could not be read must not pass nil instead.
 	Revoked *RevocationList
 	// Algorithms are those accepted for the signature of the authority. Nil
-	// means [SignatureAlgorithms], which leaves out SHA-1; an empty list
-	// accepts none.
+	// means [SignatureAlgorithms] without [SignatureWebAuthn]: an authority
+	// that signs through a browser is accepted only when that algorithm is
+	// named, as by sshd up to OpenSSH 10.2; later releases accept it unasked.
+	// SHA-1 is in neither. An empty list accepts none.
 	Algorithms []string
 	// Policy judges the certified key and the key of the authority. Nil means
 	// policy.Standard.
@@ -117,16 +119,18 @@ const (
 	// FaultCriticalOption: a critical option that is not enforced, or whose
 	// value cannot be read.
 	FaultCriticalOption
+	// FaultExtension: an extension that is a flag carries data.
+	FaultExtension
 )
 
 // CertificateError is the error of a certificate that [Certificate.Check]
 // refuses. An untrusted authority matches onecrypto.ErrWrongKey, a critical
 // option that is not enforced onecrypto.ErrUnsupported, one that cannot be read
-// onecrypto.ErrFormat, and the rest onecrypto.ErrPolicy.
+// and a flag extension with data onecrypto.ErrFormat, and the rest onecrypto.ErrPolicy.
 type CertificateError struct {
 	Fault CertificateFault
-	// Option is the name of the critical option at fault. It comes from the
-	// certificate.
+	// Option is the name of the critical option or extension at fault. It comes
+	// from the certificate.
 	Option string
 
 	category error
@@ -178,7 +182,9 @@ func (c *Certificate) signedCopy() (*Certificate, error) {
 //     [ParseStrictCertificate].
 //
 // Extensions grant permissions and are left to the caller: what a certificate
-// does not list is not permitted.
+// does not list is not permitted. The extensions of PROTOCOL.certkeys and
+// no-touch-required are flags: as sshd, Check refuses a user certificate in
+// which one of them carries data. Other extensions are not looked at.
 //
 // A certificate is public. Check does not show that the other side holds the
 // private key: verify its signature over the session with the Key of the
@@ -221,7 +227,7 @@ func (c *Certificate) Check(opts *CheckOptions) (*CheckResult, error) {
 	}
 	algorithms := opts.Algorithms
 	if algorithms == nil {
-		algorithms = SignatureAlgorithms()
+		algorithms = slices.DeleteFunc(SignatureAlgorithms(), func(a string) bool { return a == SignatureWebAuthn })
 	}
 	if res.Signature, err = fresh.VerifySignatureUnder(algorithms, p, at); err != nil {
 		return nil, err
@@ -248,7 +254,25 @@ func (c *Certificate) Check(opts *CheckOptions) (*CheckResult, error) {
 			return nil, err
 		}
 	}
+	if fresh.CertType == UserCertificate {
+		for _, e := range fresh.Extensions {
+			if len(e.Data) != 0 && isFlag(e.Name) {
+				return nil, &CertificateError{Fault: FaultExtension, Option: e.Name, category: errs.ErrFormat, msg: "a flag extension with data"}
+			}
+		}
+	}
 	return res, nil
+}
+
+// isFlag reports whether the extension is one whose data is empty
+// (PROTOCOL.certkeys, "Extensions").
+func isFlag(name string) bool {
+	switch name {
+	case ExtensionNoTouchRequired, ExtensionPermitX11, ExtensionPermitAgent,
+		ExtensionPermitPortForward, ExtensionPermitPTY, ExtensionPermitUserRC:
+		return true
+	}
+	return false
 }
 
 func judgeKey(p *policy.Policy, key crypto.PublicKey, at time.Time) policy.Decision {
