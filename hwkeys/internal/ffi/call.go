@@ -36,6 +36,11 @@ func GoString(p uintptr, max int) string {
 
 // Read copies n bytes of foreign memory at p. It returns nil if p is 0 or n is
 // not positive. Whether n bytes are there is the caller's knowledge.
+//
+// Not inlined: Go 1.26.8 fails to compile a caller that the copy is inlined
+// into.
+//
+//go:noinline
 func Read(p uintptr, n int) []byte {
 	if p == 0 || n <= 0 {
 		return nil
