@@ -34,7 +34,7 @@ func (ReadOptions) String() string { return "pdf.ReadOptions" }
 func (o ReadOptions) GoString() string { return o.String() }
 
 // Field is one signed signature field, as the file holds it.
-type Field struct {
+type SignatureField struct {
 	// Name is the full name of the field.
 	Name      string
 	SubFilter string
@@ -61,7 +61,7 @@ type Field struct {
 // SignedData returns the bytes the signature covers: the file from its start
 // up to the Contents string and from there to the end of the signed revision.
 // It fails when Err is set.
-func (f *Field) SignedData() (io.Reader, error) {
+func (f *SignatureField) SignedData() (io.Reader, error) {
 	if f.Err != nil {
 		return nil, f.Err
 	}
@@ -70,7 +70,9 @@ func (f *Field) SignedData() (io.Reader, error) {
 }
 
 // DocumentTimestamp reports whether the field holds a document time-stamp.
-func (f *Field) DocumentTimestamp() bool { return f.SubFilter == ades.SubFilterDocumentTimestamp }
+func (f *SignatureField) DocumentTimestamp() bool {
+	return f.SubFilter == ades.SubFilterDocumentTimestamp
+}
 
 // reader is an open file and its signatures.
 type reader struct {
@@ -78,7 +80,7 @@ type reader struct {
 	file   []byte
 	opts   ReadOptions
 	doc    *onepdf.Document
-	fields []*Field
+	fields []*SignatureField
 	// view is the one signed revision held at a time, the file up to viewEnd.
 	view    *onepdf.Document
 	viewEnd int64
@@ -127,7 +129,7 @@ func openReader(b *budget, file []byte, opts *ReadOptions) (*reader, error) {
 		return nil, r.err
 	}
 	// In the order they were made.
-	slices.SortStableFunc(r.fields, func(a, b *Field) int { return cmp.Compare(a.RevisionEnd, b.RevisionEnd) })
+	slices.SortStableFunc(r.fields, func(a, b *SignatureField) int { return cmp.Compare(a.RevisionEnd, b.RevisionEnd) })
 	return r, nil
 }
 
@@ -183,8 +185,8 @@ func byteRange(dict *onepdf.Dict) (out [4]int64, ok bool) {
 // read checks the layout of one signature. Every value comes from the signed
 // revision, parsed from the signed bytes alone, so that nothing added later can
 // change what is read.
-func (r *reader) read(s signedField) *Field {
-	f := &Field{Name: s.name, file: r.file}
+func (r *reader) read(s signedField) *SignatureField {
+	f := &SignatureField{Name: s.name, file: r.file}
 	describe := func(d *onepdf.Dict) {
 		sub, _ := d.Name("SubFilter")
 		f.SubFilter = string(sub)
@@ -333,13 +335,13 @@ func parseDate(s string) time.Time {
 	return time.Time{}
 }
 
-// Signatures returns the signed signature fields of a file in the order they
+// SignatureFields returns the signed signature fields of a file in the order they
 // were made, without verifying anything.
 //
 // The file is parsed once for each signed revision. That work is bounded as
 // with [ChangeOptions.MaxSteps] left at zero, and a file over it is an error
 // matching onecrypto.ErrLimit. ctx stops the work between its steps.
-func Signatures(ctx context.Context, file []byte, opts *ReadOptions) (fields []*Field, err error) {
+func SignatureFields(ctx context.Context, file []byte, opts *ReadOptions) (fields []*SignatureField, err error) {
 	defer guard(&err)
 	r, err := openReader(newBudget(ctx, 0), file, opts)
 	if err != nil {

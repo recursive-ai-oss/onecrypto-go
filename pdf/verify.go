@@ -170,7 +170,7 @@ func unchecked(err error) bool { return errors.Is(err, validate.ErrRevocationUnk
 
 // judged returns the signatures whose layout can be relied on, as package ades
 // takes them, and their positions.
-func judged(fields []*Field) (given []ades.PDFSignature, at []int) {
+func judged(fields []*SignatureField) (given []ades.PDFSignature, at []int) {
 	for i, f := range fields {
 		content, err := f.SignedData()
 		if err != nil {
@@ -317,7 +317,7 @@ type comparison struct {
 }
 
 // changes compares the revision of f with the file.
-func (r *reader) changes(opts ChangeOptions, f *Field) ([]Change, *Change, error) {
+func (r *reader) changes(opts ChangeOptions, f *SignatureField) ([]Change, *Change, error) {
 	signed, err := r.revision(f.RevisionEnd)
 	if err != nil {
 		if r.err != nil {

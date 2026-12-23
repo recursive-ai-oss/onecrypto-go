@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/sshglob"
 	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onecrypto/sshkey"
@@ -185,42 +186,16 @@ func parseTime(s string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// glob matches a pattern of ssh_config(5): * is any run of bytes and ? any one.
-// It backtracks to the last * only, so the work is at most the product of the
-// lengths.
-func glob(pattern, s string) bool {
-	p, i, star, mark := 0, 0, -1, 0
-	for i < len(s) {
-		switch {
-		case p < len(pattern) && pattern[p] == '*':
-			star, mark = p, i
-			p++
-		case p < len(pattern) && (pattern[p] == '?' || pattern[p] == s[i]):
-			p++
-			i++
-		case star >= 0:
-			mark++
-			p, i = star+1, mark
-		default:
-			return false
-		}
-	}
-	for p < len(pattern) && pattern[p] == '*' {
-		p++
-	}
-	return p == len(pattern)
-}
-
 // matchList is true when some pattern matches s and no negated one does.
 func matchList(patterns []string, s string) bool {
 	found := false
 	for _, p := range patterns {
 		if n, negated := strings.CutPrefix(p, "!"); negated {
-			if glob(n, s) {
+			if sshglob.Match(n, s) {
 				return false
 			}
 		} else if !found {
-			found = glob(p, s)
+			found = sshglob.Match(p, s)
 		}
 	}
 	return found

@@ -250,7 +250,7 @@ func timestamp(ctx context.Context, message []byte, o *ades.CAdESOptions) ([]byt
 // happens elsewhere or later. It serializes with MarshalBinary and holds no
 // key.
 type Prepared struct {
-	file               []byte // nil after UnmarshalBinary
+	file               []byte // nil after ParsePrepared
 	field              string
 	holeStart, holeEnd int64
 	sum                [32]byte
@@ -296,7 +296,7 @@ func Prepare(ctx context.Context, file []byte, signer cms.Signer, opts *SignOpti
 }
 
 // File returns the prepared file, with room for the signature. It is not kept
-// in the serialized state, so it is nil after UnmarshalBinary.
+// in the serialized state, so it is nil after ParsePrepared.
 func (p *Prepared) File() []byte { return bytes.Clone(p.file) }
 
 // Field is the name of the signature field.
@@ -387,22 +387,24 @@ func (p *Prepared) MarshalBinary() ([]byte, error) {
 	return json.Marshal(preparedState{1, p.field, p.holeStart, p.holeEnd, p.sum[:], p.digest[:], message})
 }
 
-// UnmarshalBinary reads a serialized state. It cannot tell who made it: a
-// state from someone else decides what gets signed.
-func (p *Prepared) UnmarshalBinary(data []byte) (err error) {
+// ParsePrepared reads the state that [Prepared.MarshalBinary] wrote. It cannot
+// tell who made it: a state from someone else decides what gets signed. limits
+// bounds what is read of the message in the state; the zero value means the
+// defaults.
+func ParsePrepared(data []byte, limits policy.Limits) (p *Prepared, err error) {
 	defer guard(&err)
 	bad := fmt.Errorf("pdf: not the state of a prepared signature: %w", onecrypto.ErrFormat)
 	var s preparedState
 	if len(data) > maxState || json.Unmarshal(data, &s) != nil || s.Version != 1 ||
 		len(s.Sum) != 32 || len(s.Digest) != 32 || s.HoleStart < 0 || s.HoleEnd < s.HoleStart+2 {
-		return bad
+		return nil, bad
 	}
-	message, err := cms.ParsePrepared(s.Message, policy.Limits{})
+	message, err := cms.ParsePrepared(s.Message, limits)
 	if err != nil {
-		return fmt.Errorf("%w: %w", bad, err)
+		return nil, fmt.Errorf("%w: %w", bad, err)
 	}
-	*p = Prepared{field: s.Field, holeStart: s.HoleStart, holeEnd: s.HoleEnd, message: message}
+	p = &Prepared{field: s.Field, holeStart: s.HoleStart, holeEnd: s.HoleEnd, message: message}
 	copy(p.sum[:], s.Sum)
 	copy(p.digest[:], s.Digest)
-	return nil
+	return p, nil
 }

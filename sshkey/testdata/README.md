@@ -31,3 +31,5 @@ Keys and certificates made for these tests with OpenSSH `ssh-keygen` (passphrase
 | `krl-revoked.pub` | `b152944db6e5a4480856bd233b94f7f5c2d82339f0b268405a86664fb15105f1` |
 | `krl-cert7.pub` | `84ee762da64f8102f897ea284fc7c176c5e2b4efd108ad703eb98d7802419e7b` |
 | `webauthn.json` | `f5ece20c9c25656dcd3fd462534299a615d42af752e4a31af891db51194272ea` |
+
+`openssh-check.json` holds certificates and revocation lists made with `ssh-keygen` and whether OpenSSH 10.6p2 let them through, run on loopback: `sshd` for user certificates (with `TrustedUserCAKeys`, and with a `cert-authority` line) and `ssh` with `@cert-authority` for host certificates. `enforced` lists the critical options the caller of `Check` declares. SHA-256 `2f7e9f22a5d8a91c1d3ecc50b118ea943d1b8d87e28c56a3f0eabd44240fda02`.

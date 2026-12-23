@@ -20,6 +20,7 @@ import (
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/ades"
 	"recursiveai.org/go/onecrypto/pdf"
+	"recursiveai.org/go/onecrypto/policy"
 	"recursiveai.org/go/onepdf"
 )
 
@@ -455,8 +456,8 @@ func TestAlteredState(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var q pdf.Prepared
-		if err := q.UnmarshalBinary(data); err != nil {
+		q, err := pdf.ParsePrepared(data, policy.Limits{})
+		if err != nil {
 			t.Fatal(err)
 		}
 		tbs := q.ToBeSigned()

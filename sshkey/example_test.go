@@ -1,11 +1,10 @@
 package sshkey_test
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
-	"slices"
+	"net/netip"
 	"time"
 
 	"recursiveai.org/go/onecrypto"
@@ -73,28 +72,47 @@ func ExamplePublicKey_VerifySignature() {
 	// Output: ssh-ed25519 false
 }
 
-func ExampleParseStrictCertificate() {
+func ExampleCertificate_Check() {
 	_, authority, _ := ed25519.GenerateKey(nil)
-	key, _ := sshkey.NewPublicKey(authority.Public())
-	issued, _ := sshkey.IssueCertificate(key, authority, &sshkey.CertificateTemplate{
-		CertType:     sshkey.HostCertificate,
-		Principals:   []string{"host.example.com"},
-		NeverExpires: true,
+	trusted, _ := sshkey.NewPublicKey(authority.Public())
+	public, _, _ := ed25519.GenerateKey(nil)
+	user, _ := sshkey.NewPublicKey(public)
+	source, _ := sshkey.SourceAddressOption("192.0.2.0/24")
+	issued, _ := sshkey.IssueCertificate(user, authority, &sshkey.CertificateTemplate{
+		CertType:        sshkey.UserCertificate,
+		Principals:      []string{"alice"},
+		NeverExpires:    true,
+		CriticalOptions: []sshkey.Option{source},
 	})
 
+	// What a server has: the certificate as the client sent it.
 	cert, err := sshkey.ParseStrictCertificate(issued.Blob)
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-	// The signature, then what only the caller knows: the authority it trusts,
-	// the type, the name and the time.
-	fmt.Println(cert.VerifySignature() == nil &&
-		bytes.Equal(cert.SignatureKey.Blob, key.Blob) &&
-		cert.CertType == sshkey.HostCertificate &&
-		slices.Contains(cert.Principals, "host.example.com") &&
-		cert.ValidAt(time.Now()) && len(cert.CriticalOptions) == 0)
-	// Output: true
+	options := &sshkey.CheckOptions{
+		Authorities:   []*sshkey.PublicKey{trusted},
+		CertType:      sshkey.UserCertificate,
+		Principal:     "alice",
+		ClientAddress: netip.MustParseAddr("192.0.2.7"),
+		// From ParseRevocationList; an empty list revokes nothing.
+		Revoked: &sshkey.RevocationList{},
+	}
+	result, err := cert.Check(options)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	// The client must still prove that it holds result.Certificate.Key.
+	fmt.Println(result.Certificate.Key.Equal(user), result.RevocationChecked)
+
+	options.ClientAddress = netip.MustParseAddr("198.51.100.1")
+	_, err = cert.Check(options)
+	fmt.Println(err)
+	// Output:
+	// true true
+	// sshkey: the certificate does not allow the client's address
 }
 
 func ExampleParseDSAPublicKey() {

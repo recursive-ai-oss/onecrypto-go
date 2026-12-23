@@ -32,9 +32,12 @@ var (
 	// ErrNoTimestamper is returned when a level needs a time-stamp and none can
 	// be asked for. It matches onecrypto.ErrUnsupported.
 	ErrNoTimestamper error = &pdfError{"this level needs a Timestamper", onecrypto.ErrUnsupported}
-	// ErrTimestamp is returned when a time-stamp could not be obtained or does
-	// not answer the request. It matches onecrypto.ErrTampered.
-	ErrTimestamp error = &pdfError{"no usable time-stamp", onecrypto.ErrTampered}
+	// ErrTimestamp is returned when a time-stamp could not be obtained or
+	// cannot be used. It has no category of its own: the error it wraps keeps
+	// its own, so that an authority that cannot be reached is not taken for
+	// tampering. A token that is not one DER value also matches
+	// onecrypto.ErrFormat.
+	ErrTimestamp error = &pdfError{"no usable time-stamp", nil}
 	// ErrNoRoom is returned when a signature does not fit the space reserved
 	// for it in the file. It matches onecrypto.ErrLimit.
 	ErrNoRoom error = &pdfError{"the signature does not fit the space reserved for it", onecrypto.ErrLimit}

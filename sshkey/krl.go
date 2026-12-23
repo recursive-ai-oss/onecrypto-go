@@ -93,7 +93,7 @@ type revokedCerts struct {
 	ranges     []serialRange
 	sorted     bool
 	ids        map[string]bool
-	extensions []Extension
+	extensions []RevocationExtension
 }
 
 // RevocationList is an OpenSSH key revocation list (PROTOCOL.krl), the file
@@ -122,7 +122,7 @@ type RevocationList struct {
 	keys, sha1s, sha256s map[string]bool
 	// certs is by the key blob of the authority; "" is any authority.
 	certs      map[string]*revokedCerts
-	extensions []Extension
+	extensions []RevocationExtension
 	records    int
 	// limits are those a parsed list was read with.
 	limits RevocationLimits
@@ -306,7 +306,7 @@ func (l *RevocationList) readKeys(s *Reader, typ byte, limits RevocationLimits) 
 }
 
 // readExtension keeps an extension that need not be understood.
-func (l *RevocationList) readExtension(s *Reader, to *[]Extension) error {
+func (l *RevocationList) readExtension(s *Reader, to *[]RevocationExtension) error {
 	name, err1 := s.text()
 	critical, err2 := s.Byte()
 	data, err3 := s.Bytes()
@@ -316,7 +316,7 @@ func (l *RevocationList) readExtension(s *Reader, to *[]Extension) error {
 	if critical != 0 {
 		return unsupported("critical revocation list extension")
 	}
-	*to = append(*to, Extension{name, bytes.Clone(data)})
+	*to = append(*to, RevocationExtension{name, bytes.Clone(data)})
 	l.records++
 	return nil
 }
@@ -522,7 +522,7 @@ func (l *RevocationList) AddExtension(ca *PublicKey, name string, data []byte) e
 	if name == "" || !validName(name) {
 		return malformedList("extension name")
 	}
-	e := Extension{name, bytes.Clone(data)}
+	e := RevocationExtension{name, bytes.Clone(data)}
 	if ca == nil {
 		l.extensions = append(l.extensions, e)
 	} else {
@@ -547,9 +547,10 @@ func (l *RevocationList) RevokeFingerprint(hash []byte) error {
 	return nil
 }
 
-// Extension is an extension of a revocation list that a reader need not
-// understand.
-type Extension struct {
+// RevocationExtension is an extension of a revocation list that a reader need
+// not understand. It is not an extension of a certificate, which is an
+// [Option].
+type RevocationExtension struct {
 	Name string
 	Data []byte
 }
@@ -564,7 +565,7 @@ type AuthorityRevocations struct {
 	// Serials are sorted and do not touch.
 	Serials    []SerialRange
 	KeyIDs     []string
-	Extensions []Extension
+	Extensions []RevocationExtension
 }
 
 // RevocationContents is what a list holds, each kind sorted.
@@ -573,13 +574,13 @@ type RevocationContents struct {
 	// Keys are the blobs of the keys listed in full, SHA1 and SHA256 the hashes
 	// of the keys listed by fingerprint.
 	Keys, SHA1, SHA256 [][]byte
-	Extensions         []Extension
+	Extensions         []RevocationExtension
 }
 
-func cloneExtensions(in []Extension) []Extension {
-	var out []Extension
+func cloneExtensions(in []RevocationExtension) []RevocationExtension {
+	var out []RevocationExtension
 	for _, e := range in {
-		out = append(out, Extension{e.Name, bytes.Clone(e.Data)})
+		out = append(out, RevocationExtension{e.Name, bytes.Clone(e.Data)})
 	}
 	return out
 }
@@ -781,6 +782,6 @@ func (l *RevocationList) Marshal() ([]byte, error) {
 }
 
 // marshal writes the body of an extension that is not critical.
-func (e Extension) marshal() []byte {
+func (e RevocationExtension) marshal() []byte {
 	return AppendString(append(AppendString(nil, e.Name), 0), e.Data)
 }

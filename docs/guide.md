@@ -28,7 +28,7 @@ All import paths begin with `recursiveai.org/go/onecrypto`.
 | validate certificate chains | `pkix/validate` |
 | read, build and issue certificates, CSRs and CRLs | `pkix` |
 | write private keys and PKCS #12 files | `pkcs8`, `pkcs12`, `sshkey` |
-| issue OpenSSH certificates, keep key revocation lists, check SSH signature blobs | `sshkey` |
+| issue OpenSSH certificates and decide whether one may be used, keep key revocation lists, check SSH signature blobs | `sshkey` |
 | ask or answer OCSP; make or check time-stamps | `ocsp`, `tsp` |
 | sign XML; make long-term (AdES) signatures | `xmldsig`; `ades`, `ades/trustlist` |
 | use age, minisign, signify, SSH signatures, Sigstore | `age`, `minisign`, `signify`, `sshsig`, `sigstore` |

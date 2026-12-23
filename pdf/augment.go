@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 
+	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/ades"
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/der"
@@ -86,7 +87,7 @@ func augment(ctx context.Context, file []byte, level ades.Level, o *AugmentOptio
 	if err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(r.fields, func(f *Field) bool { return !f.DocumentTimestamp() }) {
+	if !slices.ContainsFunc(r.fields, func(f *SignatureField) bool { return !f.DocumentTimestamp() }) {
 		return nil, fmt.Errorf("%w: it has no signature", ErrUnsupportedFile)
 	}
 	file, err = addSignatureTimestamps(ctx, r, level, o, only)
@@ -146,13 +147,13 @@ func addSignatureTimestamps(ctx context.Context, r *reader, level ades.Level, o 
 			return nil, err
 		}
 		later := r.fields[i+1:]
-		if stamped || slices.ContainsFunc(later, func(g *Field) bool {
+		if stamped || slices.ContainsFunc(later, func(g *SignatureField) bool {
 			return g.DocumentTimestamp() && g.Err == nil && g.RevisionEnd > f.RevisionEnd
 		}) {
 			continue
 		}
 		// Contents is outside this signature but inside every later one.
-		if slices.ContainsFunc(r.fields, func(g *Field) bool { return g != f && g.RevisionEnd >= f.ByteRange[2] }) {
+		if slices.ContainsFunc(r.fields, func(g *SignatureField) bool { return g != f && g.RevisionEnd >= f.ByteRange[2] }) {
 			return nil, fmt.Errorf("%w: a later signature covers the one to be time-stamped", ErrUnsupportedFile)
 		}
 		if o.Timestamper == nil {
@@ -210,7 +211,7 @@ func validationData(v *verification, only string) (ades.PDFStore, error) {
 	if only != "" {
 		// A new signature is collected on its own: what else the file holds is
 		// not the business of its signer.
-		var fields []*Field
+		var fields []*SignatureField
 		for _, f := range v.reader.fields {
 			if f.Name == only {
 				fields = append(fields, f)
@@ -480,7 +481,7 @@ func addDocumentTimestamp(ctx context.Context, file []byte, o *AugmentOptions) (
 	}
 	v, rest, err := der.Parse(token)
 	if err != nil || len(rest) != 0 {
-		return nil, "", fmt.Errorf("%w: the token is not one DER value", ErrTimestamp)
+		return nil, "", fmt.Errorf("%w: the token is not one DER value: %w", ErrTimestamp, onecrypto.ErrFormat)
 	}
 	if err := fill(out, start, end, v.Raw); err != nil {
 		return nil, "", err

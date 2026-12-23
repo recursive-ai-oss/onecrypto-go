@@ -344,7 +344,7 @@ func TestSuppliedReference(t *testing.T) {
 func TestByteRange(t *testing.T) {
 	p := newParty(t)
 	signed := p.sign(t, plain(), ades.LevelB, nil)
-	fields, err := pdf.Signatures(context.Background(), signed, nil)
+	fields, err := pdf.SignatureFields(context.Background(), signed, nil)
 	if err != nil || len(fields) != 1 || fields[0].Err != nil {
 		t.Fatal(fields, err)
 	}
@@ -397,8 +397,8 @@ func TestTwoPhase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var later pdf.Prepared
-	if err := later.UnmarshalBinary(state); err != nil {
+	later, err := pdf.ParsePrepared(state, policy.Limits{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	tbs := later.ToBeSigned()
@@ -426,7 +426,7 @@ func TestTwoPhase(t *testing.T) {
 		t.Error("changed file:", err)
 	}
 	for _, garbage := range []string{"", "{}", `{"version":1}`} {
-		if err := later.UnmarshalBinary([]byte(garbage)); !errors.Is(err, onecrypto.ErrFormat) {
+		if _, err := pdf.ParsePrepared([]byte(garbage), policy.Limits{}); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Error(garbage, err)
 		}
 	}
@@ -473,7 +473,30 @@ func TestRefusals(t *testing.T) {
 			return p.stamps.Timestamp(ctx, h, make([]byte, len(d)))
 		})
 	}), pdf.ErrTimestamp)
-	_, err := pdf.Augment(ctx, plain(), ades.LevelT, &pdf.AugmentOptions{Timestamper: p.stamps})
+	// A token for other data is.
+	if err := with(func(o *pdf.SignOptions) {
+		o.Level = ades.LevelT
+		o.Timestamper = ades.TimestamperFunc(func(ctx context.Context, h crypto.Hash, d []byte) ([]byte, error) {
+			return p.stamps.Timestamp(ctx, h, make([]byte, len(d)))
+		})
+	}); !errors.Is(err, onecrypto.ErrTampered) {
+		t.Error("token for other data:", err)
+	}
+	// An authority that cannot be reached is not tampering, in any of the ways
+	// a time-stamp is asked for.
+	down := errors.New("connection refused")
+	unreachable := ades.TimestamperFunc(func(context.Context, crypto.Hash, []byte) ([]byte, error) { return nil, down })
+	signed, err := pdf.Sign(ctx, plain(), p.signer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, augmented := pdf.Augment(ctx, signed, ades.LevelT, &pdf.AugmentOptions{Timestamper: unreachable})
+	for _, err := range []error{with(func(o *pdf.SignOptions) { o.Level, o.Timestamper = ades.LevelT, unreachable }), augmented} {
+		if !errors.Is(err, pdf.ErrTimestamp) || !errors.Is(err, down) || errors.Is(err, onecrypto.ErrTampered) || errors.Is(err, onecrypto.ErrFormat) {
+			t.Error("unreachable authority:", err)
+		}
+	}
+	_, err = pdf.Augment(ctx, plain(), ades.LevelT, &pdf.AugmentOptions{Timestamper: p.stamps})
 	check("unsigned", err, pdf.ErrUnsupportedFile)
 	_, err = pdf.Verify(context.Background(), plain(), nil)
 	check("no signatures", err, pdf.ErrNoSignatures)
