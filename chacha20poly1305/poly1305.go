@@ -28,39 +28,40 @@ func (p *poly1305) init(key *[32]byte) {
 func (p *poly1305) update(msg []byte) {
 	h0, h1, h2 := p.h0, p.h1, p.h2
 	r0, r1 := p.r0, p.r1
+	// The clamping leaves r0 and r1 below 2^60 and r1 a multiple of 4. With
+	// 2^130 = 5 (mod p), r1 * 2^128 is then (r1/4)*5, so the products that would
+	// land at 2^128 and above are folded down before they are computed.
+	s1 := r1 + r1>>2 // below 2^61
 	for ; len(msg) >= 16; msg = msg[16:] {
 		var c uint64
 		h0, c = bits.Add64(h0, binary.LittleEndian.Uint64(msg), 0)
 		h1, c = bits.Add64(h1, binary.LittleEndian.Uint64(msg[8:]), c)
 		h2 += c + 1
 
-		// h * r. h2 is at most a few bits and the clamped limbs of r have their
-		// top four bits clear, so the products with h2 fit in 64 bits and the
-		// sums below cannot overflow.
-		m0h, m0l := bits.Mul64(h0, r0)
-		ah, al := bits.Mul64(h1, r0)
-		bh, bl := bits.Mul64(h0, r1)
-		m1l, c := bits.Add64(al, bl, 0)
-		m1h := ah + bh + c
-		ch, cl := bits.Mul64(h1, r1)
-		m2l, c := bits.Add64(cl, h2*r0, 0)
-		m2h := ch + c
+		// h * r. On entry to the loop h2 is at most 4, so here it is at most 6,
+		// and h2*s1 and h2*r0 are below 2^64. The two 128-bit sums are below
+		// 2^126.
+		d0h, d0l := bits.Mul64(h0, r0)
+		ah, al := bits.Mul64(h1, s1)
+		d0l, c = bits.Add64(d0l, al, 0)
+		d0h += ah + c
 
-		t1, c := bits.Add64(m1l, m0h, 0)
-		t2, c := bits.Add64(m2l, m1h, c)
-		t3 := h2*r1 + m2h + c
+		d1h, d1l := bits.Mul64(h0, r1)
+		ah, al = bits.Mul64(h1, r0)
+		d1l, c = bits.Add64(d1l, al, 0)
+		d1h += ah + c
+		d1l, c = bits.Add64(d1l, h2*s1, 0)
+		d1h += c
 
-		// Reduce: 2^130 = 5 (mod p). What lies above bit 130 is added back
-		// once times four (in place) and once times one.
-		h0, h1, h2 = m0l, t1, t2&3
-		cl, ch = t2&^3, t3
-		h0, c = bits.Add64(h0, cl, 0)
-		h1, c = bits.Add64(h1, ch, c)
-		h2 += c
-		cl, ch = cl>>2|ch<<62, ch>>2
-		h0, c = bits.Add64(h0, cl, 0)
-		h1, c = bits.Add64(h1, ch, c)
-		h2 += c
+		t1, c := bits.Add64(d1l, d0h, 0)
+		t2 := h2*r0 + d1h + c // below 2^63 + 2^62 + 1
+
+		// Reduce what lies at 2^130 and above: it is worth five times as much at
+		// the bottom, that is itself times four (t2&^3) plus itself once. The
+		// sum is below 2^64.
+		h0, c = bits.Add64(d0l, t2&^3+t2>>2, 0)
+		h1, c = bits.Add64(t1, 0, c)
+		h2 = t2&3 + c
 	}
 	p.h0, p.h1, p.h2 = h0, h1, h2
 }

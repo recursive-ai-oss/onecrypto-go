@@ -26,22 +26,6 @@ var iv = [8]uint64{
 	0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
 }
 
-// RFC 7693 2.7: the message schedule; rounds 10 and 11 repeat rows 0 and 1.
-var sigma = [12][16]byte{
-	{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-	{14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
-	{11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4},
-	{7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8},
-	{9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13},
-	{2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9},
-	{12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11},
-	{13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10},
-	{6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5},
-	{10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0},
-	{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-	{14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
-}
-
 type digest struct {
 	h      [8]uint64
 	t      [2]uint64 // bytes compressed so far, low word first
@@ -86,18 +70,26 @@ func (d *digest) Reset() {
 
 func (d *digest) Write(p []byte) (int, error) {
 	written := len(p)
-	for len(p) > 0 {
-		// A full buffer is compressed only once more input follows,
-		// because the last block is compressed differently.
-		if d.n == BlockSize {
-			d.add(BlockSize)
-			compress(&d.h, &d.buf, d.t, false)
-			d.n = 0
-		}
+	// The last block is compressed differently, so a block is compressed only
+	// once more input follows it: a full buffer stays until then.
+	if d.n > 0 {
 		c := copy(d.buf[d.n:], p)
 		d.n += c
 		p = p[c:]
+		if len(p) == 0 {
+			return written, nil
+		}
+		d.add(BlockSize)
+		compress(&d.h, &d.buf, d.t, false)
+		d.n = 0
 	}
+	// Whole blocks are hashed where they are.
+	for len(p) > BlockSize {
+		d.add(BlockSize)
+		compress(&d.h, (*[BlockSize]byte)(p), d.t, false)
+		p = p[BlockSize:]
+	}
+	d.n = copy(d.buf[:], p)
 	return written, nil
 }
 
@@ -120,43 +112,173 @@ func (d *digest) Sum(in []byte) []byte {
 }
 
 // compress is the function F of RFC 7693 3.2.
+//
+// The twelve rounds are written out, with the message schedule of RFC 7693 2.7
+// applied by hand, so that the working vector and the message words are local
+// values rather than array elements found through a table.
 func compress(h *[8]uint64, block *[BlockSize]byte, t [2]uint64, last bool) {
-	var m [16]uint64
-	for i := range m {
-		m[i] = binary.LittleEndian.Uint64(block[8*i:])
-	}
-	var v [16]uint64
-	copy(v[:8], h[:])
-	copy(v[8:], iv[:])
-	v[12] ^= t[0]
-	v[13] ^= t[1]
+	m0 := binary.LittleEndian.Uint64(block[0:])
+	m1 := binary.LittleEndian.Uint64(block[8:])
+	m2 := binary.LittleEndian.Uint64(block[16:])
+	m3 := binary.LittleEndian.Uint64(block[24:])
+	m4 := binary.LittleEndian.Uint64(block[32:])
+	m5 := binary.LittleEndian.Uint64(block[40:])
+	m6 := binary.LittleEndian.Uint64(block[48:])
+	m7 := binary.LittleEndian.Uint64(block[56:])
+	m8 := binary.LittleEndian.Uint64(block[64:])
+	m9 := binary.LittleEndian.Uint64(block[72:])
+	m10 := binary.LittleEndian.Uint64(block[80:])
+	m11 := binary.LittleEndian.Uint64(block[88:])
+	m12 := binary.LittleEndian.Uint64(block[96:])
+	m13 := binary.LittleEndian.Uint64(block[104:])
+	m14 := binary.LittleEndian.Uint64(block[112:])
+	m15 := binary.LittleEndian.Uint64(block[120:])
+	v0, v1, v2, v3, v4, v5, v6, v7 := h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]
+	v8, v9, v10, v11 := iv[0], iv[1], iv[2], iv[3]
+	v12, v13, v14, v15 := iv[4]^t[0], iv[5]^t[1], iv[6], iv[7]
 	if last {
-		v[14] = ^v[14]
+		v14 = ^v14
 	}
-	for i := range sigma {
-		s := &sigma[i]
-		g(&v, 0, 4, 8, 12, m[s[0]], m[s[1]])
-		g(&v, 1, 5, 9, 13, m[s[2]], m[s[3]])
-		g(&v, 2, 6, 10, 14, m[s[4]], m[s[5]])
-		g(&v, 3, 7, 11, 15, m[s[6]], m[s[7]])
-		g(&v, 0, 5, 10, 15, m[s[8]], m[s[9]])
-		g(&v, 1, 6, 11, 12, m[s[10]], m[s[11]])
-		g(&v, 2, 7, 8, 13, m[s[12]], m[s[13]])
-		g(&v, 3, 4, 9, 14, m[s[14]], m[s[15]])
-	}
-	for i := range h {
-		h[i] ^= v[i] ^ v[i+8]
-	}
+
+	// Round 0.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m0, m1)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m2, m3)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m4, m5)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m6, m7)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m8, m9)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m10, m11)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m12, m13)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m14, m15)
+
+	// Round 1.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m14, m10)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m4, m8)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m9, m15)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m13, m6)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m1, m12)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m0, m2)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m11, m7)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m5, m3)
+
+	// Round 2.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m11, m8)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m12, m0)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m5, m2)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m15, m13)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m10, m14)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m3, m6)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m7, m1)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m9, m4)
+
+	// Round 3.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m7, m9)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m3, m1)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m13, m12)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m11, m14)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m2, m6)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m5, m10)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m4, m0)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m15, m8)
+
+	// Round 4.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m9, m0)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m5, m7)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m2, m4)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m10, m15)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m14, m1)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m11, m12)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m6, m8)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m3, m13)
+
+	// Round 5.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m2, m12)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m6, m10)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m0, m11)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m8, m3)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m4, m13)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m7, m5)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m15, m14)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m1, m9)
+
+	// Round 6.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m12, m5)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m1, m15)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m14, m13)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m4, m10)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m0, m7)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m6, m3)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m9, m2)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m8, m11)
+
+	// Round 7.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m13, m11)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m7, m14)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m12, m1)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m3, m9)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m5, m0)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m15, m4)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m8, m6)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m2, m10)
+
+	// Round 8.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m6, m15)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m14, m9)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m11, m3)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m0, m8)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m12, m2)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m13, m7)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m1, m4)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m10, m5)
+
+	// Round 9.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m10, m2)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m8, m4)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m7, m6)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m1, m5)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m15, m11)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m9, m14)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m3, m12)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m13, m0)
+
+	// Round 10.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m0, m1)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m2, m3)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m4, m5)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m6, m7)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m8, m9)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m10, m11)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m12, m13)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m14, m15)
+
+	// Round 11.
+	v0, v4, v8, v12 = g(v0, v4, v8, v12, m14, m10)
+	v1, v5, v9, v13 = g(v1, v5, v9, v13, m4, m8)
+	v2, v6, v10, v14 = g(v2, v6, v10, v14, m9, m15)
+	v3, v7, v11, v15 = g(v3, v7, v11, v15, m13, m6)
+	v0, v5, v10, v15 = g(v0, v5, v10, v15, m1, m12)
+	v1, v6, v11, v12 = g(v1, v6, v11, v12, m0, m2)
+	v2, v7, v8, v13 = g(v2, v7, v8, v13, m11, m7)
+	v3, v4, v9, v14 = g(v3, v4, v9, v14, m5, m3)
+
+	h[0] ^= v0 ^ v8
+	h[1] ^= v1 ^ v9
+	h[2] ^= v2 ^ v10
+	h[3] ^= v3 ^ v11
+	h[4] ^= v4 ^ v12
+	h[5] ^= v5 ^ v13
+	h[6] ^= v6 ^ v14
+	h[7] ^= v7 ^ v15
 }
 
 // g is the mixing function of RFC 7693 3.1.
-func g(v *[16]uint64, a, b, c, d int, x, y uint64) {
-	v[a] += v[b] + x
-	v[d] = bits.RotateLeft64(v[d]^v[a], -32)
-	v[c] += v[d]
-	v[b] = bits.RotateLeft64(v[b]^v[c], -24)
-	v[a] += v[b] + y
-	v[d] = bits.RotateLeft64(v[d]^v[a], -16)
-	v[c] += v[d]
-	v[b] = bits.RotateLeft64(v[b]^v[c], -63)
+func g(a, b, c, d, x, y uint64) (uint64, uint64, uint64, uint64) {
+	a += b + x
+	d = bits.RotateLeft64(d^a, -32)
+	c += d
+	b = bits.RotateLeft64(b^c, -24)
+	a += b + y
+	d = bits.RotateLeft64(d^a, -16)
+	c += d
+	b = bits.RotateLeft64(b^c, -63)
+	return a, b, c, d
 }
