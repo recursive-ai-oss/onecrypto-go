@@ -58,12 +58,12 @@ func softToken(t *testing.T, config string, opts *SessionOptions) *Session {
 		"--so-pin", "84620573", "--pin", "73519462").CombinedOutput(); err != nil {
 		t.Fatalf("softhsm2-util: %v: %s", err, out)
 	}
-	module, err := Load(path)
+	module, err := LoadModule(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { module.Close() })
-	slot, err := module.Token("inside")
+	slot, err := module.FindSlot("inside")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +179,13 @@ func TestDecryptOnlyKey(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			sessionKey := &rsa.PKCS1v15DecryptOptions{SessionKeyLen: 32}
+			if got := key.SupportsDecryption(sessionKey); got != (secret != nil) {
+				t.Errorf("SupportsDecryption of a session key: %v", got)
+			}
+			if !key.SupportsDecryption(&rsa.PKCS1v15DecryptOptions{}) {
+				t.Error("SupportsDecryption without a session key length")
+			}
 			content := []byte("a message")
 			var sealed, plain bytes.Buffer
 			if err := cms.Encrypt(&sealed, bytes.NewReader(content),
@@ -193,8 +200,8 @@ func TestDecryptOnlyKey(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, onecrypto.ErrPolicy) || !errors.Is(err, onecrypto.ErrKeyUnavailable) ||
-				!strings.Contains(err.Error(), "SessionOptions.StandInSecret") || plain.Len() != 0 {
+			if !errors.Is(err, ErrStandInSecretRequired) || !errors.Is(err, onecrypto.ErrPolicy) ||
+				!errors.Is(err, onecrypto.ErrKeyUnavailable) || !strings.Contains(err.Error(), "SessionOptions.StandInSecret") || plain.Len() != 0 {
 				t.Fatalf("without a secret: %q, %v", plain.Bytes(), err)
 			}
 			// Without a session key length there is no stand-in to make.
@@ -406,7 +413,7 @@ func TestSmallModulus(t *testing.T) {
 		t.Errorf("a key of the system: %v, closed %d times", err, b.closedTimes)
 	}
 	_, err := FindOSKey(&x509.Certificate{Raw: []byte{0}, PublicKey: tiny}, &OSKeyOptions{StandInSecret: []byte("short")})
-	if !errors.Is(err, onecrypto.ErrWrongKey) {
+	if !errors.Is(err, onecrypto.ErrFormat) {
 		t.Errorf("a short secret: %v", err)
 	}
 

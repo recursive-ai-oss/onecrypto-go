@@ -59,8 +59,8 @@ type Query struct {
 	// Label and ID are CKA_LABEL and CKA_ID.
 	Label string
 	ID    []byte
-	// PublicKey, for [Session.Key] only, is the public key of the private key
-	// wanted, for a token that holds no copy of it. Nothing can check it
+	// PublicKey, for [Session.Key] only and refused elsewhere, is the public key of the
+	// private key wanted, for a token that holds no copy of it. Nothing can check it
 	// against the private key: a wrong one shows as signatures that do not
 	// verify.
 	PublicKey crypto.PublicKey
@@ -131,6 +131,9 @@ func (a *attributes) keyInfo() KeyInfo {
 // Keys lists the private keys that match q. Most tokens show none before
 // [Session.Login].
 func (s *Session) Keys(q Query) ([]KeyInfo, error) {
+	if q.PublicKey != nil {
+		return nil, errQueryPublicKey
+	}
 	var out []KeyInfo
 	err := s.use(func(l *pkcs11.Lib) error {
 		found, err := l.FindObjects(s.handle, q.template(pkcs11.CKOPrivateKey, l), maxObjects)
@@ -145,7 +148,7 @@ func (s *Session) Keys(q Query) ([]KeyInfo, error) {
 				return a.err
 			}
 			if total += len(info.Label) + len(info.ID); total > maxTotal {
-				return fail(ReasonLimit, "the labels of the keys on the token are too large together")
+				return fail(Limit, "the labels of the keys on the token are too large together")
 			}
 			out = append(out, info)
 		}
@@ -158,8 +161,9 @@ func (s *Session) Keys(q Query) ([]KeyInfo, error) {
 }
 
 // Key opens the one private key that matches q. Several matches are an error,
-// never a choice. A key that asks for the PIN before each use
-// (CKA_ALWAYS_AUTHENTICATE) is refused.
+// never a choice: its reason is [AmbiguousKey]. None gives [KeyNotFound], or
+// [NotLoggedIn] where the token shows none before [Session.Login]. A key that
+// asks for the PIN before each use (CKA_ALWAYS_AUTHENTICATE) is refused.
 //
 // The public key is q.PublicKey. Without that, an RSA key's is read from the
 // private key object itself. Otherwise it comes from the public key objects and
@@ -176,9 +180,9 @@ func (s *Session) Key(q Query) (Key, error) {
 		}
 		switch {
 		case len(found) == 0:
-			return fail(ReasonKey, "no private key matches")
+			return s.noKey(l)
 		case len(found) > 1:
-			return fail(ReasonKey, "several private keys match")
+			return fail(AmbiguousKey, "several private keys match the query")
 		}
 		out, err = s.open(l, found[0], q.PublicKey)
 		return err
@@ -187,6 +191,112 @@ func (s *Session) Key(q Query) (Key, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// FindKey opens the private key of cert. The token has to hold the
+// certificate, under the CKA_ID of its key. An RSA key has to have the modulus
+// and the exponent of the certificate. Of any other key only the signatures can
+// tell: each is checked against the certificate's public key, so that a key that
+// is not the certificate's fails at its first signature.
+//
+// A certificate that crypto/x509 does not read, as with a Brainpool key, is
+// opened with [Session.Key] and [Query.PublicKey]. Where no private key goes
+// with the certificate the reasons are those of [Session.Key].
+func (s *Session) FindKey(cert *x509.Certificate) (Key, error) {
+	if cert == nil || len(cert.Raw) == 0 {
+		return nil, fail(Argument, "a parsed certificate is needed")
+	}
+	parsed, err := pkix.ParseCertificate(cert.Raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := parsed.PublicKey.Key()
+	if err != nil {
+		return nil, err
+	}
+	var kind KeyType
+	switch pub.(type) {
+	case *rsa.PublicKey:
+		kind = KeyRSA
+	case *ecdsa.PublicKey, *brainpool.PublicKey:
+		kind = KeyEC
+	case ed25519.PublicKey, ed448.PublicKey:
+		kind = KeyEdwards
+	default:
+		return nil, fail(Algorithm, "keys of this type are not used")
+	}
+	var out Key
+	err = s.use(func(l *pkcs11.Lib) error {
+		template := append(Query{}.template(pkcs11.CKOCertificate, l), pkcs11.Attribute{Type: pkcs11.CKAValue, Value: cert.Raw})
+		certs, err := l.FindObjects(s.handle, template, maxObjects)
+		if err != nil {
+			return err
+		}
+		seen := map[string]bool{}
+		var found []uint64
+		for _, c := range certs {
+			a := &attributes{l: l, session: s.handle, object: c}
+			value, id := a.bytes(pkcs11.CKAValue), a.bytes(pkcs11.CKAID)
+			if a.err != nil {
+				return a.err
+			}
+			if !bytes.Equal(value, cert.Raw) || len(id) == 0 || seen[string(id)] {
+				continue
+			}
+			seen[string(id)] = true
+			keys, err := l.FindObjects(s.handle, Query{ID: id}.template(pkcs11.CKOPrivateKey, l), maxObjects)
+			if err != nil {
+				return err
+			}
+			for _, h := range keys {
+				k := &attributes{l: l, session: s.handle, object: h}
+				fits := k.keyInfo().Type == kind
+				if p, ok := pub.(*rsa.PublicKey); ok && fits {
+					modulus := bytes.TrimLeft(k.bytes(pkcs11.CKAModulus), "\x00")
+					exponent := bytes.TrimLeft(k.bytes(pkcs11.CKAPublicExponent), "\x00")
+					fits = (len(modulus) == 0 || bytes.Equal(modulus, p.N.Bytes())) &&
+						(len(exponent) == 0 || bytes.Equal(exponent, big.NewInt(int64(p.E)).Bytes()))
+				}
+				if k.err != nil {
+					return k.err
+				}
+				if fits {
+					found = append(found, h)
+				}
+			}
+		}
+		switch {
+		case len(found) == 0:
+			return s.noKey(l)
+		case len(found) > 1:
+			return fail(AmbiguousKey, "several private keys go with the certificate")
+		}
+		out, err = s.open(l, found[0], pub)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// noKey says why no private key was found. It is called with the module locked.
+func (s *Session) noKey(l *pkcs11.Lib) error {
+	state, err := l.GetSessionInfo(s.handle)
+	if err != nil {
+		return err
+	}
+	// CKS_RO_USER_FUNCTIONS and CKS_RW_USER_FUNCTIONS.
+	if state != 1 && state != 3 {
+		token, err := l.GetTokenInfo(s.slot.ID)
+		if err != nil {
+			return err
+		}
+		if token.Flags&pkcs11.CKFLoginRequired != 0 {
+			return fail(NotLoggedIn, "no matching private key is visible before Session.Login")
+		}
+	}
+	return fail(KeyNotFound, "no private key matches")
 }
 
 // open is called with the module locked.
@@ -198,10 +308,10 @@ func (s *Session) open(l *pkcs11.Lib, h uint64, pub crypto.PublicKey) (Key, erro
 		return nil, a.err
 	}
 	if always {
-		return nil, fail(ReasonKey, "the key asks for the PIN before each use, which is not supported")
+		return nil, fail(NotAllowed, "the key asks for the PIN before each use, which is not supported")
 	}
 	if info.Type != KeyRSA && info.Type != KeyEC && info.Type != KeyEdwards {
-		return nil, fail(ReasonMechanism, info.Type.String()+" keys are not supported")
+		return nil, fail(Algorithm, info.Type.String()+" keys are not supported")
 	}
 	if pub == nil {
 		var err error
@@ -235,7 +345,7 @@ func (s *Session) open(l *pkcs11.Lib, h uint64, pub crypto.PublicKey) (Key, erro
 			return &EdKey{keyBase: base}, nil
 		}
 	}
-	return nil, fail(ReasonKey, "the public key is not of the private key's kind")
+	return nil, fail(BadPublicKey, "the public key is not of the private key's kind")
 }
 
 // publicKey finds the public half of the private key that a reads.
@@ -308,11 +418,11 @@ func (s *Session) publicKey(l *pkcs11.Lib, a *attributes, info KeyInfo) (crypto.
 }
 
 var (
-	errNoPublicKey = &Error{Reason: ReasonKey,
-		detail: "the token holds no public key for the private key; give it in the query"}
-	errPublicKeys = &Error{Reason: ReasonKey,
-		detail: "the public key objects and certificates with the ID of the private key hold different keys; give the right one in the query"}
-	errSmallModulus = &Error{Reason: ReasonMechanism, detail: "an RSA modulus of fewer than 64 octets is not used"}
+	errNoPublicKey = fail(BadPublicKey, "the token holds none for the private key; give it in the query")
+	errPublicKeys  = fail(BadPublicKey,
+		"the public key objects and certificates with the ID of the private key hold different keys; give the right one in the query")
+	errSmallModulus   = fail(Algorithm, "an RSA modulus of fewer than 64 octets is not used")
+	errQueryPublicKey = fail(Argument, "Query.PublicKey is for Session.Key only")
 )
 
 // publicKey reads the public key of the object a, or returns nil. params is
@@ -462,14 +572,20 @@ type Certificate struct {
 	ID    []byte
 	// Raw is the DER encoding.
 	Raw []byte
-	// Certificate is nil where crypto/x509 cannot read Raw: the pkix package
-	// reads more.
+	// Certificate is nil where crypto/x509 cannot read Raw.
 	Certificate *x509.Certificate
+	// PKIXCertificate is set only where Certificate is nil and the pkix package,
+	// which reads more, can read Raw. The two go straight into the fields of
+	// the same names of cms.Signer.
+	PKIXCertificate *pkix.Certificate
 }
 
 // Certificates lists the X.509 certificates that match q. A certificate on a
 // token is not thereby trusted.
 func (s *Session) Certificates(q Query) ([]Certificate, error) {
+	if q.PublicKey != nil {
+		return nil, errQueryPublicKey
+	}
 	var out []Certificate
 	err := s.use(func(l *pkcs11.Lib) (err error) {
 		out, err = s.certificates(l, q)
@@ -497,9 +613,12 @@ func (s *Session) certificates(l *pkcs11.Lib, q Query) ([]Certificate, error) {
 			return nil, a.err
 		}
 		if total += len(c.Raw) + len(c.Label) + len(c.ID); total > maxTotal {
-			return nil, fail(ReasonLimit, "the certificates on the token are too large together")
+			return nil, fail(Limit, "the certificates on the token are too large together")
 		}
-		c.Certificate, _ = x509.ParseCertificate(c.Raw)
+		if c.Certificate, err = x509.ParseCertificate(c.Raw); err != nil {
+			c.Certificate = nil
+			c.PKIXCertificate, _ = pkix.ParseCertificate(c.Raw, nil)
+		}
 		out = append(out, c)
 	}
 	return out, nil
@@ -537,13 +656,13 @@ func (s *Session) Destroy(key Key) error {
 		return err
 	}
 	return s.use(func(l *pkcs11.Lib) error {
-		if b.destroyed {
-			return fail(ReasonKey, "the key was destroyed")
+		if b.ended {
+			return errKeyEnded
 		}
 		if err := l.DestroyObject(s.handle, b.object); err != nil {
 			return err
 		}
-		b.destroyed = true
+		b.ended = true
 		return nil
 	})
 }
@@ -565,7 +684,7 @@ func (s *Session) own(key Key) (*keyBase, error) {
 		}
 	}
 	if b == nil || b.session != s {
-		return nil, fail(ReasonKey, "not a key of this session")
+		return nil, fail(Argument, "not a key of this session")
 	}
 	return b, nil
 }
@@ -611,7 +730,7 @@ func (s *Session) GenerateKey(spec KeySpec) (Key, error) {
 	switch {
 	case spec.RSABits != 0 && spec.Curve == 0:
 		if spec.RSABits < 2048 || spec.RSABits > 8*maxModulus {
-			return nil, fail(ReasonMechanism, "RSA keys are made with 2048 to 16384 bits")
+			return nil, fail(Argument, "RSA keys are made with 2048 to 16384 bits")
 		}
 		mechanism = pkcs11.CKMRSAPKCSKeyPairGen
 	case spec.RSABits == 0 && spec.Curve >= P256 && spec.Curve <= P521:
@@ -624,7 +743,7 @@ func (s *Session) GenerateKey(spec KeySpec) (Key, error) {
 		mechanism = pkcs11.CKMECEdwardsKeyPairGen
 		params, err = asn1.Marshal(oidEd25519)
 	default:
-		return nil, fail(ReasonMechanism, "a key specification names an RSA size or one curve")
+		return nil, fail(Argument, "a key specification names an RSA size or one curve")
 	}
 	if err != nil {
 		return nil, err
@@ -632,7 +751,7 @@ func (s *Session) GenerateKey(spec KeySpec) (Key, error) {
 	var out Key
 	err = s.use(func(l *pkcs11.Lib) error {
 		if !s.offers(mechanism) {
-			return fail(ReasonMechanism, "the token does not make this kind of key")
+			return fail(Algorithm, "the token does not make this kind of key")
 		}
 		common := []pkcs11.Attribute{pkcs11.Bool(pkcs11.CKAToken, true),
 			{Type: pkcs11.CKALabel, Value: []byte(spec.Label)}, {Type: pkcs11.CKAID, Value: id}}
@@ -669,7 +788,7 @@ func (s *Session) GenerateKey(spec KeySpec) (Key, error) {
 			return o.err
 		}
 		if pub == nil {
-			return fail(ReasonDevice, "the public key the token made cannot be read")
+			return fail(Device, "the public key the token made cannot be read")
 		}
 		out, err = s.open(l, privateObject, pub)
 		return err

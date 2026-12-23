@@ -11,8 +11,11 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/x509"
 	"errors"
+	"io/fs"
 	"math/big"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -243,7 +246,7 @@ func TestOSKeyDecrypt(t *testing.T) {
 			}
 		}
 		// The system fails once it has the ciphertext: it says nothing.
-		soft.fail = &Error{Reason: ReasonDevice, detail: "telling"}
+		soft.fail = &Error{Reason: Device, Err: errors.New("telling")}
 		if _, err := k.Decrypt(nil, good, nil); err != errDecryption {
 			t.Errorf("noRaw %v: %v", noRaw, err)
 		}
@@ -315,10 +318,10 @@ func TestOSKeySignatureIsNoSecret(t *testing.T) {
 		stops error
 	}{
 		"signs":   {nil, nil},
-		"device":  {&Error{Reason: ReasonDevice}, nil},
-		"refused": {&Error{Reason: ReasonMechanism}, nil},
-		"window":  {&Error{Reason: ReasonPIN, cause: ErrPromptRequired}, ErrPromptRequired},
-		"locked":  {&Error{Reason: ReasonPINLocked}, onecrypto.ErrPassphrase},
+		"device":  {&Error{Reason: Device}, nil},
+		"refused": {&Error{Reason: Algorithm}, nil},
+		"window":  {&Error{Reason: PromptRequired}, ErrPromptRequired},
+		"locked":  {&Error{Reason: PINLocked}, onecrypto.ErrPassphrase},
 	} {
 		soft := &softKey{rsa: softRSA, noRaw: true, failSign: c.fail}
 		k, err := newOSKey(public, soft, opts)
@@ -342,7 +345,7 @@ func TestOSKeyNeedsAWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompt := &Error{Reason: ReasonPIN, detail: "window", cause: ErrPromptRequired}
+	prompt := &Error{Reason: PromptRequired}
 	soft := &softKey{rsa: softRSA, fail: prompt}
 	k := open(t, &softRSA.PublicKey, soft).(*OSRSAKey)
 	for _, opts := range []crypto.DecrypterOpts{nil, &rsa.OAEPOptions{Hash: crypto.SHA256}} {
@@ -380,7 +383,7 @@ func TestOSKeyAgree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	soft.fail = &Error{Reason: ReasonPIN, cause: ErrPromptRequired}
+	soft.fail = &Error{Reason: PromptRequired}
 	if _, err := k.SharedSecret(peer.PublicKey().Bytes()); !errors.Is(err, ErrPromptRequired) ||
 		!errors.Is(err, onecrypto.ErrKeyUnavailable) {
 		t.Errorf("%v", err)
@@ -393,12 +396,108 @@ func TestOSKeyAgree(t *testing.T) {
 	if _, err := k.SharedSecret([]byte{4, 1, 2}); !errors.Is(err, onecrypto.ErrFormat) {
 		t.Errorf("bad point: %v", err)
 	}
-	soft.fail = &Error{Reason: ReasonDevice}
+	soft.fail = &Error{Reason: Device}
 	if _, err := k.SharedSecret(peer.PublicKey().Bytes()); err != errDecryption {
 		t.Errorf("%v", err)
 	}
 	signing := open(t, &private.PublicKey, &softKey{ec: private}).(*OSECKey)
 	if _, err := signing.SharedSecret(peer.PublicKey().Bytes()); !errors.Is(err, onecrypto.ErrKeyUnavailable) {
 		t.Errorf("signing key: %v", err)
+	}
+}
+
+// The OS counterpart of the refusals: a sentinel, and SupportsDecryption that
+// agrees with Decrypt.
+func TestOSKeyStandInSupport(t *testing.T) {
+	public := &softRSA.PublicKey
+	ciphertext, err := rsa.EncryptPKCS1v15(rand.Reader, public, []byte("0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := &rsa.PKCS1v15DecryptOptions{SessionKeyLen: 16}
+	for _, c := range []struct {
+		noRaw    bool
+		secret   []byte
+		supports bool
+	}{{false, nil, true}, {true, nil, false}, {true, bytes.Repeat([]byte{7}, 32), true}} {
+		k, err := newOSKey(public, &softKey{rsa: softRSA, noRaw: c.noRaw}, &OSKeyOptions{StandInSecret: c.secret})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rsaKey := k.(*OSRSAKey)
+		// Before the key was ever used, and after.
+		for range 2 {
+			if got := rsaKey.SupportsDecryption(session); got != c.supports {
+				t.Errorf("%+v: SupportsDecryption %v", c, got)
+			}
+			if !rsaKey.SupportsDecryption(&rsa.PKCS1v15DecryptOptions{}) {
+				t.Errorf("%+v: without a session key length", c)
+			}
+			_, err := rsaKey.Decrypt(nil, ciphertext, session)
+			if c.supports && err != nil || !c.supports && !errors.Is(err, ErrStandInSecretRequired) {
+				t.Errorf("%+v: %v", c, err)
+			}
+		}
+	}
+}
+
+func TestOSKeyClosed(t *testing.T) {
+	k, err := newOSKey(&softRSA.PublicKey, &softKey{rsa: softRSA, noRaw: true},
+		&OSKeyOptions{StandInSecret: bytes.Repeat([]byte{7}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey := k.(*OSRSAKey)
+	ciphertext, err := rsa.EncryptPKCS1v15(rand.Reader, &softRSA.PublicKey, []byte("0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rsaKey.Decrypt(nil, ciphertext, &rsa.PKCS1v15DecryptOptions{SessionKeyLen: 16}); err != nil {
+		t.Fatal(err)
+	}
+	configured, derived := rsaKey.opts.StandInSecret, rsaKey.standIn
+	if err := k.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zero := make([]byte, 32)
+	if !bytes.Equal(configured, zero) || !bytes.Equal(derived, zero) {
+		t.Error("Close left a secret")
+	}
+	digest := sha256.Sum256(nil)
+	_, err = k.Sign(nil, digest[:], crypto.SHA256)
+	if !errors.Is(err, fs.ErrClosed) || !errors.Is(err, onecrypto.ErrKeyUnavailable) || errors.Is(err, onecrypto.ErrWrongKey) {
+		t.Errorf("Sign after Close: %v", err)
+	}
+}
+
+func TestErrorText(t *testing.T) {
+	err := &Error{Reason: PromptRequired, Function: "NCryptSignHash", Code: 0x80090022, Err: errors.New("NTE_SILENT_CONTEXT")}
+	if text := err.Error(); strings.Count(text, "hwkeys:") != 1 || !strings.HasSuffix(text, "(set OSKeyOptions.AllowPrompt)") {
+		t.Error(text)
+	}
+	if !errors.Is(err, ErrPromptRequired) || !errors.Is(err, onecrypto.ErrPassphrase) || errors.Is(err, ErrKeyNotFound) {
+		t.Error("categories of a prompt")
+	}
+	for r := Unavailable; r <= Argument; r++ {
+		if strings.HasPrefix(r.String(), "reason ") || r.String() == "" {
+			t.Errorf("reason %d has no name", r)
+		}
+	}
+}
+
+func TestFieldsThatMeanNothing(t *testing.T) {
+	cert := &x509.Certificate{Raw: []byte{0x30, 0}, PublicKey: &softRSA.PublicKey}
+	_, find := FindOSKey(cert, &OSKeyOptions{Provider: "p"})
+	_, open := OpenCNGKey("name", &OSKeyOptions{Store: "MY"})
+	_, list := OSCertificates(&OSKeyOptions{Provider: "p"})
+	for what, err := range map[string]error{"FindOSKey": find, "OpenCNGKey": open, "OSCertificates": list} {
+		if !errors.Is(err, onecrypto.ErrUnsupported) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		if _, err := OSCertificates(nil); !errors.Is(err, onecrypto.ErrUnsupported) {
+			t.Errorf("OSCertificates: %v", err)
+		}
 	}
 }

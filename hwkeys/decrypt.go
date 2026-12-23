@@ -13,12 +13,25 @@ import (
 	"recursiveai.org/go/onecrypto/internal/standin"
 )
 
-// SupportsDecryption reports whether the key can decrypt with opts.
+// SupportsDecryption reports whether the key can decrypt with opts, as far as
+// that can be said without decrypting. It is false for a PKCS #1 v1.5 session
+// key where [RSAKey.Decrypt] would refuse for want of a stand-in secret.
 func (k *RSAKey) SupportsDecryption(opts crypto.DecrypterOpts) bool {
 	switch o := opts.(type) {
 	case nil, *rsa.PKCS1v15DecryptOptions:
+		sessionKey := 0
+		if p, ok := o.(*rsa.PKCS1v15DecryptOptions); ok && p != nil {
+			sessionKey = p.SessionKeyLen
+		}
+		if sessionKey < 0 || sessionKey > k.size()-11 {
+			return false
+		}
 		return k.use(func(*pkcs11.Lib) error {
-			if k.info.Decrypt && k.session.offers(pkcs11.CKMRSAX509) {
+			raw := k.session.offers(pkcs11.CKMRSAX509)
+			if sessionKey > 0 && !raw && len(k.session.opts.StandInSecret) == 0 {
+				return errNoStandIn
+			}
+			if k.info.Decrypt && raw {
 				return nil
 			}
 			return k.allowed(k.info.Decrypt, pkcs11.CKMRSAPKCS)
@@ -47,7 +60,8 @@ func (k *RSAKey) SupportsDecryption(opts crypto.DecrypterOpts) bool {
 // decryption with the private key. A signature is never used for it, as others
 // may be able to ask the key for one. A key the token offers no raw RSA for, as
 // with many smartcards, is not asked to decrypt: the error matches
-// onecrypto.ErrPolicy, and setting StandInSecret is the remedy.
+// [ErrStandInSecretRequired], and setting StandInSecret is the remedy. OpenPGP
+// messages are read without a session key length and need no secret.
 //
 // Without SessionKeyLen the error tells whether the padding was right, as that
 // of crypto/rsa does. A program that lets the sender of a ciphertext learn
@@ -91,7 +105,7 @@ func (k *RSAKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOp
 	raw, sent := false, false
 	err := k.use(func(l *pkcs11.Lib) error {
 		if !k.info.Decrypt {
-			return fail(ReasonKey, "the key is not allowed this operation")
+			return fail(NotAllowed, "the key may not decrypt")
 		}
 		// The stand-in is made before the ciphertext is sent, so that making it
 		// cannot depend on what the token answers.
@@ -104,7 +118,7 @@ func (k *RSAKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOp
 				return err
 			}
 		}
-		var err error = fail(ReasonMechanism, "the token does not offer the mechanism for this")
+		var err error = fail(Algorithm, "the token does not offer the mechanism for this")
 		if k.session.offers(pkcs11.CKMRSAX509) {
 			err = l.DecryptInit(k.session.handle, pkcs11.Mechanism{Type: pkcs11.CKMRSAX509}, k.object)
 			raw = err == nil
@@ -175,7 +189,7 @@ func (k *RSAKey) decryptOAEP(ciphertext []byte, o *rsa.OAEPOptions) ([]byte, err
 			// Nothing but the parameters can be at fault yet, and some modules
 			// say so with a code of no particular meaning.
 			if e, ok := err.(*pkcs11.Error); ok && e.RV == pkcs11.CKRArgumentsBad {
-				return &Error{Reason: ReasonMechanism, Function: e.Function, Code: e.RV}
+				return &Error{Reason: Algorithm, Function: e.Function, Code: e.RV}
 			}
 			return err
 		}
@@ -194,8 +208,9 @@ func (k *RSAKey) decryptOAEP(ciphertext []byte, o *rsa.OAEPOptions) ([]byte, err
 	return out, nil
 }
 
-var errNoStandIn = errs.New(errs.ErrPolicy,
-	"hwkeys: this key gives no repeatable secret for a PKCS #1 v1.5 stand-in: set SessionOptions.StandInSecret")
+var errNoStandIn = errs.Tag(errs.New(errs.ErrPolicy,
+	"hwkeys: this key gives no repeatable secret for a PKCS #1 v1.5 stand-in: set SessionOptions.StandInSecret "+
+		"to 32 random bytes that you store and reuse, and open the session again"), ErrStandInSecretRequired)
 
 // standInSecret is called with the module locked, before anything is decrypted.
 func (k *RSAKey) standInSecret(l *pkcs11.Lib) ([]byte, error) {

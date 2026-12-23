@@ -37,13 +37,13 @@ func (o SessionOptions) GoString() string { return o.String() }
 
 func checkStandInSecret(s []byte) error {
 	if n := len(s); n != 0 && n < 16 {
-		return fail(ReasonKey, "StandInSecret is shorter than 16 octets")
+		return fail(Argument, "StandInSecret is shorter than 16 octets")
 	}
 	return nil
 }
 
 // Session is a session with a token. It is safe for concurrent use. After
-// [Session.Close] it and its keys return errors.
+// [Session.Close] it and its keys return errors that match fs.ErrClosed.
 type Session struct {
 	module *Module
 	slot   Slot
@@ -94,7 +94,7 @@ func (s *Session) use(f func(l *pkcs11.Lib) error) error {
 	s.module.s.mu.Lock()
 	defer s.module.s.mu.Unlock()
 	if s.closed {
-		return fail(ReasonToken, "the session is closed")
+		return fail(Closed, "the session is closed")
 	}
 	return wrap(f(s.module.s.lib))
 }
@@ -124,12 +124,14 @@ func (s *Session) close() error {
 // The longest PIN passed on.
 const maxPIN = 4096
 
-// Login logs the user in with a PIN, in UTF-8. The copies made here are wiped;
-// wiping pin itself is the caller's part. A refused PIN is never tried again,
+// Login logs the user in with a PIN, in UTF-8. A token that is logged in
+// already, through this or another session, gives an error of reason
+// [AlreadyLoggedIn]. The copies made here are wiped; wiping pin itself is the
+// caller's part. A refused PIN is never tried again,
 // and each attempt may count towards the token locking it.
 func (s *Session) Login(pin []byte) error {
 	if len(pin) == 0 || len(pin) > maxPIN {
-		return fail(ReasonPIN, "a PIN is empty or too long")
+		return fail(BadPIN, "a PIN is empty or too long")
 	}
 	return s.use(func(l *pkcs11.Lib) error { return l.Login(s.handle, pin) })
 }
@@ -143,13 +145,16 @@ func (s *Session) LoginProtected() error {
 			return err
 		}
 		if info.Flags&pkcs11.CKFProtectedAuthenticationPath == 0 {
-			return fail(ReasonPIN, "the token has no way of its own to take a PIN")
+			return fail(BadPIN, "the token has no way of its own to take a PIN")
 		}
 		return l.Login(s.handle, nil)
 	})
 }
 
-// Logout logs the user out, in every session with the token.
+// Logout logs the user out, in every session with the token. It ends the keys
+// opened while logged in, in all of them: an operation with one then fails with
+// an error that matches fs.ErrClosed, also after another login. Open the keys
+// again.
 func (s *Session) Logout() error {
 	return s.use(func(l *pkcs11.Lib) error { return l.Logout(s.handle) })
 }

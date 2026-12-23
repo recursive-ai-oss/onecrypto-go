@@ -10,31 +10,21 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"io"
 	"sync"
 
-	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/sigcheck"
 	"recursiveai.org/go/onecrypto/internal/standin"
 )
 
-// ErrKeyNotFound is returned by [FindOSKey] and [OpenCNGKey] when the store
-// holds no such key, which is an ordinary answer. It matches
-// onecrypto.ErrWrongKey too.
-var ErrKeyNotFound = errs.New(errs.ErrWrongKey, "hwkeys: the store holds no such key")
-
-// ErrPromptRequired is matched by the error of an operation that the system
-// would only perform after showing a window, for a PIN or a consent, when
-// [OSKeyOptions.AllowPrompt] is not set.
-var ErrPromptRequired = errs.New(errs.ErrPassphrase,
-	"hwkeys: the system would have to show a window, which was not allowed")
-
 // OSKeyOptions says where to look for a key of the operating system and what
-// may happen while it is used. The zero value looks in the current user's
-// personal store (Windows) or keychains (macOS) and allows no window: Windows
-// is asked to show none, and on macOS the prompts of keychain files are turned
-// off, but a smartcard reached through the system may still ask.
+// may happen while it is used; [OSCertificates] takes the same options. The
+// zero value looks in the current user's personal store (Windows) or keychains
+// (macOS) and allows no window: Windows is asked to show none, and on macOS the
+// prompts of keychain files are turned off, but a smartcard reached through the
+// system may still ask.
 //
 // A field that means nothing on the running system is an error, not ignored.
 type OSKeyOptions struct {
@@ -110,7 +100,7 @@ type osScheme struct {
 }
 
 // osBackend is a key as one operating system gives it. Its methods are called
-// one at a time. Its errors are *Error; one of ReasonMechanism means that the
+// one at a time. Its errors are *Error; one of reason Algorithm means that the
 // key or its provider refuses the kind of operation.
 type osBackend interface {
 	// supports reports whether the scheme can be tried.
@@ -131,6 +121,8 @@ type osKey struct {
 	b      osBackend // nil once closed
 	public crypto.PublicKey
 	opts   OSKeyOptions
+	// standIn is the secret of an RSA key's stand-ins, guarded by mu.
+	standIn []byte
 }
 
 func (k *osKey) osBase() *osKey { return k }
@@ -138,25 +130,28 @@ func (k *osKey) osBase() *osKey { return k }
 // Public returns the public key: an *rsa.PublicKey or *ecdsa.PublicKey.
 func (k *osKey) Public() crypto.PublicKey { return k.public }
 
-// Close releases what the system holds for the key.
+// Close releases what the system holds for the key and wipes its secrets.
 func (k *osKey) Close() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.b != nil {
 		k.b.close()
 		k.b = nil
+		clear(k.opts.StandInSecret)
+		clear(k.standIn)
+		k.standIn = nil
 	}
 	return nil
 }
 
-var errOSClosed = &Error{Reason: ReasonKey, detail: "the key is closed"}
+var errOSClosed = &Error{Reason: Closed, Err: errors.New("the key is closed")}
 
 // use runs f on the open key, one caller at a time.
 func (k *osKey) use(f func(osBackend) error) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.b == nil {
-		return errOSClosed
+		return unattempted(errOSClosed)
 	}
 	return f(k.b)
 }
@@ -202,7 +197,7 @@ func newOSKey(public crypto.PublicKey, b osBackend, opts *OSKeyOptions) (OSKey, 
 	return nil, errOSKeyType
 }
 
-var errOSKeyType = &Error{Reason: ReasonMechanism, detail: "only RSA and ECDSA or ECDH keys on P-256, P-384 and P-521 are used"}
+var errOSKeyType = fail(Algorithm, "only RSA and ECDSA or ECDH keys on P-256, P-384 and P-521 are used")
 
 // FindOSKey returns the private key that the operating system holds for cert.
 //
@@ -224,10 +219,13 @@ var errOSKeyType = &Error{Reason: ReasonMechanism, detail: "only RSA and ECDSA o
 // onecrypto.ErrUnsupported. A store without the key gives [ErrKeyNotFound].
 func FindOSKey(cert *x509.Certificate, opts *OSKeyOptions) (OSKey, error) {
 	if cert == nil || len(cert.Raw) == 0 {
-		return nil, errs.New(errs.ErrFormat, "hwkeys: a parsed certificate is needed")
+		return nil, fail(Argument, "a parsed certificate is needed")
 	}
 	if opts == nil {
 		opts = &OSKeyOptions{}
+	}
+	if opts.Provider != "" {
+		return nil, unsupportedOS("FindOSKey takes no provider: the certificate says where its key is")
 	}
 	if err := checkStandInSecret(opts.StandInSecret); err != nil {
 		return nil, err
@@ -248,16 +246,54 @@ func FindOSKey(cert *x509.Certificate, opts *OSKeyOptions) (OSKey, error) {
 	return findOSKey(cert, opts)
 }
 
+// OSCertificates lists the certificates for which the operating system says it
+// holds a private key, to pick one for [FindOSKey]. No key is opened and no
+// window is shown. That a certificate is listed says nothing of trust, of its
+// dates or of what its key may do, and FindOSKey can still refuse the key.
+//
+// On Windows it reads the store opts names, by default the current user's "MY".
+// On macOS it lists the identities of the keychain file opts names, or else of
+// the user's keychains. opts may be nil, and can be the one then given to
+// FindOSKey: AllowPrompt and StandInSecret concern the use of a key and change
+// nothing here. Provider is refused.
+//
+// A certificate that crypto/x509 cannot read is left out, a Brainpool one for
+// example. A store with more entries, or more octets of certificates, than are
+// read gives an error of reason [Limit]. Elsewhere the error matches
+// onecrypto.ErrUnsupported.
+func OSCertificates(opts *OSKeyOptions) ([]*x509.Certificate, error) {
+	if opts == nil {
+		opts = &OSKeyOptions{}
+	}
+	if opts.Provider != "" {
+		return nil, unsupportedOS("OSCertificates takes no provider")
+	}
+	raw, err := osCertificates(opts)
+	if err != nil {
+		return nil, err
+	}
+	var out []*x509.Certificate
+	for _, der := range raw {
+		if c, err := x509.ParseCertificate(der); err == nil {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
 // OpenCNGKey opens a key by its name in a Windows key storage provider, for
 // keys that have no certificate in a store. A missing key gives
 // [ErrKeyNotFound]; on other systems the error matches
 // onecrypto.ErrUnsupported.
 func OpenCNGKey(name string, opts *OSKeyOptions) (OSKey, error) {
 	if name == "" {
-		return nil, errs.New(errs.ErrFormat, "hwkeys: a key name is needed")
+		return nil, fail(Argument, "a key name is needed")
 	}
 	if opts == nil {
 		opts = &OSKeyOptions{}
+	}
+	if opts.Store != "" {
+		return nil, unsupportedOS("OpenCNGKey takes no certificate store")
 	}
 	if err := checkStandInSecret(opts.StandInSecret); err != nil {
 		return nil, err
@@ -266,7 +302,7 @@ func OpenCNGKey(name string, opts *OSKeyOptions) (OSKey, error) {
 }
 
 func unsupportedOS(detail string) error {
-	return &Error{Reason: ReasonMechanism, detail: detail, cause: onecrypto.ErrUnsupported}
+	return fail(Algorithm, detail)
 }
 
 // OSRSAKey is an RSA key of the operating system: a crypto.Signer and a
@@ -275,9 +311,8 @@ type OSRSAKey struct {
 	osKey
 	public *rsa.PublicKey
 
-	// The rest is guarded by mu and set by probe.
+	// Guarded by mu and set by probe.
 	probed, raw bool
-	standIn     []byte
 }
 
 // String names the key without anything of it.
@@ -362,7 +397,26 @@ func (k *OSRSAKey) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]b
 func (k *OSRSAKey) SupportsDecryption(opts crypto.DecrypterOpts) bool {
 	switch o := opts.(type) {
 	case nil, *rsa.PKCS1v15DecryptOptions:
-		return k.supports(osScheme{padding: osRaw}) || k.supports(osScheme{padding: osDecryptPKCS1v15})
+		sessionKey := 0
+		if p, ok := o.(*rsa.PKCS1v15DecryptOptions); ok && p != nil {
+			sessionKey = p.SessionKeyLen
+		}
+		if sessionKey < 0 || sessionKey > k.size()-11 {
+			return false
+		}
+		ok := false
+		_ = k.use(func(b osBackend) error {
+			raw := b.supports(osScheme{padding: osRaw})
+			if k.probed {
+				raw = k.raw
+			}
+			if sessionKey > 0 && !raw && len(k.opts.StandInSecret) == 0 {
+				return nil
+			}
+			ok = raw || b.supports(osScheme{padding: osDecryptPKCS1v15})
+			return nil
+		})
+		return ok
 	case *rsa.OAEPOptions:
 		if o == nil || o.Label != nil {
 			return false
@@ -381,8 +435,9 @@ func oaepScheme(o *rsa.OAEPOptions) (osScheme, bool) {
 	return s, osHash(s.hash) && osHash(s.mgf)
 }
 
-var errNoOSStandIn = errs.New(errs.ErrPolicy,
-	"hwkeys: this key gives no repeatable secret for a PKCS #1 v1.5 stand-in: set OSKeyOptions.StandInSecret")
+var errNoOSStandIn = errs.Tag(errs.New(errs.ErrPolicy,
+	"hwkeys: this key gives no repeatable secret for a PKCS #1 v1.5 stand-in: set OSKeyOptions.StandInSecret "+
+		"to 32 random bytes that you store and reuse, and open the key again"), ErrStandInSecretRequired)
 
 // probe runs, before the first ciphertext is sent, a private operation on a
 // fixed value. It tells whether the key decrypts without padding, and then
@@ -423,7 +478,8 @@ func (k *OSRSAKey) probe(b osBackend) error {
 		done = err == nil || osRefused(err)
 	}
 	if len(k.opts.StandInSecret) != 0 {
-		secret = k.opts.StandInSecret
+		// A copy, so that Close can wipe both.
+		secret = bytes.Clone(k.opts.StandInSecret)
 	}
 	k.probed, k.raw, k.standIn = done, raw, secret
 	return nil
@@ -433,13 +489,13 @@ func (k *OSRSAKey) probe(b osBackend) error {
 // has locked its PIN.
 func needsUser(err error) bool {
 	e, ok := err.(*Error)
-	return ok && (e.Reason == ReasonPIN || e.Reason == ReasonPINLocked)
+	return ok && (e.Reason == BadPIN || e.Reason == PINLocked || e.Reason == PromptRequired || e.Reason == Cancelled)
 }
 
 // osRefused reports whether the key will never do what it was asked.
 func osRefused(err error) bool {
 	e, ok := err.(*Error)
-	return ok && e.Reason == ReasonMechanism
+	return ok && e.Reason == Algorithm
 }
 
 // Decrypt decrypts with PKCS #1 v1.5 (opts nil or *rsa.PKCS1v15DecryptOptions)
@@ -457,7 +513,8 @@ func osRefused(err error) bool {
 // decryption with the private key. A signature is never used for it, as others
 // may be able to ask the key for one. A key that does not decrypt without
 // padding is then not given the ciphertext: the error matches
-// onecrypto.ErrPolicy, and setting StandInSecret is the remedy.
+// [ErrStandInSecretRequired], and setting StandInSecret is the remedy. OpenPGP
+// messages are read without a session key length and need no secret.
 //
 // Without SessionKeyLen the error tells whether the padding was right, as that
 // of crypto/rsa does. A program that lets the sender of a ciphertext learn

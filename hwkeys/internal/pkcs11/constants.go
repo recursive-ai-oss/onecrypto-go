@@ -5,6 +5,7 @@ const (
 	CKROK                      = 0x0
 	CKRGeneralError            = 0x5
 	CKRFunctionFailed          = 0x6
+	CKRFunctionCanceled        = 0x50
 	CKRArgumentsBad            = 0x7
 	cKRAttributeSensitive      = 0x11
 	cKRAttributeTypeInvalid    = 0x12

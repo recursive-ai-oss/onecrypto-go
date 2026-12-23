@@ -47,6 +47,7 @@ var api struct {
 	openProvider, openKey, getProperty, exportKey, importKey, signHash, decrypt,
 	secretAgreement, deriveKey, freeObject uintptr
 	openStore, findCertificate, acquireKey, freeCertificate, closeStore uintptr
+	enumCertificates, certificateProperty                               uintptr
 }
 
 // load takes both libraries from the system directory, so that no library of
@@ -100,6 +101,8 @@ func load() error {
 		})
 		bind("crypt32.dll", map[string]*uintptr{
 			"CertOpenStore": &api.openStore, "CertFindCertificateInStore": &api.findCertificate,
+			"CertEnumCertificatesInStore":       &api.enumCertificates,
+			"CertGetCertificateContextProperty": &api.certificateProperty,
 			"CryptAcquireCertificatePrivateKey": &api.acquireKey,
 			"CertFreeCertificateContext":        &api.freeCertificate, "CertCloseStore": &api.closeStore,
 		})
@@ -169,6 +172,74 @@ func (k *Key) Close() {
 // hold the certificate with a key.
 var ErrNoCertificate = errors.New("cng: no such certificate with a key")
 
+// openStore opens a system store of the current user or the machine, read-only
+// and only if it is there.
+func openStore(pins *mem.Pins, store string, machine bool) (uintptr, error) {
+	name, err := wide(pins, store)
+	if err != nil {
+		return 0, err
+	}
+	// CERT_STORE_PROV_SYSTEM_W; CERT_STORE_OPEN_EXISTING_FLAG |
+	// CERT_STORE_READONLY_FLAG and the location.
+	flags := uintptr(0x4000 | 0x8000 | 0x10000)
+	if machine {
+		flags = 0x4000 | 0x8000 | 0x20000
+	}
+	return lastError("CertOpenStore", api.openStore, 10, 0, 0, flags, name)
+}
+
+// ErrTooMany is returned by ListCertificates for a store that holds more than
+// it was asked to read.
+var ErrTooMany = errors.New("cng: the store holds too much")
+
+// ListCertificates returns the certificates of a system store that the store
+// records a private key for. No key is opened. It reads at most entries
+// certificates and keeps at most octets of them.
+func ListCertificates(store string, machine bool, entries, octets int) ([][]byte, error) {
+	if err := load(); err != nil {
+		return nil, err
+	}
+	var pins mem.Pins
+	defer pins.Free()
+	h, err := openStore(&pins, store, machine)
+	if err != nil {
+		return nil, err
+	}
+	defer ffi.Call(api.closeStore, h, 0)
+	_, sizeAt := pins.Alloc(4)
+	var out [][]byte
+	var cert uintptr
+	for seen, total := 0, 0; ; seen++ {
+		// The previous context is freed by the call.
+		next, _, errno := syscall.SyscallN(api.enumCertificates, h, cert)
+		if next == 0 {
+			// CRYPT_E_NOT_FOUND and ERROR_NO_MORE_FILES end the list.
+			if s := uint32(errno); s != 0 && s != 0x80092004 && s != 18 {
+				return nil, &Error{Function: "CertEnumCertificatesInStore", Status: s}
+			}
+			return out, nil
+		}
+		cert = next
+		if seen >= entries {
+			break
+		}
+		// CERT_KEY_PROV_INFO_PROP_ID, asked for its size only: it is there
+		// for a certificate with a key.
+		if uint32(ffi.Call(api.certificateProperty, cert, 2, 0, sizeAt)) == 0 {
+			continue
+		}
+		der := encoded(cert)
+		if total += len(der); total > octets {
+			break
+		}
+		if len(der) != 0 {
+			out = append(out, der)
+		}
+	}
+	ffi.Call(api.freeCertificate, cert)
+	return nil, ErrTooMany
+}
+
 // FindCertificateKey returns the CNG key of the certificate encoded as der in a
 // system store of the current user or the machine. The store is opened
 // read-only.
@@ -178,17 +249,7 @@ func FindCertificateKey(store string, machine bool, der []byte, silent bool) (*K
 	}
 	var pins mem.Pins
 	defer pins.Free()
-	name, err := wide(&pins, store)
-	if err != nil {
-		return nil, err
-	}
-	// CERT_STORE_PROV_SYSTEM_W; CERT_STORE_OPEN_EXISTING_FLAG |
-	// CERT_STORE_READONLY_FLAG and the location.
-	flags := uintptr(0x4000 | 0x8000 | 0x10000)
-	if machine {
-		flags = 0x4000 | 0x8000 | 0x20000
-	}
-	h, err := lastError("CertOpenStore", api.openStore, 10, 0, 0, flags, name)
+	h, err := openStore(&pins, store, machine)
 	if err != nil {
 		return nil, err
 	}
