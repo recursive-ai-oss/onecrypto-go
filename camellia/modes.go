@@ -64,38 +64,48 @@ func (x *ctr) next() (hi, lo uint64) {
 // XORKeyStream implements [crypto/cipher.Stream].
 func (x *ctr) XORKeyStream(dst, src []byte) {
 	checkBuffers(dst, src)
+	n := x.drain(dst, src)
+	dst, src = dst[n:], src[n:]
+	switch {
+	case len(src) > BlockSize:
+		x.bulk(dst, src)
+	case len(src) > 0:
+		// One block alone costs less than a batch of eight.
+		hi, lo := crypt(x.hi, x.lo, x.c.enc[:x.c.n])
+		x.next()
+		binary.BigEndian.PutUint64(x.buf[:], hi)
+		binary.BigEndian.PutUint64(x.buf[8:], lo)
+		x.used, x.filled = 0, BlockSize
+		x.drain(dst, src)
+	}
+}
+
+// drain uses what is left of the buffered key stream.
+func (x *ctr) drain(dst, src []byte) int {
+	n := subtle.XORBytes(dst, src, x.buf[x.used:x.filled])
+	x.used += n
+	return n
+}
+
+// bulk encrypts src with batches of eight counter blocks, and keeps what is left
+// of the last one. It is apart from XORKeyStream so that short calls do not pay
+// for clearing the sliced keys.
+func (x *ctr) bulk(dst, src []byte) {
 	var keys slicedKeys
-	sliced := false
+	keys.set(x.c.enc[:x.c.n])
 	for len(src) > 0 {
-		if x.used == x.filled {
-			// One block alone costs less than a batch of eight.
-			if len(src) <= BlockSize {
-				hi, lo := crypt(x.hi, x.lo, x.c.enc[:x.c.n])
-				x.next()
-				binary.BigEndian.PutUint64(x.buf[:], hi)
-				binary.BigEndian.PutUint64(x.buf[8:], lo)
-				x.filled = BlockSize
-			} else {
-				if !sliced {
-					keys.set(x.c.enc[:x.c.n])
-					sliced = true
-				}
-				var hi, lo planes
-				for b := range parallel {
-					hi[b], lo[b] = x.next()
-				}
-				crypt8(&hi, &lo, &keys, x.c.n)
-				for b := range parallel {
-					binary.BigEndian.PutUint64(x.buf[b*BlockSize:], hi[b])
-					binary.BigEndian.PutUint64(x.buf[b*BlockSize+8:], lo[b])
-				}
-				x.filled = len(x.buf)
-			}
-			x.used = 0
+		var hi, lo planes
+		for b := range parallel {
+			hi[b], lo[b] = x.next()
 		}
-		n := subtle.XORBytes(dst, src, x.buf[x.used:x.filled])
+		crypt8(&hi, &lo, &keys, x.c.n)
+		for b := range parallel {
+			binary.BigEndian.PutUint64(x.buf[b*BlockSize:], hi[b])
+			binary.BigEndian.PutUint64(x.buf[b*BlockSize+8:], lo[b])
+		}
+		x.used, x.filled = 0, len(x.buf)
+		n := x.drain(dst, src)
 		dst, src = dst[n:], src[n:]
-		x.used += n
 	}
 }
 

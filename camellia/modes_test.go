@@ -74,6 +74,13 @@ func TestModes(t *testing.T) {
 		{"CBC decryption", 16, func(b cipher.Block, iv []byte) func(dst, src []byte) {
 			return cipher.NewCBCDecrypter(b, iv).CryptBlocks
 		}},
+		{"CFB decryption", 1, func(b cipher.Block, iv []byte) func(dst, src []byte) {
+			if c, ok := b.(*block); ok {
+				return c.NewCFBDecrypter(iv).XORKeyStream
+			}
+			//lint:ignore SA1019 the generic mode is the reference
+			return cipher.NewCFBDecrypter(b, iv).XORKeyStream
+		}},
 	}
 	for _, keyLen := range []int{16, 24, 32} {
 		b, err := NewCipher(random(src, keyLen))
@@ -132,12 +139,27 @@ func TestModePanics(t *testing.T) {
 		t.Fatal(err)
 	}
 	iv, buf := make([]byte, 16), make([]byte, 64)
+	// crypto/cipher must still ask for these modes, or the speed is lost.
+	if _, ok := cipher.NewCTR(b, iv).(*ctr); !ok {
+		t.Error("cipher.NewCTR did not call NewCTR")
+	}
+	if _, ok := cipher.NewCBCDecrypter(b, iv).(*cbcDecrypter); !ok {
+		t.Error("cipher.NewCBCDecrypter did not call NewCBCDecrypter")
+	}
 	cases := map[string]func(b cipher.Block){
 		"CTR short IV":     func(b cipher.Block) { cipher.NewCTR(b, iv[:15]) },
 		"CTR long IV":      func(b cipher.Block) { cipher.NewCTR(b, buf[:17]) },
 		"CTR short output": func(b cipher.Block) { cipher.NewCTR(b, iv).XORKeyStream(buf[:1], buf[:2]) },
 		"CTR overlap":      func(b cipher.Block) { cipher.NewCTR(b, iv).XORKeyStream(buf[1:], buf[:20]) },
 		"CTR overlap past": func(b cipher.Block) { cipher.NewCTR(b, iv).XORKeyStream(buf[30:], buf[:20]) },
+		"CFB IV": func(b cipher.Block) {
+			if c, ok := b.(*block); ok {
+				c.NewCFBDecrypter(iv[:15])
+				return
+			}
+			//lint:ignore SA1019 the generic mode is the reference
+			cipher.NewCFBDecrypter(b, iv[:15])
+		},
 		"CBC IV":           func(b cipher.Block) { cipher.NewCBCDecrypter(b, iv[:15]) },
 		"CBC partial":      func(b cipher.Block) { cipher.NewCBCDecrypter(b, iv).CryptBlocks(buf, buf[:17]) },
 		"CBC short output": func(b cipher.Block) { cipher.NewCBCDecrypter(b, iv).CryptBlocks(buf[:16], buf[:32]) },
