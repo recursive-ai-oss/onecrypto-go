@@ -55,7 +55,14 @@ type Change struct {
 	// permit the change.
 	Allowed bool
 	// Visible reports that the change may alter what a page shows.
-	Visible     bool
+	Visible bool
+	// Unchecked reports a visible change of a kind the document permits, what
+	// it shows being something that couldn't be checked: a ticked box or
+	// chosen radio button, a new value for a field that already had one, an
+	// added note or highlight. It is set with and without
+	// [ChangeOptions.AllowUncheckedVisibleContent]; Allowed says whether the
+	// change is accepted.
+	Unchecked   bool
 	Description string
 
 	// needs is the signature dictionary that must verify, in the field needs
@@ -73,26 +80,50 @@ type Change struct {
 // page, and the earlier signatures stay valid. A change must also pass the comparison of
 // onepdf, which refuses some that ISO 32000-2 permits; the options say which.
 type ChangeOptions struct {
-	// AllowFormFilling accepts one thing today: a value, with its appearance,
-	// put into a text or list field that was empty and showed nothing when
-	// signed (a name, a number or an array is not empty), where the document's certification and field locks permit
-	// filling in (ISO 32000-2 Table 257 and 12.7.5.5). The appearance is not
-	// held against the value: it can show anything inside the field's
-	// rectangle.
+	// AllowFormFilling says that filling in a form is wanted, where the
+	// document's certification and field locks permit it (ISO 32000-2
+	// Table 257 and 12.7.5.5). By itself it accepts one thing: a value, with
+	// its appearance, put into a text or list field that was empty and showed
+	// nothing when signed (a name, a number or an array is not empty). The
+	// appearance is not held against the value: it can show anything inside
+	// the field's rectangle.
 	//
-	// Still refused, although filling in a form may include them: a new value
-	// for a field that already had one, and ticking a check box or choosing a
-	// radio button. Refused as well: a change of appearance without a change
-	// of value, and any change to a read-only field, a push button or an
-	// unsigned signature field.
+	// What it does not accept by itself, because what the page then shows
+	// couldn't be checked: ticking a check box or choosing a radio button, and
+	// a new value for a field that already had one. Those need
+	// AllowUncheckedVisibleContent as well. Refused in every case: a change of
+	// appearance without a change of value, and any change to a read-only
+	// field, a locked field, a push button or an unsigned signature field.
 	AllowFormFilling bool
-	// AllowAnnotations accepts one thing today: links without an appearance
-	// whose border is given no width, which show nothing, after a certification
-	// of level 3.
+	// AllowAnnotations says that annotations are wanted. By itself it accepts
+	// one thing: links without an appearance whose border is given no width,
+	// which show nothing, after a certification of level 3.
 	//
-	// Still refused, although level 3 permits them: every annotation that
-	// shows something, such as a note, highlight or stamp.
+	// An added note, highlight or other markup, which level 3 permits, shows
+	// something that couldn't be checked and needs
+	// AllowUncheckedVisibleContent as well. In a document that is not
+	// certified only text markup (highlight, underline, strike-out, squiggly,
+	// caret) and its pop-up can be accepted that way.
 	AllowAnnotations bool
+	// AllowUncheckedVisibleContent accepts visible changes that the document
+	// permits but whose looks couldn't be checked: those listed with
+	// [Change.Unchecked] set. It does not say which kind of change is wanted:
+	// a ticked box, a chosen radio button and a changed value also need
+	// AllowFormFilling, and an added note or highlight also needs
+	// AllowAnnotations.
+	//
+	// The risk: whoever holds the signed file, with no key, can then change
+	// what such a field shows, or cover any part of a page with an annotation
+	// where those are permitted, and the signature still verifies. Use it
+	// only when a person is shown the list in [Signature.Changes] before
+	// relying on the document.
+	//
+	// It never accepts what the document forbids (certification level, field
+	// locks, read-only fields), a value reached through a parent the form does
+	// not list the field under, a change to page content, to what a page or a
+	// signed appearance draws with or to existing default resources, a changed
+	// or hidden signature field, or a result cut short by a limit.
+	AllowUncheckedVisibleContent bool
 	// MaxSteps bounds the work of one call, counted in steps: one for each
 	// array or dictionary entry as often as it is read, and more for the
 	// objects and bytes parsed each time a signed revision is read. Zero means
@@ -137,6 +168,19 @@ const (
 	maxName    = 1024
 )
 
+// verdict is what the signed revision says of a change that shows something,
+// whatever the caller asks for. The order is from the strictest on.
+type verdict uint8
+
+const (
+	// refusedChange is never accepted.
+	refusedChange verdict = iota
+	// uncheckedChange is permitted, but what it shows cannot be checked.
+	uncheckedChange
+	// permittedChange is accepted when its kind is wanted.
+	permittedChange
+)
+
 // fieldState is what a field or widget of the signed revision is, with what it
 // inherits from its parents.
 type fieldState struct {
@@ -169,13 +213,15 @@ type analysis struct {
 	s, n *onepdf.Document
 
 	level int // certification level in force: 1 to 3, or 2 without one
-	locks []fieldLock
+	// uncertified is set when nothing states a level.
+	uncertified bool
+	locks       []fieldLock
 
 	roles  map[int]role
 	fields map[int]fieldState
-	// fillable holds, for an appearance object, whether every field that draws
-	// it has a new value and may be given one.
-	fillable map[int]bool
+	// fillable holds, for an appearance object, the strictest verdict on
+	// redrawing it of the fields that draw it.
+	fillable map[int]verdict
 	inS      map[int]bool
 	// referenced holds the numbers some object of s refers to.
 	referenced map[int]bool
@@ -211,7 +257,18 @@ func (a *analysis) record(c Change) {
 	}
 	if len(a.changes) < maxChanges || c.needs != 0 {
 		a.changes = append(a.changes, c)
+	} else if c.Unchecked && c.Allowed && a.refused == nil {
+		// Such a change is accepted only if the caller can show it.
+		c.Allowed, c.Description = false, "there are more changes than can be listed"
+		a.refused = &c
 	}
+}
+
+// judge records a change that shows something: wanted says whether the caller
+// asks for changes of its kind.
+func (a *analysis) judge(object int, kind ChangeKind, v verdict, wanted bool, description string) {
+	allowed := wanted && (v == permittedChange || v == uncheckedChange && a.opts.AllowUncheckedVisibleContent)
+	a.record(Change{Object: object, Kind: kind, Allowed: allowed, Visible: true, Unchecked: v == uncheckedChange, Description: description})
 }
 
 func (a *analysis) refuse(object int, kind ChangeKind, description string) {
@@ -594,14 +651,27 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		}
 		if indirect {
 			a.assign(ref.Number, roleField)
-			if now := dictOf(object(a.n, ref.Number)); now != nil && !a.equal(d.Raw("V"), now.Raw("V")) {
-				state.filled = true
+			// A value of its own, kept, is what a field shows, whatever
+			// has become of the one above it.
+			if now := dictOf(object(a.n, ref.Number)); now != nil {
+				if !a.equal(d.Raw("V"), now.Raw("V")) {
+					state.filled = true
+				} else if d.Has("V") {
+					state.filled = false
+				}
 			}
 			a.fields[ref.Number] = state
 		}
 		// What shows a signature that has been made may not change at all.
 		if !(state.signature && state.signed) {
-			x.appearance(d.Raw("AP"), a.mayFill(state) && !state.held && state.filled)
+			redraw := refusedChange
+			if a.mayFill(state) && state.filled {
+				redraw = uncheckedChange
+				if !state.held && state.kind != "Btn" {
+					redraw = permittedChange
+				}
+			}
+			x.appearance(d.Raw("AP"), redraw)
 		}
 		for _, k := range kids {
 			stack = append(stack, node{k, state, len(tree)})
@@ -656,7 +726,8 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		if e.number != 0 {
 			e.state.twice = a.fields[e.number].twice
 		}
-		if !e.own && e.parent >= 0 && !a.mayFill(e.state) {
+		// A button among text fields, or the reverse, is not one field.
+		if !e.own && e.parent >= 0 && (!a.mayFill(e.state) || (e.state.kind == "Btn") != (tree[e.parent].state.kind == "Btn")) {
 			tree[e.parent].state.blocked = true
 		}
 		if f, ok := a.fields[e.number]; ok && e.state.blocked {
@@ -698,7 +769,8 @@ func (a *analysis) nameAbove(d *onepdf.Dict) (name string, long bool) {
 }
 
 const (
-	flagReadOnly = 1 << 0 // ISO 32000-2 Table 227
+	flagReadOnly   = 1 << 0  // ISO 32000-2 Table 227
+	flagPushButton = 1 << 16 // ISO 32000-2 Table 229
 )
 
 // emptyText reports whether a field with this value is empty: it has none, an
@@ -715,11 +787,12 @@ func emptyText(v onepdf.Object) bool {
 	return v == nil
 }
 
-// mayFill reports whether the field may be given a value after signing: a text
-// or choice field (ISO 32000-2 12.7.5.3 and 12.7.5.4). The caller asks
-// whether it was empty.
+// mayFill reports whether the document permits giving the field a value after
+// signing: a text or choice field, a check box or a radio button (ISO 32000-2
+// 12.7.5). The caller asks what it held, and whether filling in is wanted.
 func (a *analysis) mayFill(f fieldState) bool {
-	return a.opts.AllowFormFilling && a.level >= 2 && (f.kind == "Tx" || f.kind == "Ch") &&
+	button := f.kind == "Btn" && f.flags&flagPushButton == 0
+	return a.level >= 2 && (f.kind == "Tx" || f.kind == "Ch" || button) &&
 		f.flags&flagReadOnly == 0 && !f.twice && !f.blocked && !a.locked(f)
 }
 
@@ -757,24 +830,24 @@ func (x *exclusive) follow(o onepdf.Object, r role) onepdf.Object {
 // appearance walks an AP dictionary (ISO 32000-2 12.5.5): the streams of N, R
 // and D, and the dictionaries of states that lead to them. What a stream draws
 // with is not part of it.
-func (x *exclusive) appearance(ap onepdf.Object, fillable bool) {
-	// refuse records that a field that may not be filled draws an object.
+func (x *exclusive) appearance(ap onepdf.Object, redraw verdict) {
+	// refuse records the strictest verdict of the fields that draw an object.
 	refuse := func(o onepdf.Object) (again bool) {
 		ref, ok := o.(onepdf.Ref)
 		if !ok {
 			return false
 		}
 		if was, ok := x.a.fillable[ref.Number]; !ok {
-			x.a.fillable[ref.Number] = fillable
-		} else if was && !fillable {
-			x.a.fillable[ref.Number] = false
+			x.a.fillable[ref.Number] = redraw
+		} else if redraw < was {
+			x.a.fillable[ref.Number] = redraw
 			return true
 		}
 		return false
 	}
 	// visit goes into o and returns it when it is a dictionary with more
-	// below. An object gone into before is gone into again, once, when it
-	// turns out that what is under it may not change; its references were
+	// below. An object gone into before is gone into again, at most twice,
+	// when it turns out that what is under it is held to a stricter verdict; its references were
 	// counted the first time.
 	visit := func(o onepdf.Object, count bool) (*onepdf.Dict, bool) {
 		if !x.a.step() {
@@ -961,7 +1034,7 @@ func (a *analysis) permissions(form *onepdf.AcroForm) {
 		}
 	}
 	if a.level == 0 {
-		a.level = 2
+		a.level, a.uncertified = 2, true
 	}
 }
 
@@ -1007,7 +1080,7 @@ func (a *analysis) locked(f fieldState) bool {
 func analyse(b *budget, opts ChangeOptions, file []byte, s, n *onepdf.Document, form *onepdf.AcroForm) ([]Change, *Change, error) {
 	a := &analysis{
 		budget: b, opts: opts, s: s, n: n,
-		roles: map[int]role{}, fields: map[int]fieldState{}, fillable: map[int]bool{},
+		roles: map[int]role{}, fields: map[int]fieldState{}, fillable: map[int]verdict{},
 		inS: map[int]bool{}, referenced: map[int]bool{}, reached: map[int]bool{}, added: map[int]bool{},
 		names: map[string]bool{},
 	}
@@ -1172,18 +1245,53 @@ func (a *analysis) deleted(n int) {
 // annotationChange records that an annotation other than a signature widget
 // was added, changed or deleted; was and is are its dictionary in the signed
 // revision and in the file, nil where there is none. It passes a certification
-// of level 3, with the option, when it shows nothing before and after.
+// of level 3 when it shows nothing before and after. An added note or markup
+// is a change that cannot be checked.
 func (a *analysis) annotationChange(n int, what string, was, is *onepdf.Dict) {
-	allowed := a.level == 3 && a.opts.AllowAnnotations
+	v := refusedChange
+	shown := !((was == nil || showsNothing(a.s, was)) && (is == nil || showsNothing(a.n, is)))
+	switch {
+	case a.level == 3 && !shown:
+		v = permittedChange
+	case what == "added" && a.note(is):
+		v = uncheckedChange
+	}
 	description := "an annotation "
-	if allowed && !((was == nil || showsNothing(a.s, was)) && (is == nil || showsNothing(a.n, is))) {
-		allowed = false
+	accepted := v == permittedChange || v == uncheckedChange && a.opts.AllowUncheckedVisibleContent
+	if a.level == 3 && a.opts.AllowAnnotations && !accepted && shown {
 		description += "that shows something "
 	}
 	if what != "changed" {
 		description += "was "
 	}
-	a.show(n, ChangeAnnotation, allowed, description+what)
+	a.judge(n, ChangeAnnotation, v, a.opts.AllowAnnotations, description+what)
+}
+
+// The markup annotations that are notes and marks on a page (ISO 32000-2
+// Table 171), and those of them that mark up text. File attachments, sounds,
+// projections and redactions are left out: they are not only marks.
+var (
+	textMarkup = []onepdf.Name{"Highlight", "Underline", "StrikeOut", "Squiggly", "Caret"}
+	otherNotes = []onepdf.Name{"Text", "FreeText", "Line", "Square", "Circle", "Polygon", "PolyLine", "Stamp", "Ink"}
+)
+
+// note reports whether an added annotation is a note or markup, or the pop-up
+// of one that was added too, that the document permits: any after a
+// certification of level 3, and text markup where no level is stated. One with
+// actions is neither.
+func (a *analysis) note(d *onepdf.Dict) bool {
+	if d == nil || d.Has("A") || d.Has("AA") || d.Has("PA") || a.level != 3 && !a.uncertified {
+		return false
+	}
+	subtype := nameOf(d, "Subtype")
+	if subtype == "Popup" {
+		parent, ok := d.Raw("Parent").(onepdf.Ref)
+		if !ok || a.inS[parent.Number] {
+			return false
+		}
+		subtype = nameOf(dictOf(resolve(a.n, parent)), "Subtype")
+	}
+	return slices.Contains(textMarkup, subtype) || a.level == 3 && slices.Contains(otherNotes, subtype)
 }
 
 // showsNothing reports whether an annotation is one that draws nothing: a link
@@ -1305,7 +1413,7 @@ func (a *analysis) changed(n int) {
 	case r == roleField:
 		a.fieldRule(n, before, after)
 	case r == roleAppearance:
-		a.show(n, ChangeForm, a.fillable[n], "the appearance of a form field changed")
+		a.judge(n, ChangeForm, a.fillable[n], a.opts.AllowFormFilling, "the appearance of a form field changed")
 	case r == roleAnnotation:
 		a.annotationChange(n, "changed", before, after)
 	case r.store():
@@ -1618,19 +1726,65 @@ func (a *analysis) fieldRule(n int, before, after *onepdf.Dict) {
 		a.newSignature(n, before, after, after.Raw("V"))
 		return
 	}
-	// A value changes only with the option, and an appearance only with the
-	// value it shows.
+	// An appearance changes only with the value it shows.
 	drawn := slices.ContainsFunc(keys, func(k string) bool { return k == "AP" || k == "AS" || k == "RV" || k == "I" })
+	v, description := refusedChange, ""
 	switch {
-	case !a.opts.AllowFormFilling:
-		a.show(n, ChangeForm, false, "a form field was changed after signing")
 	case !a.mayFill(state) || after.Has("Subtype") && nameOf(after, "Subtype") != "Widget":
-		a.show(n, ChangeForm, false, "a form field that may not be filled in was changed")
+		description = "a form field that may not be filled in was changed"
 	case drawn && !state.filled:
-		a.show(n, ChangeForm, false, "the appearance of a form field changed without its value")
+		description = "the appearance of a form field changed without its value"
+	case state.kind == "Btn":
+		description = "a check box or radio button was changed"
+		if state.filled && a.takes(state, before, after) {
+			v = uncheckedChange
+		}
 	case state.held:
-		a.show(n, ChangeForm, false, "a field that had a value was changed")
+		description = "a field that had a value was changed"
+		if state.filled && a.takes(state, before, after) {
+			v = uncheckedChange
+		}
 	default:
-		a.show(n, ChangeForm, true, "a form field was filled in")
+		v, description = permittedChange, "a form field was filled in"
 	}
+	if !a.opts.AllowFormFilling {
+		description = "a form field was changed after signing"
+	}
+	a.judge(n, ChangeForm, v, a.opts.AllowFormFilling, description)
+}
+
+// takes reports whether the value and state that a button, or a field that had
+// a value, has now are ones it can show (ISO 32000-2 12.7.5). A value taken
+// away, or put over one that was inherited, is not.
+func (a *analysis) takes(f fieldState, before, after *onepdf.Dict) bool {
+	if after.Has("AS") && !a.equal(before.Raw("AS"), after.Raw("AS")) {
+		if _, ok := after.Raw("AS").(onepdf.Name); !ok {
+			return false
+		}
+	}
+	if a.equal(before.Raw("V"), after.Raw("V")) {
+		return true
+	}
+	if !after.Has("V") || !before.Has("V") && f.held {
+		return false
+	}
+	switch v := resolve(a.n, after.Raw("V")).(type) {
+	case onepdf.Name:
+		return f.kind == "Btn"
+	case onepdf.String:
+		return f.kind == "Tx" || f.kind == "Ch"
+	case *onepdf.Stream:
+		return f.kind == "Tx"
+	case *onepdf.Array:
+		if f.kind != "Ch" || !a.charge(v.Len()) {
+			return false
+		}
+		for _, x := range v.All() {
+			if _, ok := x.(onepdf.String); !ok {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }

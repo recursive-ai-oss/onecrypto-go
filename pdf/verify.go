@@ -52,7 +52,9 @@ type Signature struct {
 	// LaterRevisions is set when those bytes are more than white space: the
 	// signature does not cover the whole file.
 	LaterRevisions bool
-	// Changes lists what was changed after the signed revision.
+	// Changes lists what was changed after the signed revision, accepted or
+	// not. Under [ChangeOptions.AllowUncheckedVisibleContent] show a person
+	// those with Unchecked set.
 	Changes []Change
 	// DisallowedChanges is set when one of the changes is not permitted. A
 	// visible signature added later whose revocation status is all that is not
