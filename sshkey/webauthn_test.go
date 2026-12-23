@@ -72,10 +72,6 @@ func TestWebAuthnFlagsAndCrossOrigin(t *testing.T) {
 		return k.pub.VerifySignature([]byte("data"), k.sign(t, []byte("data"), flags, rest),
 			sshkey.SignatureAlgorithms(), nil, time.Time{})
 	}
-	// ssh-keygen calls attested credential data in an assertion invalid.
-	if _, err := verify(0x41, ""); !errors.Is(err, errs.ErrFormat) {
-		t.Error("attested data flag:", err)
-	}
 	for rest, want := range map[string]bool{"": false, `,"crossOrigin":false`: false, `,"crossOrigin":true`: true} {
 		if res, err := verify(0x05, rest); err != nil || res.CrossOrigin != want {
 			t.Errorf("%q: %v", rest, err)

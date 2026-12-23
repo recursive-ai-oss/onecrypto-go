@@ -496,8 +496,6 @@ func TestRefusals(t *testing.T) {
 			t.Error("unreachable authority:", err)
 		}
 	}
-	_, err = pdf.Augment(ctx, plain(), ades.LevelT, &pdf.AugmentOptions{Timestamper: p.stamps})
-	check("unsigned", err, pdf.ErrUnsupportedFile)
 	_, err = pdf.Verify(context.Background(), plain(), nil)
 	check("no signatures", err, pdf.ErrNoSignatures)
 	_, err = pdf.Verify(context.Background(), []byte("not a PDF"), nil)

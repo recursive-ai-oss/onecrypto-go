@@ -15,7 +15,7 @@ Keys and certificates made for these tests with OpenSSH `ssh-keygen` (passphrase
 | `enc-aes256-gcm` | `9adf93d6a34a316011e45ab82b62d93c31c81f20492ea48eea3ef1935bd92e21` |
 | `rsa` | `d6bc3305f509e8ffd2f76efedfc2a62ebed131e6866f645c6dbc8d04faba10c2` |
 | `rsa.pub` | `019cec11f8e0c442196372df45a09d24d723d2b98ca30d82881dcbe7b0bfdcc2` |
-| `rsa.rfc4716` | `3010f8b7c3f3ce1c05a1fe890373a7d8eb26589d65e04c3a82465f129f03f2ff` |
+| `rsa.rfc4716` | `a5882e940dd47bfe7ef5e5f66138d5f79253e56c430964fc59416d8f57ba3ba7` |
 
 `dsa`, `dsa-enc` (passphrase `test passphrase`) and `dsa.pub` were made with PuTTY's `puttygen`, as current OpenSSH has no DSA. `openssh.krl` was made with `ssh-keygen -k` (OpenSSH 10.2) from the authority `krl-ca.pub`; it revokes `krl-revoked.pub`, serial numbers 5, 100-200, 1000, 1002, 1004, 1006, 1008, 1009 and 1013 and the key id `mallory`. `krl-cert7.pub` is a certificate of that authority with serial 7.
 
