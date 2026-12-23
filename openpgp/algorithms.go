@@ -119,12 +119,12 @@ func brainpoolCurve(oid []byte) *brainpool.Curve {
 
 // publicKey converts the key material of a signing key.
 func publicKey(k *packet.PublicKey) (crypto.PublicKey, error) {
-	bad := malformed("public key")
+	bad := func() error { return malformed("public key") }
 	num := func(i int) *big.Int { return new(big.Int).SetBytes(k.MPIs[i].Bytes) }
 	switch k.Algorithm {
 	case packet.RSA, packet.RSASignOnly, packet.RSAEncryptOnly:
 		if len(k.MPIs) != 2 {
-			return nil, bad
+			return nil, bad()
 		}
 		e := num(1)
 		if e.BitLen() > 31 || e.Int64() < 3 || e.Bit(0) == 0 {
@@ -133,7 +133,7 @@ func publicKey(k *packet.PublicKey) (crypto.PublicKey, error) {
 		return &rsa.PublicKey{N: num(0), E: int(e.Int64())}, nil
 	case packet.DSA:
 		if len(k.MPIs) != 4 {
-			return nil, bad
+			return nil, bad()
 		}
 		d := &dsa.PublicKey{Parameters: dsa.Parameters{P: num(0), Q: num(1), G: num(2)}, Y: num(3)}
 		q, p := d.Q.BitLen(), d.P.BitLen()
@@ -144,11 +144,11 @@ func publicKey(k *packet.PublicKey) (crypto.PublicKey, error) {
 	case packet.ECDSA:
 		if c := brainpoolCurve(k.Curve); c != nil {
 			if len(k.MPIs) != 1 {
-				return nil, bad
+				return nil, bad()
 			}
 			pub, err := brainpool.NewPublicKey(c, k.MPIs[0].Bytes)
 			if err != nil {
-				return nil, bad
+				return nil, bad()
 			}
 			return pub, nil
 		}
@@ -165,12 +165,12 @@ func publicKey(k *packet.PublicKey) (crypto.PublicKey, error) {
 			return nil, unsupported("this curve")
 		}
 		if len(k.MPIs) != 1 {
-			return nil, bad
+			return nil, bad()
 		}
 		point := k.MPIs[0].Bytes
 		// NewPublicKey rejects a point that is not on the curve.
 		if _, err := check.NewPublicKey(point); err != nil || point[0] != 4 {
-			return nil, bad
+			return nil, bad()
 		}
 		n := len(point) / 2
 		return &ecdsa.PublicKey{Curve: curve, X: new(big.Int).SetBytes(point[1 : 1+n]), Y: new(big.Int).SetBytes(point[1+n:])}, nil
@@ -178,14 +178,14 @@ func publicKey(k *packet.PublicKey) (crypto.PublicKey, error) {
 		if slices.Equal(k.Curve, oidEd448) {
 			// The native 57 octets, without a prefix.
 			if len(k.MPIs) != 1 {
-				return nil, bad
+				return nil, bad()
 			}
 			b := leftPad(k.MPIs[0].Bytes, ed448.PublicKeySize)
 			if len(k.MPIs[0].Bytes) == ed448.PublicKeySize+1 && k.MPIs[0].Bytes[0] == 0x40 {
 				b = k.MPIs[0].Bytes[1:]
 			}
 			if b == nil {
-				return nil, bad
+				return nil, bad()
 			}
 			return ed448.PublicKey(b), nil
 		}
@@ -193,17 +193,17 @@ func publicKey(k *packet.PublicKey) (crypto.PublicKey, error) {
 			return nil, unsupported("this curve")
 		}
 		if len(k.MPIs) != 1 || len(k.MPIs[0].Bytes) != 33 || k.MPIs[0].Bytes[0] != 0x40 {
-			return nil, bad
+			return nil, bad()
 		}
 		return ed25519.PublicKey(k.MPIs[0].Bytes[1:]), nil
 	case packet.Ed25519:
 		if len(k.Raw) != ed25519.PublicKeySize {
-			return nil, bad
+			return nil, bad()
 		}
 		return ed25519.PublicKey(k.Raw), nil
 	case packet.Ed448:
 		if len(k.Raw) != ed448.PublicKeySize {
-			return nil, bad
+			return nil, bad()
 		}
 		return ed448.PublicKey(k.Raw), nil
 	case packet.MLDSA65Ed25519, packet.MLDSA87Ed448, packet.SLHDSASHAKE128s, packet.SLHDSASHAKE128f,
@@ -225,26 +225,7 @@ func leftPad(b []byte, n int) []byte {
 // arithmetic is not repeated for a signature m has seen verify; every other
 // check is made again. m may be nil.
 func checkValueOnce(m *keyMemo, key *packet.PublicKey, s *packet.Signature, digest []byte, p *policy.Policy, now time.Time) error {
-	fail := errs.New(errs.ErrTampered, "openpgp: the signature does not check")
-	if s.Algorithm != key.Algorithm {
-		return fail
-	}
-	if key.Algorithm == packet.RSAEncryptOnly {
-		return errs.New(errs.ErrPolicy, "openpgp: an encryption-only key cannot sign")
-	}
-	pub, err := publicKey(key)
-	if err != nil {
-		return err
-	}
-	h, ok := hashFor(s.Hash)
-	if !ok {
-		return unsupported("this digest algorithm")
-	}
-	if _, isDSA := pub.(*dsa.PublicKey); isDSA {
-		err = p.Check(policy.DSA, policy.UseVerify, now).Err()
-	} else {
-		err = checkKey(p, pub, policy.UseVerify, now).Err()
-	}
+	pub, h, err := checkUse(key, s, p, now)
 	if err != nil {
 		return err
 	}
@@ -262,10 +243,39 @@ func checkValueOnce(m *keyMemo, key *packet.PublicKey, s *packet.Signature, dige
 	return nil
 }
 
+// checkUse judges everything about a signature but its value: whether the key
+// can have made it and the policy accepts that key for verifying.
+func checkUse(key *packet.PublicKey, s *packet.Signature, p *policy.Policy, now time.Time) (crypto.PublicKey, hashInfo, error) {
+	fail := func() error { return errs.New(errs.ErrTampered, "openpgp: the signature does not check") }
+	if s.Algorithm != key.Algorithm {
+		return nil, hashInfo{}, fail()
+	}
+	if key.Algorithm == packet.RSAEncryptOnly {
+		return nil, hashInfo{}, errs.New(errs.ErrPolicy, "openpgp: an encryption-only key cannot sign")
+	}
+	pub, err := publicKey(key)
+	if err != nil {
+		return nil, hashInfo{}, err
+	}
+	h, ok := hashFor(s.Hash)
+	if !ok {
+		return nil, hashInfo{}, unsupported("this digest algorithm")
+	}
+	if _, isDSA := pub.(*dsa.PublicKey); isDSA {
+		err = p.Check(policy.DSA, policy.UseVerify, now).Err()
+	} else {
+		err = checkKey(p, pub, policy.UseVerify, now).Err()
+	}
+	if err != nil {
+		return nil, hashInfo{}, err
+	}
+	return pub, h, nil
+}
+
 // signatureHolds checks the signature value alone, whatever any policy thinks
 // of the key.
 func signatureHolds(pub crypto.PublicKey, key *packet.PublicKey, s *packet.Signature, h hashInfo, digest []byte) error {
-	fail := errs.New(errs.ErrTampered, "openpgp: the signature does not check")
+	fail := func() error { return errs.New(errs.ErrTampered, "openpgp: the signature does not check") }
 	mpis := func(n int) bool { return len(s.MPIs) == n }
 	valid := false
 	switch pub := pub.(type) {
@@ -337,7 +347,7 @@ func signatureHolds(pub crypto.PublicKey, key *packet.PublicKey, s *packet.Signa
 		valid = slhdsa.Verify(pub, digest, s.Raw, nil) == nil
 	}
 	if !valid {
-		return fail
+		return fail()
 	}
 	return nil
 }
@@ -436,7 +446,7 @@ func knownCritical(s *packet.Signature) bool {
 // publicEncryptionKey returns the public key of an encryption key in the form
 // the policy judges.
 func publicEncryptionKey(k *packet.PublicKey) (crypto.PublicKey, error) {
-	bad := malformed("public key")
+	bad := func() error { return malformed("public key") }
 	point := func() []byte {
 		if len(k.MPIs) != 1 {
 			return nil
@@ -469,5 +479,5 @@ func publicEncryptionKey(k *packet.PublicKey) (crypto.PublicKey, error) {
 		}
 		return nil, unsupported("this curve")
 	}
-	return nil, bad
+	return nil, bad()
 }
