@@ -15,6 +15,33 @@ import (
 // defaultMaxSteps is the budget when the caller names none.
 const defaultMaxSteps = 1 << 26
 
+// maxDecoded is the most one stream is decoded to.
+const maxDecoded = 64 << 20
+
+// decode runs the filters of s and charges for it: the stored bytes, what
+// came out, and as much as a stream may hold when nothing did, since a failed
+// decode may have done all of that work. Of several filters only the last
+// output is seen, so each counts in full. ok is false when s did not decode or
+// the work has to stop.
+func (b *budget) decode(s *onepdf.Stream) (data []byte, ok bool) {
+	cost := 1 + int(min(s.StoredLength()/readBytes, 1<<30))
+	if n := len(s.Filters()); n > 1 {
+		cost += min(n, 1<<10) * (maxDecoded / readBytes)
+	}
+	if !b.charge(cost) {
+		return nil, false
+	}
+	data, err := s.DecodeContext(b.ctx)
+	if b.err == nil {
+		b.err = b.ctx.Err()
+	}
+	if err != nil {
+		b.charge(maxDecoded / readBytes)
+		return nil, false
+	}
+	return data, b.charge(len(data) / readBytes)
+}
+
 // What parsing costs, in steps. A file is parsed again for each signed
 // revision, so this is what bounds many signatures over a large file.
 const (

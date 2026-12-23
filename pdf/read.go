@@ -85,7 +85,7 @@ type reader struct {
 }
 
 func (r *reader) open(data []byte, edit bool) (*onepdf.Document, error) {
-	options := []onepdf.Option{onepdf.WithLimits(onepdf.Limits{MaxDecodedStream: 64 << 20})}
+	options := []onepdf.Option{onepdf.WithLimits(onepdf.Limits{MaxDecodedStream: maxDecoded})}
 	if r.opts.Password != "" {
 		options = append(options, onepdf.WithPassword(r.opts.Password))
 	}
@@ -355,7 +355,8 @@ const (
 )
 
 // readStore returns the validation data of the newest document security store
-// (EN 319 142-1 section 5.4). An entry that cannot be read is returned empty,
+// (EN 319 142-1 section 5.4). The first entry that cannot be read, or that is
+// over the bounds, ends the reading. Each list then ends in an empty entry,
 // which the verifier treats as data it could not read.
 func readStore(b *budget, doc *onepdf.Document) (store ades.PDFStore, present bool) {
 	dss := doc.Catalog().Dict("DSS")
@@ -366,6 +367,12 @@ func readStore(b *budget, doc *onepdf.Document) (store ades.PDFStore, present bo
 	total, count, over := 0, 0, false
 	// An array that several entries name is taken once.
 	taken := map[onepdf.Ref]bool{}
+	stop := func() {
+		over = true
+		for _, list := range []*[][]byte{&store.Certificates, &store.CRLs, &store.OCSPResponses} {
+			*list = append(*list, []byte{})
+		}
+	}
 	take := func(to *[][]byte, d *onepdf.Dict, key string) {
 		if over || !b.charge(1) {
 			return
@@ -391,15 +398,17 @@ func readStore(b *budget, doc *onepdf.Document) (store ades.PDFStore, present bo
 				seen[ref.Number] = true
 			}
 			if count++; count > maxStoreItems || total > maxStoreBytes {
-				over = true
-				*to = append(*to, []byte{})
+				stop()
 				return
 			}
-			data := []byte{}
-			if s, ok := items.Get(i).(*onepdf.Stream); ok {
-				if b, err := s.Decode(); err == nil {
-					data = b
-				}
+			var data []byte
+			s, ok := items.Get(i).(*onepdf.Stream)
+			if ok {
+				data, ok = b.decode(s)
+			}
+			if !ok {
+				stop()
+				return
 			}
 			total += len(data)
 			*to = append(*to, data)
@@ -410,7 +419,11 @@ func readStore(b *budget, doc *onepdf.Document) (store ades.PDFStore, present bo
 	take(&store.OCSPResponses, dss, "OCSPs")
 	if vri := dss.Dict("VRI"); vri != nil {
 		for i, k := range vri.Keys() {
-			if i == maxStoreItems || over || !b.charge(1) {
+			if over || !b.charge(1) {
+				break
+			}
+			if i == maxStoreItems {
+				stop()
 				break
 			}
 			if d := vri.Dict(k); d != nil {

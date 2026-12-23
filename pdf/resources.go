@@ -229,10 +229,10 @@ func (a *analysis) readLeftNames() {
 					left.unknown = true
 				}
 			}
-			if ap, ok := resolve(a.s, d.Raw("AP")).(*onepdf.Dict); ok {
+			if ap, ok := a.followed(d.Raw("AP"), left).(*onepdf.Dict); ok {
 				for _, key := range []string{"N", "R", "D"} {
 					v := ap.Raw(key)
-					if states, ok := resolve(a.s, v).(*onepdf.Dict); ok && a.charge(states.Len()) {
+					if states, ok := a.followed(v, left).(*onepdf.Dict); ok && a.charge(states.Len()) {
 						for _, s := range states.All() {
 							appearances = append(appearances, s)
 						}
@@ -243,13 +243,17 @@ func (a *analysis) readLeftNames() {
 			}
 		}
 	}
-	// An appearance, and every form and pattern it can draw.
-	for _, ap := range appearances {
-		if _, ok := resolve(a.s, ap).(*onepdf.Stream); !ok {
+	// An appearance, and every form and pattern it can draw; then those that
+	// the default resources hold, which an appearance can draw by name.
+	form := dictOf(resolve(a.s, raw(a.s.Catalog(), "AcroForm")))
+	drawn := len(appearances)
+	appearances = append(appearances, raw(form, "DR"))
+	for i, ap := range appearances {
+		if _, ok := a.followed(ap, left).(*onepdf.Stream); !ok && i < drawn {
 			continue
 		}
 		stack = append(stack[:0], ap)
-		top := true
+		top := i < drawn
 		for len(stack) > 0 && a.step() && !left.unknown {
 			o := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
@@ -259,7 +263,7 @@ func (a *analysis) readLeftNames() {
 					continue
 				}
 				seen[ref] = true
-				o = resolve(a.s, ref)
+				o = a.followed(ref, left)
 			}
 			if s, ok := o.(*onepdf.Stream); ok {
 				d := s.Dict()
@@ -269,6 +273,11 @@ func (a *analysis) readLeftNames() {
 			}
 			top = false
 			if d := dictOf(o); d != nil {
+				// The glyphs of a Type 3 font (ISO 32000-2 9.6.4) may use
+				// names in ways that are not followed here.
+				if nameOf(d, "Subtype") == "Type3" {
+					left.unknown = true
+				}
 				switch nameOf(d, "Type") {
 				case "Page", "Pages", "Catalog":
 					continue
@@ -280,6 +289,16 @@ func (a *analysis) readLeftNames() {
 	if a.err != nil {
 		left.unknown = true
 	}
+}
+
+// followed resolves o in the signed revision. An object that is only a
+// reference to another is not gone into, which leaves what it draws unknown.
+func (a *analysis) followed(o onepdf.Object, left *leftNames) onepdf.Object {
+	v := resolve(a.s, o)
+	if isReference(v) {
+		left.unknown = true
+	}
+	return v
 }
 
 // daNames adds every name in a default appearance.
@@ -321,8 +340,8 @@ var resourceOperators = map[string]struct {
 // do not define. What cannot be read for certain, inline images included,
 // leaves the names unknown.
 func (a *analysis) contentNames(stream *onepdf.Stream, left *leftNames) {
-	content, err := stream.Decode()
-	if err != nil || !a.charge(len(content)/16) {
+	content, ok := a.decode(stream)
+	if !ok || !a.charge(len(content)/16) {
 		left.unknown = true
 		return
 	}

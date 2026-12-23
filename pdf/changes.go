@@ -148,6 +148,9 @@ type fieldState struct {
 	// held is set when the value, here or in a parent, was not empty, and
 	// twice when the field is listed in more than one place.
 	held, twice bool
+	// blocked is set when a field that inherits its value from this one may
+	// not be filled.
+	blocked bool
 	// filled reports that the value, here or in a parent, has changed.
 	filled bool
 	// font is set when the default appearance, here or above, names a font.
@@ -472,7 +475,7 @@ func (a *analysis) classify() {
 	}
 
 	x := exclusive{a: a, inside: map[int]int{}, wanted: map[int]role{}, seen: map[int]bool{}}
-	a.formFields(&x, form)
+	a.formFields(&x, form, annots)
 	for _, o := range annots {
 		d := dictOf(resolve(a.s, o))
 		if d != nil && nameOf(d, "Subtype") != "Widget" {
@@ -486,12 +489,24 @@ func (a *analysis) classify() {
 }
 
 // formFields walks the field tree of s: what each field is, and which objects
-// make up its appearances.
-func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
+// make up its appearances. annots are the annotations of its pages.
+func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.Object) {
 	type node struct {
 		o     onepdf.Object
 		state fieldState
+		// parent is the position of the parent in tree, or -1.
+		parent int
 	}
+	// tree holds the fields, each after its parent, and position where the
+	// indirect ones are.
+	type entry struct {
+		state          fieldState
+		number, parent int
+		// own is set when the field has a value of its own.
+		own bool
+	}
+	var tree []entry
+	position := map[int]int{}
 	// A viewer that is asked to draw the fields anew does not use what they hold.
 	need, _ := resolve(a.s, raw(form, "NeedAppearances")).(onepdf.Bool)
 	namesFont := func(o onepdf.Object) bool {
@@ -501,7 +516,7 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
 	var stack []node
 	formFont := namesFont(raw(form, "DA"))
 	for _, o := range a.list(a.s, raw(form, "Fields")) {
-		stack = append(stack, node{o: o, state: fieldState{font: formFont}})
+		stack = append(stack, node{o: o, state: fieldState{font: formFont}, parent: -1})
 	}
 	seen := map[onepdf.Ref]bool{}
 	for len(stack) > 0 && a.step() {
@@ -513,6 +528,11 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
 			// A field listed again is taken once more, for what it inherits
 			// there: it and what is below it may not change.
 			if twice = seen[ref]; twice && a.fields[ref.Number].twice {
+				// Listed a third time: this parent is not asked about it
+				// again, so it may not be filled either.
+				if it.parent >= 0 {
+					tree[it.parent].state.blocked = true
+				}
 				continue
 			}
 			seen[ref] = true
@@ -573,7 +593,43 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict) {
 			x.appearance(d.Raw("AP"), a.mayFill(state) && !state.held && state.filled)
 		}
 		for _, k := range kids {
-			stack = append(stack, node{k, state})
+			stack = append(stack, node{k, state, len(tree)})
+		}
+		if indirect {
+			position[ref.Number] = len(tree)
+		}
+		tree = append(tree, entry{state, ref.Number, it.parent, d.Has("V")})
+	}
+	// A widget inherits from the parent it names, listed among its kids or not.
+	for _, o := range annots {
+		if !a.step() {
+			return
+		}
+		if ref, ok := o.(onepdf.Ref); ok {
+			if _, listed := a.fields[ref.Number]; listed {
+				continue
+			}
+		}
+		d := dictOf(resolve(a.s, o))
+		if p, ok := raw(d, "Parent").(onepdf.Ref); ok && !d.Has("V") {
+			if i, ok := position[p.Number]; ok {
+				tree[i].state.blocked = true
+			}
+		}
+	}
+	// ISO 32000-2 12.7.4.1: a field without a value of its own has that of its
+	// parent, which is filled in only if every such field may be.
+	for i := len(tree) - 1; i >= 0 && a.step(); i-- {
+		e := tree[i]
+		if e.number != 0 {
+			e.state.twice = a.fields[e.number].twice
+		}
+		if !e.own && e.parent >= 0 && !a.mayFill(e.state) {
+			tree[e.parent].state.blocked = true
+		}
+		if f, ok := a.fields[e.number]; ok && e.state.blocked {
+			f.blocked = true
+			a.fields[e.number] = f
 		}
 	}
 }
@@ -601,7 +657,7 @@ func emptyText(v onepdf.Object) bool {
 // whether it was empty.
 func (a *analysis) mayFill(f fieldState) bool {
 	return a.opts.AllowFormFilling && a.level >= 2 && (f.kind == "Tx" || f.kind == "Ch") &&
-		f.flags&flagReadOnly == 0 && !f.twice && !a.locked(f)
+		f.flags&flagReadOnly == 0 && !f.twice && !f.blocked && !a.locked(f)
 }
 
 // exclusive hands out the roles that need an object to belong to one structure
