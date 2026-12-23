@@ -18,6 +18,14 @@
 // Reading a revocation list allocates many times its size, about forty for a
 // long one, so bound the size of lists taken from elsewhere.
 //
+// A certificate on hold (RFC 5280 5.3.1) is released by a removeFromCRL entry
+// in a delta list, or by a later complete list that no longer has it. Such a
+// list must be current, signed with the key that signed the list with the hold,
+// have no issuing distribution point or the same one, and be newer by
+// thisUpdate and by number. A hold in force at Options.Time is not ended by a
+// complete list issued after that time. No list releases any other revocation,
+// and neither releases a hold that an OCSP response reports.
+//
 // As RFC 5280 6.3.3 (f) permits, any certificate under the path's anchor that
 // has a CA's name, and cRLSign or no key usage, may sign that CA's lists.
 //
