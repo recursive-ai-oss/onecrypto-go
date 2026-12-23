@@ -13,8 +13,9 @@ import (
 const Size = 56
 
 // Element is a field element in eight limbs of 56 bits, least significant
-// first. Limbs may exceed 56 bits slightly, and the value may exceed p: every
-// operation takes and returns that loose form, and only Bytes reduces fully.
+// first. Limbs may exceed 56 bits slightly, up to 2^56 + 2^9, and the value may
+// exceed p: every operation takes and returns that loose form, and only Bytes
+// reduces fully.
 // The zero value is zero.
 type Element [8]uint64
 
@@ -29,35 +30,35 @@ func (z *Element) SetOne() *Element {
 // carry brings the limbs of z back under 2^56 plus a little. The carry out of
 // the top limb stands for 2^448, which is 2^224 + 1 modulo p.
 func (z *Element) carry() *Element {
-	var c [8]uint64
-	for i := range z {
-		c[i] = z[i] >> 56
-		z[i] &= mask
-	}
-	z[0] += c[7]
-	z[4] += c[7]
-	for i := 1; i < 8; i++ {
-		z[i] += c[i-1]
-	}
+	return z.setCarried(z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7])
+}
+
+// setCarried sets z to the limbs t0 to t7, which may use all 64 bits less one,
+// after one parallel carry.
+func (z *Element) setCarried(t0, t1, t2, t3, t4, t5, t6, t7 uint64) *Element {
+	z[0] = t0&mask + t7>>56
+	z[1] = t1&mask + t0>>56
+	z[2] = t2&mask + t1>>56
+	z[3] = t3&mask + t2>>56
+	z[4] = t4&mask + t3>>56 + t7>>56
+	z[5] = t5&mask + t4>>56
+	z[6] = t6&mask + t5>>56
+	z[7] = t7&mask + t6>>56
 	return z
 }
 
 // Add sets z = x + y.
 func (z *Element) Add(x, y *Element) *Element {
-	for i := range z {
-		z[i] = x[i] + y[i]
-	}
-	return z.carry()
+	return z.setCarried(x[0]+y[0], x[1]+y[1], x[2]+y[2], x[3]+y[3],
+		x[4]+y[4], x[5]+y[5], x[6]+y[6], x[7]+y[7])
 }
 
 // Subtract sets z = x - y.
 func (z *Element) Subtract(x, y *Element) *Element {
 	// Adding 2p keeps every limb from going below zero.
-	for i := range z {
-		z[i] = x[i] + 2*mask - y[i]
-	}
-	z[4] -= 2
-	return z.carry()
+	const two, two4 = 2 * mask, 2*mask - 2
+	return z.setCarried(x[0]+two-y[0], x[1]+two-y[1], x[2]+two-y[2], x[3]+two-y[3],
+		x[4]+two4-y[4], x[5]+two-y[5], x[6]+two-y[6], x[7]+two-y[7])
 }
 
 // Negate sets z = -x.
@@ -66,75 +67,137 @@ func (z *Element) Negate(x *Element) *Element {
 	return z.Subtract(&zero, x)
 }
 
-type uint128 struct{ hi, lo uint64 }
+// uint128 is a column of a product. Sums and differences wrap modulo 2^128,
+// so an intermediate value may be negative as long as the column is not.
+type uint128 struct{ lo, hi uint64 }
 
-func (a *uint128) addMul(x, y uint64) {
+func mul(x, y uint64) uint128 {
 	hi, lo := bits.Mul64(x, y)
-	var c uint64
-	a.lo, c = bits.Add64(a.lo, lo, 0)
-	a.hi, _ = bits.Add64(a.hi, hi, c)
+	return uint128{lo, hi}
+}
+
+func (a uint128) addMul(x, y uint64) uint128 {
+	hi, lo := bits.Mul64(x, y)
+	lo, c := bits.Add64(lo, a.lo, 0)
+	hi, _ = bits.Add64(hi, a.hi, c)
+	return uint128{lo, hi}
 }
 
 func (a uint128) add(b uint128) uint128 {
 	lo, c := bits.Add64(a.lo, b.lo, 0)
 	hi, _ := bits.Add64(a.hi, b.hi, c)
-	return uint128{hi, lo}
+	return uint128{lo, hi}
 }
 
 func (a uint128) sub(b uint128) uint128 {
 	lo, c := bits.Sub64(a.lo, b.lo, 0)
 	hi, _ := bits.Sub64(a.hi, b.hi, c)
-	return uint128{hi, lo}
+	return uint128{lo, hi}
+}
+
+// addCarry returns the low 56 bits of a + c and the rest, which must fit in 64
+// bits.
+func (a uint128) addCarry(c uint64) (limb, carry uint64) {
+	lo, cc := bits.Add64(a.lo, c, 0)
+	hi := a.hi + cc
+	return lo & mask, hi<<8 | lo>>56
+}
+
+// setColumns sets z to the value of eight columns of weight 2^56i, each below
+// 2^119.
+func (z *Element) setColumns(r0, r1, r2, r3, r4, r5, r6, r7 uint128) *Element {
+	z0, c := r0.addCarry(0)
+	z1, c := r1.addCarry(c)
+	z2, c := r2.addCarry(c)
+	z3, c := r3.addCarry(c)
+	z4, c := r4.addCarry(c)
+	z5, c := r5.addCarry(c)
+	z6, c := r6.addCarry(c)
+	z7, c := r7.addCarry(c)
+	z0 += c
+	z4 += c
+	z[0], z[1] = z0&mask, z1+z0>>56
+	z[2], z[3] = z2, z3
+	z[4], z[5] = z4&mask, z5+z4>>56
+	z[6], z[7] = z6, z7
+	return z
 }
 
 // Multiply sets z = x * y.
 //
-// With f = 2^224 the modulus is f^2 - f - 1, so splitting both factors in
-// halves x0 + x1*f gives (x0*y0 + x1*y1) + ((x0+x1)*(y0+y1) - x0*y0)*f: three
-// half-size products in place of four.
+// With f = 2^224 the modulus is f^2 - f - 1, so splitting the factors in halves
+// x = a + b f and y = c + d f, with s = a + b and t = c + d, gives
+// (ac + bd) + (st - ac) f: three half-size products in place of four. The top
+// three of the seven columns of each half stand one factor f higher, and
+// f^2 = f + 1, so with S(k) for the column k of a half-size product:
+//
+//	r[k]   = ac(k) + bd(k) + st(k+4) - ac(k+4)
+//	r[k+4] = st(k) - ac(k) + st(k+4) + bd(k+4)
+//
+// Limbs of x and y are below 2^57, so those of s and t are below 2^58 and no
+// column reaches 2^119.
 func (z *Element) Multiply(x, y *Element) *Element {
-	var xs, ys [4]uint64
-	for i := range 4 {
-		xs[i] = x[i] + x[i+4]
-		ys[i] = y[i] + y[i+4]
-	}
-	// low = x0*y0 + x1*y1 and high = (x0+x1)*(y0+y1) - x0*y0, seven
-	// coefficients each; no coefficient of high is negative.
-	var low, high [7]uint128
-	for i := range 4 {
-		for j := range 4 {
-			var first uint128
-			first.addMul(x[i], y[j])
-			low[i+j] = low[i+j].add(first)
-			low[i+j].addMul(x[i+4], y[j+4])
-			high[i+j].addMul(xs[i], ys[j])
-			high[i+j] = high[i+j].sub(first)
-		}
-	}
-	// Coefficients 4 to 6 of each half stand one factor f higher, and
-	// f^2 = f + 1.
-	var r [8]uint128
-	for i := range 4 {
-		r[i] = low[i]
-		r[i+4] = high[i]
-	}
-	for i := range 3 {
-		r[i] = r[i].add(high[i+4])
-		r[i+4] = r[i+4].add(low[i+4]).add(high[i+4])
-	}
-	var c uint64
-	for i := range r {
-		v := r[i].add(uint128{0, c})
-		z[i] = v.lo & mask
-		c = v.hi<<8 | v.lo>>56
-	}
-	z[0] += c
-	z[4] += c
-	return z.carry()
+	a0, a1, a2, a3, b0, b1, b2, b3 := x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]
+	c0, c1, c2, c3, d0, d1, d2, d3 := y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7]
+	s0, s1, s2, s3 := a0+b0, a1+b1, a2+b2, a3+b3
+	t0, t1, t2, t3 := c0+d0, c1+d1, c2+d2, c3+d3
+
+	ac := mul(a0, c0)
+	st := mul(s1, t3).addMul(s2, t2).addMul(s3, t1)
+	r0 := ac.addMul(b0, d0).add(st).sub(mul(a1, c3).addMul(a2, c2).addMul(a3, c1))
+	r4 := st.sub(ac).addMul(s0, t0).addMul(b1, d3).addMul(b2, d2).addMul(b3, d1)
+
+	ac = mul(a0, c1).addMul(a1, c0)
+	st = mul(s2, t3).addMul(s3, t2)
+	r1 := ac.addMul(b0, d1).addMul(b1, d0).add(st).sub(mul(a2, c3).addMul(a3, c2))
+	r5 := st.sub(ac).addMul(s0, t1).addMul(s1, t0).addMul(b2, d3).addMul(b3, d2)
+
+	ac = mul(a0, c2).addMul(a1, c1).addMul(a2, c0)
+	st = mul(s3, t3)
+	r2 := ac.addMul(b0, d2).addMul(b1, d1).addMul(b2, d0).add(st).sub(mul(a3, c3))
+	r6 := st.sub(ac).addMul(s0, t2).addMul(s1, t1).addMul(s2, t0).addMul(b3, d3)
+
+	ac = mul(a0, c3).addMul(a1, c2).addMul(a2, c1).addMul(a3, c0)
+	r3 := ac.addMul(b0, d3).addMul(b1, d2).addMul(b2, d1).addMul(b3, d0)
+	r7 := mul(s0, t3).addMul(s1, t2).addMul(s2, t1).addMul(s3, t0).sub(ac)
+
+	return z.setColumns(r0, r1, r2, r3, r4, r5, r6, r7)
 }
 
-// Square sets z = x * x.
-func (z *Element) Square(x *Element) *Element { return z.Multiply(x, x) }
+// Square sets z = x * x: Multiply with equal factors, where each cross product
+// is computed once and doubled.
+func (z *Element) Square(x *Element) *Element {
+	a0, a1, a2, a3, b0, b1, b2, b3 := x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]
+	s0, s1, s2, s3 := a0+b0, a1+b1, a2+b2, a3+b3
+
+	ac := mul(a0, a0)
+	st := mul(2*s1, s3).addMul(s2, s2)
+	r0 := ac.addMul(b0, b0).add(st).sub(mul(2*a1, a3).addMul(a2, a2))
+	r4 := st.sub(ac).addMul(s0, s0).addMul(2*b1, b3).addMul(b2, b2)
+
+	ac = mul(2*a0, a1)
+	st = mul(2*s2, s3)
+	r1 := ac.addMul(2*b0, b1).add(st).sub(mul(2*a2, a3))
+	r5 := st.sub(ac).addMul(2*s0, s1).addMul(2*b2, b3)
+
+	ac = mul(2*a0, a2).addMul(a1, a1)
+	st = mul(s3, s3)
+	r2 := ac.addMul(2*b0, b2).addMul(b1, b1).add(st).sub(mul(a3, a3))
+	r6 := st.sub(ac).addMul(2*s0, s2).addMul(s1, s1).addMul(b3, b3)
+
+	ac = mul(2*a0, a3).addMul(2*a1, a2)
+	r3 := ac.addMul(2*b0, b3).addMul(2*b1, b2)
+	r7 := mul(2*s0, s3).addMul(2*s1, s2).sub(ac)
+
+	return z.setColumns(r0, r1, r2, r3, r4, r5, r6, r7)
+}
+
+// MultiplySmall sets z = x * n.
+func (z *Element) MultiplySmall(x *Element, n uint32) *Element {
+	m := uint64(n)
+	return z.setColumns(mul(x[0], m), mul(x[1], m), mul(x[2], m), mul(x[3], m),
+		mul(x[4], m), mul(x[5], m), mul(x[6], m), mul(x[7], m))
+}
 
 // squareTimes sets z = x^(2^n), n >= 1.
 func (z *Element) squareTimes(x *Element, n int) *Element {

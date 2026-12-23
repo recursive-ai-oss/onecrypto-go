@@ -17,6 +17,7 @@ import (
 	"crypto/subtle"
 	"io"
 
+	"recursiveai.org/go/onecrypto/internal/edwards448"
 	"recursiveai.org/go/onecrypto/internal/errs"
 	"recursiveai.org/go/onecrypto/internal/field448"
 )
@@ -89,8 +90,7 @@ func NewPrivateKey(key []byte) (*PrivateKey, error) {
 	k := new(PrivateKey)
 	copy(k.k[:], key)
 	k.set = true
-	base := [PublicKeySize]byte{5}
-	k.pub.u = scalarMult(&k.k, &base)
+	k.pub.u = scalarBaseMult(&k.k)
 	return k, nil
 }
 
@@ -141,18 +141,33 @@ func (k *PrivateKey) SharedSecret(fromSender []byte) ([]byte, error) {
 	return k.ECDH(remote)
 }
 
-// scalarMult is X448(k, u) (RFC 7748 section 5): the Montgomery ladder.
-func scalarMult(k, u *[56]byte) [56]byte {
+// clamp is decodeScalar448 of RFC 7748 section 5.
+func clamp(k *[56]byte) [56]byte {
 	s := *k
 	s[0] &= 0xfc
 	s[55] |= 0x80
+	return s
+}
+
+// scalarBaseMult is X448(k, 5), computed on the isogenous edwards448, whose
+// base point has precomputed multiples: kB maps to k times the point u = 5.
+func scalarBaseMult(k *[56]byte) [56]byte {
+	s := clamp(k)
+	var p edwards448.Point
+	u := p.ScalarBaseMult(s[:]).MontgomeryU()
+	clear(s[:])
+	return u
+}
+
+// scalarMult is X448(k, u) (RFC 7748 section 5): the Montgomery ladder.
+func scalarMult(k, u *[56]byte) [56]byte {
+	s := clamp(k)
 
 	var x1, x2, z2, x3, z3 field448.Element
 	x1.SetBytes(u[:]) // a value not below p is allowed
 	x2.SetOne()
 	x3 = x1
 	z3.SetOne()
-	a24 := field448.Element{39081}
 	swap := 0
 	for t := 447; t >= 0; t-- {
 		bit := int(s[t/8]>>(t%8)) & 1
@@ -177,7 +192,7 @@ func scalarMult(k, u *[56]byte) [56]byte {
 		v.Square(&v)
 		z3.Multiply(&x1, &v)
 		x2.Multiply(&aa, &bb)
-		v.Multiply(&a24, &e)
+		v.MultiplySmall(&e, 39081) // a24
 		v.Add(&aa, &v)
 		z2.Multiply(&e, &v)
 	}

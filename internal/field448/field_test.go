@@ -91,6 +91,9 @@ func TestAgainstBig(t *testing.T) {
 	for _, a := range s {
 		var z Element
 		check(t, "square", z.Square(&a), new(big.Int).Mul(value(&a), value(&a)))
+		for _, n := range []uint32{0, 1, 39081, 1<<32 - 1} {
+			check(t, "multiply small", z.MultiplySmall(&a, n), new(big.Int).Mul(value(&a), big.NewInt(int64(n))))
+		}
 		check(t, "negate", z.Negate(&a), new(big.Int).Neg(value(&a)))
 		check(t, "pow", z.PowP34(&a), new(big.Int).Exp(value(&a), exp, p))
 		check(t, "invert", z.Invert(&a), new(big.Int).Exp(value(&a), new(big.Int).Sub(p, big.NewInt(2)), p))
@@ -104,6 +107,25 @@ func TestAgainstBig(t *testing.T) {
 			v.Mul(v, v).Sub(v, value(&a)).Lsh(v, 1).Mod(v, p)
 		}
 		check(t, "chain", &z, v)
+	}
+}
+
+// Random limbs up to the loosest the operations accept, with results also
+// written over an operand.
+func TestProducts(t *testing.T) {
+	const loose = 1<<56 + 1<<9
+	r := rand.New(rand.NewPCG(3, 4))
+	for range 3000 {
+		var a, b Element
+		for i := range a {
+			a[i], b[i] = r.Uint64N(loose+1), loose-r.Uint64N(1<<(1+r.IntN(56)))
+		}
+		z := a
+		check(t, "multiply", z.Multiply(&z, &b), new(big.Int).Mul(value(&a), value(&b)))
+		z = b
+		check(t, "multiply", z.Multiply(&a, &z), new(big.Int).Mul(value(&a), value(&b)))
+		z = a
+		check(t, "square", z.Square(&z), new(big.Int).Mul(value(&a), value(&a)))
 	}
 }
 
