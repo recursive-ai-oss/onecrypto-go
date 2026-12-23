@@ -242,7 +242,7 @@ func revokeKey(in *invocation) error {
 		}); err != nil {
 			return err
 		}
-		public, err := k.Public()
+		public, err := k.WithoutSecrets()
 		if err != nil {
 			return err
 		}
@@ -260,7 +260,7 @@ func extractCert(in *invocation) error {
 		return err
 	}
 	for i, k := range keys {
-		if keys[i], err = k.Public(); err != nil {
+		if keys[i], err = k.WithoutSecrets(); err != nil {
 			return err
 		}
 	}

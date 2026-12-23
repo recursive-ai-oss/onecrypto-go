@@ -25,7 +25,7 @@ func use(t *testing.T, c *openpgp.Certificate, password string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, _, err := openpgp.DecryptBytes(msg, ring, &openpgp.DecryptOptions{Passphrase: unlock, Verify: &openpgp.VerifyOptions{Certificates: ring}})
+	plain, _, err := openpgp.DecryptBytes(msg, ring, &openpgp.DecryptOptions{Passphrase: unlock, Verify: &openpgp.VerifyOptions{Signers: ring}})
 	if err != nil || string(plain) != "hi" {
 		t.Fatal(plain, err)
 	}
@@ -87,7 +87,7 @@ func TestEditAndRevoke(t *testing.T) {
 	if s := c.Primary.State(at, nil); !s.Expires.Equal(born.Add(48 * time.Hour)) {
 		t.Fatalf("expiry: %+v", s)
 	}
-	old, err := c.Public()
+	old, err := c.WithoutSecrets()
 	if err != nil {
 		t.Fatal(err)
 	}

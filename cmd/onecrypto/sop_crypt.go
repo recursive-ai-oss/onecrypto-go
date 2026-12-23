@@ -172,7 +172,7 @@ func decrypt(in *invocation) error {
 		if sources, certs, err = in.sources(in.values["verify-with"]); err != nil {
 			return err
 		}
-		opts.Verify = &openpgp.VerifyOptions{Certificates: certs}
+		opts.Verify = &openpgp.VerifyOptions{Signers: certs}
 	}
 	message, err := in.data()
 	if err != nil {

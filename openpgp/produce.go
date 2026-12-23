@@ -194,7 +194,7 @@ func signingKey(s Signer, at time.Time, p *policy.Policy, revokers Keyring) (*si
 	if s.Certificate == nil {
 		return nil, malformed("signer: no certificate")
 	}
-	k := s.Key
+	k := s.Subkey
 	if k == nil {
 		var err error
 		if k, err = s.Certificate.SigningKey(at, p, revokers...); err != nil {
@@ -212,7 +212,7 @@ func signingKey(s Signer, at time.Time, p *policy.Policy, revokers Keyring) (*si
 	if err != nil {
 		return nil, err
 	}
-	h := s.Digest
+	h := s.Hash
 	if h == 0 {
 		h = defaultDigest(pub)
 	}
@@ -334,7 +334,7 @@ func resolveSigners(signers []Signer, o *SignOptions, needKeys bool) ([]*signing
 			return nil, errLibrePGPKey
 		}
 		if needKeys {
-			if err := s.private(signer.PrivateKey, u); err != nil {
+			if err := s.private(signer.Key, u); err != nil {
 				return nil, err
 			}
 		}

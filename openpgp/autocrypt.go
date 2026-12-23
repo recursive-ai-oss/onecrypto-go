@@ -29,7 +29,7 @@ func (c *Certificate) AutocryptKey(address string, at time.Time) (*Certificate, 
 	if at.IsZero() {
 		at = time.Now()
 	}
-	public, err := c.Public()
+	public, err := c.WithoutSecrets()
 	if err != nil {
 		return nil, err
 	}

@@ -541,7 +541,7 @@ func (f *fixer) resignPGP(data []byte) error {
 	// Every signature, not just one of them: a stranger's beside a trusted one
 	// would be carried along.
 	result, err := openpgp.VerifyDetached(bytes.NewReader(old), bytes.NewReader(content),
-		&openpgp.VerifyOptions{Certificates: trusted, AllSigners: true, Time: f.q.Time, Policy: f.policy})
+		&openpgp.VerifyOptions{Signers: trusted, AllSignatures: true, Time: f.q.Time, Policy: f.policy})
 	if err := f.original(err); err != nil {
 		return err
 	}

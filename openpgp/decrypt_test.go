@@ -135,7 +135,7 @@ func FuzzDecrypt(f *testing.F) {
 		opts := passwords("password")
 		opts.Policy, opts.AllowUnauthenticated, opts.AllowUnencrypted = p, true, true
 		opts.Argon2.MaxMemory, opts.Argon2.MaxPasses = 1<<10, 1
-		opts.Verify = &VerifyOptions{Certificates: keys}
+		opts.Verify = &VerifyOptions{Signers: keys}
 		if plain, r, err := DecryptBytes(data, keys, opts); err != nil && plain != nil {
 			t.Fatal("content with an error")
 		} else if err == nil && r == nil {

@@ -172,7 +172,7 @@ func TestReSignPGPKeepsWhatWasVerified(t *testing.T) {
 		}
 		return b.Bytes()
 	}
-	certificate, err := trusted.Public()
+	certificate, err := trusted.WithoutSecrets()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestReSignPGPKeepsWhatWasVerified(t *testing.T) {
 		t.Fatal("the verified signature is not kept")
 	}
 	if _, err := openpgp.VerifyDetached(bytes.NewReader(out), bytes.NewReader(content),
-		&openpgp.VerifyOptions{Certificates: openpgp.Keyring{trusted}, Time: fixTime}); err != nil {
+		&openpgp.VerifyOptions{Signers: openpgp.Keyring{trusted}, Time: fixTime}); err != nil {
 		t.Fatal(err)
 	}
 }

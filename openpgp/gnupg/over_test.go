@@ -21,11 +21,11 @@ func TestCertDirStoresRevocationOverBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	revocation, err := p.c.RevocationSignature(openpgp.RevocationReason{Code: 2}, &openpgp.EditOptions{PrivateKey: p.key})
+	revocation, err := p.c.RevocationSignature(openpgp.RevocationReason{Code: 2}, &openpgp.EditOptions{Key: p.key})
 	if err != nil {
 		t.Fatal(err)
 	}
-	served, err := p.c.Public()
+	served, err := p.c.WithoutSecrets()
 	if err != nil {
 		t.Fatal(err)
 	}

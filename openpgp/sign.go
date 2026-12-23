@@ -19,7 +19,7 @@ import (
 )
 
 // DigestAlgorithm returns the digest the signer's signatures use, so that it
-// can be named ahead of the data (the micalg of RFC 3156): Signer.Digest, or
+// can be named ahead of the data (the micalg of RFC 3156): Signer.Hash, or
 // the default of the key. opts may be nil. Inside [Encrypt] the default is
 // instead taken from the recipients' preferences.
 func (s Signer) DigestAlgorithm(opts *SignOptions) (crypto.Hash, error) {

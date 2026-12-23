@@ -22,7 +22,7 @@ func TestSOPMergeCertsOverBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	public, err := c.Public()
+	public, err := c.WithoutSecrets()
 	if err != nil {
 		t.Fatal(err)
 	}

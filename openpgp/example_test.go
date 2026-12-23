@@ -49,7 +49,7 @@ func ExampleVerifyDetached() {
 	result, err := openpgp.VerifyDetached(
 		bytes.NewReader(load("gpg-ed25519.binary.sig")),
 		bytes.NewReader(load("binary")),
-		&openpgp.VerifyOptions{Certificates: certificates("gpg-ed25519.pub.asc")})
+		&openpgp.VerifyOptions{Signers: certificates("gpg-ed25519.pub.asc")})
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -61,7 +61,7 @@ func ExampleVerifyDetached() {
 func ExampleVerify() {
 	var content bytes.Buffer
 	_, err := openpgp.Verify(&content, bytes.NewReader(load("a7-inline.asc")),
-		&openpgp.VerifyOptions{Certificates: certificates("a3-v6-cert.asc")})
+		&openpgp.VerifyOptions{Signers: certificates("a3-v6-cert.asc")})
 	if err != nil {
 		// What was written is not authentic.
 		content.Reset()
@@ -73,7 +73,7 @@ func ExampleVerify() {
 func ExampleVerifyCleartext() {
 	var text bytes.Buffer
 	_, err := openpgp.VerifyCleartext(&text, bytes.NewReader(load("a6-cleartext.asc")),
-		&openpgp.VerifyOptions{Certificates: certificates("a3-v6-cert.asc")})
+		&openpgp.VerifyOptions{Signers: certificates("a3-v6-cert.asc")})
 	fmt.Println(err)
 	fmt.Print(text.String())
 	// Output:
@@ -112,7 +112,7 @@ func ExampleSign() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	content, _, err := openpgp.VerifyBytes(signed, &openpgp.VerifyOptions{Certificates: keys})
+	content, _, err := openpgp.VerifyBytes(signed, &openpgp.VerifyOptions{Signers: keys})
 	fmt.Printf("%s %v\n", content, err)
 	// Output: I agree <nil>
 }
@@ -124,7 +124,7 @@ func ExampleSignDetached() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	_, err = openpgp.VerifyDetached(&signature, strings.NewReader("release 1.0"), &openpgp.VerifyOptions{Certificates: keys})
+	_, err = openpgp.VerifyDetached(&signature, strings.NewReader("release 1.0"), &openpgp.VerifyOptions{Signers: keys})
 	fmt.Println(err)
 	// Output: <nil>
 }
@@ -136,7 +136,7 @@ func ExampleSignCleartext() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if _, err := openpgp.VerifyCleartext(&text, &message, &openpgp.VerifyOptions{Certificates: keys}); err != nil {
+	if _, err := openpgp.VerifyCleartext(&text, &message, &openpgp.VerifyOptions{Signers: keys}); err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println(text.String())
@@ -156,12 +156,12 @@ func ExamplePrepareDetached() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	var restored openpgp.Prepared
-	if err := restored.UnmarshalBinary(state); err != nil {
+	restored, err := openpgp.ParsePrepared(state)
+	if err != nil {
 		log.Fatal(err)
 	}
 	for _, t := range restored.ToBeSigned() {
-		// An Ed25519 key signs t.Digest as its message.
+		// A crypto.Signer is given t.Digest and t.SignerOpts().
 		fmt.Println(t.Hash, len(t.Digest))
 	}
 	// Output: SHA-256 32
@@ -185,14 +185,14 @@ func ada() *openpgp.Certificate {
 	return c
 }
 
-func ExampleWKDURLs() {
-	_, direct, err := openpgp.WKDURLs("Joe.Doe@Example.ORG")
-	fmt.Println(direct, err)
+func ExampleWKD() {
+	_, direct, err := openpgp.WKD("Joe.Doe@Example.ORG")
+	fmt.Println(direct.Key, err)
 	// Output: https://example.org/.well-known/openpgpkey/hu/iy9q119eutrkn8s1mk4r39qejnbu3n5q?l=Joe.Doe <nil>
 }
 
 func ExampleReadLookupResponse() {
-	public, err := ada().Public()
+	public, err := ada().WithoutSecrets()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func ExampleCertificate_ChangePassphrase() {
 
 func ExampleCertificate_Merge() {
 	c := ada()
-	published, err := c.Public()
+	published, err := c.WithoutSecrets()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func ExampleVerifyOptions_encryptedTo() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	verify := &openpgp.VerifyOptions{Certificates: openpgp.Keyring{sender}}
+	verify := &openpgp.VerifyOptions{Signers: openpgp.Keyring{sender}}
 	signed, decrypted, err := openpgp.DecryptBytes(msg, openpgp.Keyring{me}, &openpgp.DecryptOptions{Verify: verify})
 	if err != nil {
 		log.Fatal(err)
@@ -329,7 +329,7 @@ func ExampleVerifyOptions_encryptedTo() {
 }
 
 // A local certification stays with its maker.
-func ExampleCertificate_PublicWithLocal() {
+func ExampleCertificate_WithoutSecretsWithLocal() {
 	alice, err := openpgp.Generate(&openpgp.GenerateOptions{UserIDs: []string{"Alice <alice@example.org>"}})
 	if err != nil {
 		panic(err)
@@ -342,11 +342,11 @@ func ExampleCertificate_PublicWithLocal() {
 	if err != nil {
 		panic(err)
 	}
-	shared, err := bob.Public()
+	shared, err := bob.WithoutSecrets()
 	if err != nil {
 		panic(err)
 	}
-	kept, err := bob.PublicWithLocal()
+	kept, err := bob.WithoutSecretsWithLocal()
 	if err != nil {
 		panic(err)
 	}

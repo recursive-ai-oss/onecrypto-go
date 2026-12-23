@@ -35,7 +35,7 @@ func TestDesignatedRevoker(t *testing.T) {
 	// revokeBy puts a revocation of the victim, made by another certificate,
 	// on a copy.
 	revokeBy := func(by *Certificate, spoil bool) *Certificate {
-		c, err := victim.Public()
+		c, err := victim.WithoutSecrets()
 		if err != nil {
 			t.Fatal(err)
 		}

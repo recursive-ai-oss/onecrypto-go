@@ -189,7 +189,7 @@ func (c *Certificate) edit(opts *EditOptions) (*editor, error) {
 	if err := e.chooseHash(); err != nil {
 		return nil, err
 	}
-	if err := e.key.private(o.PrivateKey, newUnlocker(o.Passphrase, &budget{})); err != nil {
+	if err := e.key.private(o.Key, newUnlocker(o.Passphrase, &budget{})); err != nil {
 		return nil, err
 	}
 	var err error

@@ -32,7 +32,7 @@ func ring(t testing.TB, name string) Keyring {
 }
 
 func options(t testing.TB, cert string) *VerifyOptions {
-	return &VerifyOptions{Certificates: ring(t, cert), Time: testTime}
+	return &VerifyOptions{Signers: ring(t, cert), Time: testTime}
 }
 
 func detached(sig, content []byte, o *VerifyOptions) (*Result, error) {
@@ -61,7 +61,7 @@ func TestIndependentSignatures(t *testing.T) {
 			o := options(t, n+".pub.asc")
 			sig := read(t, n+".binary.sig")
 			r, err := detached(sig, content, o)
-			if err != nil || r.Signatures[0].Status != StatusValid || r.Signatures[0].Signer != o.Certificates[0] {
+			if err != nil || r.Signatures[0].Status != StatusValid || r.Signatures[0].Signer != o.Signers[0] {
 				t.Fatal(err)
 			}
 			if _, err := detached(sig, append([]byte{1}, content...), o); !errors.Is(err, onecrypto.ErrTampered) {
@@ -207,7 +207,7 @@ func TestWriteCertificate(t *testing.T) {
 	if err != nil || !bytes.Equal(again[0].Fingerprint(), c.Fingerprint()) {
 		t.Fatal(err)
 	}
-	if p, err := c.Public(); err != nil || p.HasSecret() {
+	if p, err := c.WithoutSecrets(); err != nil || p.HasSecret() {
 		t.Fatal(err)
 	}
 }

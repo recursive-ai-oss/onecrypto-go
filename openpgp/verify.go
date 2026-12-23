@@ -140,7 +140,7 @@ func (v *verifier) start(ds *digests, p *pending) {
 // hasKey reports whether a given certificate has the key with the
 // fingerprint.
 func (v *verifier) hasKey(fingerprint []byte) bool {
-	return slices.ContainsFunc(v.opts.Certificates, func(c *Certificate) bool {
+	return slices.ContainsFunc(v.opts.Signers, func(c *Certificate) bool {
 		return slices.ContainsFunc(c.Keys(), func(k *Key) bool { return bytes.Equal(k.Fingerprint(), fingerprint) })
 	})
 }
@@ -284,7 +284,7 @@ func knownVersion(v uint8) bool { return v >= 3 && v <= 6 }
 // message is an error.
 //
 // The error is nil when at least one signature is valid and none is invalid
-// (every one valid with VerifyOptions.AllSigners). The result is returned with
+// (every one valid with VerifyOptions.AllSignatures). The result is returned with
 // the error whenever the message itself could be read.
 //
 // Each version 6 signature needs a pass of its own hash over the content, and
@@ -292,7 +292,7 @@ func knownVersion(v uint8) bool { return v >= 3 && v <= 6 }
 // (a one-pass signature is taken in the order of the one-pass packets). Each
 // further one of a given key is StatusRejected with an error matching
 // onecrypto.ErrLimit. It was not checked: nothing is known of it, and a nil
-// error does not say that it is sound. With AllSigners it fails the call. A
+// error does not say that it is sound. With AllSignatures it fails the call. A
 // signature of a key that was not given is StatusNoKey and does not count
 // towards the 16. Signatures of earlier versions share hashes and are held to
 // 8 different ones in the same way. This holds for every verification.
@@ -627,7 +627,7 @@ func (v *verifier) conclude(result *Result, list []*pending, literal []byte) err
 			failed = s
 		}
 	}
-	if failed != nil && (valid == nil || v.opts.AllSigners || failed.Status == StatusInvalid) {
+	if failed != nil && (valid == nil || v.opts.AllSignatures || failed.Status == StatusInvalid) {
 		return failed.Err
 	}
 	return nil
@@ -639,7 +639,7 @@ func (v *verifier) candidates(s *packet.Signature) []*Key {
 	fps, ids := s.Issuers()
 	all := append(slices.Clip(fps), ids...)
 	var out []*Key
-	for _, c := range v.opts.Certificates {
+	for _, c := range v.opts.Signers {
 		for _, k := range c.Keys() {
 			if len(out) >= maxKeyTries {
 				return out
@@ -771,7 +771,7 @@ func (v *verifier) judge(p *pending, literal []byte, tried *int) *Signature {
 		return set(StatusRejected, errs.ErrPolicy, "the signature is for other recipients than the one the content was encrypted to")
 	}
 	j := key.cert.judge(out.Created, v.now, v.opts.Policy)
-	j.revokers = append(slices.Clip(v.opts.Certificates), v.opts.Revokers...)
+	j.revokers = append(slices.Clip(v.opts.Signers), v.opts.Revokers...)
 	state := j.state(key)
 	out.UncheckedRevocation = state.UncheckedRevocation
 	if !state.Valid {

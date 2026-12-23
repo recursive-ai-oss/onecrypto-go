@@ -113,7 +113,7 @@ func TestBadRSASessionKeyIsDeterministic(t *testing.T) {
 		t.Fatal("a packet added after changed the choice")
 	}
 	// A key held elsewhere: the stand-in still needs a secret.
-	external := &DecryptOptions{External: []DecryptionKey{{Key: ring[0].Primary, Decrypter: priv}}}
+	external := &DecryptOptions{External: []DecryptionKey{{Subkey: ring[0].Primary, Decrypter: priv}}}
 	held := func() []byte {
 		k, err := DecryptSessionKey(bytes.NewReader(msg(pkesk(2))), nil, external)
 		if err != nil {

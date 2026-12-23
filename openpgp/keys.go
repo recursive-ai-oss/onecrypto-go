@@ -134,7 +134,7 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 
 // WriteTo writes the certificate that may be given to others, in binary form:
 // without secret key data, whatever c holds, and without the signatures marked
-// as not to be exported (see [Certificate.Public]).
+// as not to be exported (see [Certificate.WithoutSecrets]).
 // [Certificate.WriteSecretTo] writes the secret key.
 func (c *Certificate) WriteTo(w io.Writer) (int64, error) { return c.writeTo(w, false, false) }
 
@@ -181,19 +181,19 @@ func (c *Certificate) encode(secret, local bool) ([]byte, error) {
 	return b, nil
 }
 
-// Public returns the copy of the certificate that may be given to others:
+// WithoutSecrets returns the copy of the certificate that may be given to others:
 // without secret key data, and without the signatures marked as not to be
 // exported (RFC 9580 5.2.3.19), such as a local certification. It is what
 // [Certificate.WriteTo] and [Certificate.Armored] write.
-// [Certificate.PublicWithLocal] keeps the marked signatures.
-func (c *Certificate) Public() (*Certificate, error) { return c.public(false) }
+// [Certificate.WithoutSecretsWithLocal] keeps the marked signatures.
+func (c *Certificate) WithoutSecrets() (*Certificate, error) { return c.public(false) }
 
-// PublicWithLocal is [Certificate.Public] keeping the signatures that are
+// WithoutSecretsWithLocal is [Certificate.WithoutSecrets] keeping the signatures that are
 // marked as not to be exported. It is for copies that stay with their maker,
 // such as a local keyring: what it returns must not be published. Write it with
 // [Certificate.WriteWithLocalTo]; [Certificate.WriteTo] leaves the marked
 // signatures out again.
-func (c *Certificate) PublicWithLocal() (*Certificate, error) { return c.public(true) }
+func (c *Certificate) WithoutSecretsWithLocal() (*Certificate, error) { return c.public(true) }
 
 func (c *Certificate) public(local bool) (*Certificate, error) {
 	b, err := c.encode(false, local)

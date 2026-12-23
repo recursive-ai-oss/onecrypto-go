@@ -106,7 +106,7 @@ func TestDirectKeyVouchesForNoName(t *testing.T) {
 	const president = "President <president@whitehouse.gov>"
 	root := newParty(t, "Root <root@example.org>")
 	ca := newParty(t, "CA <ca@example.org>")
-	if err := ca.c.AddUserID(president, &openpgp.EditOptions{PrivateKey: ca.key}); err != nil {
+	if err := ca.c.AddUserID(president, &openpgp.EditOptions{Key: ca.key}); err != nil {
 		t.Fatal(err)
 	}
 	member := newParty(t, "Member <member@example.org>")

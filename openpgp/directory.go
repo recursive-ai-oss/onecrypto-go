@@ -91,13 +91,6 @@ func WKD(address string) (advanced, direct WKDLocation, err error) {
 		location("https://" + host + "/.well-known/openpgpkey"), nil
 }
 
-// WKDURLs maps a mail address to the Web Key Directory URLs of its key, the
-// advanced method's and the direct method's. See [WKD]. Nothing is fetched.
-func WKDURLs(address string) (advanced, direct string, err error) {
-	a, d, err := WKD(address)
-	return a.Key, d.Key, err
-}
-
 // punycode encodes one label (RFC 3492).
 func punycode(label string) (string, bool) {
 	const base, tmin, tmax, skew, damp = 36, 1, 26, 38, 700

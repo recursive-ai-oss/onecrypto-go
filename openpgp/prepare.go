@@ -20,10 +20,19 @@ type ToBeSigned struct {
 	// Ed25519 and Ed448 keys sign it as their message.
 	Hash   crypto.Hash
 	Digest []byte
+	opts   crypto.SignerOpts
+}
+
+// SignerOpts is what to give a crypto.Signer along with Digest.
+func (t ToBeSigned) SignerOpts() crypto.SignerOpts {
+	if t.opts == nil {
+		return crypto.Hash(0)
+	}
+	return t.opts
 }
 
 // Prepared is a detached signature awaiting its signature values. It
-// serializes with MarshalBinary.
+// serializes with MarshalBinary and is read back with [ParsePrepared].
 type Prepared struct {
 	armor bool
 	list  []prepared
@@ -65,7 +74,12 @@ func (p *Prepared) ToBeSigned() []ToBeSigned {
 	var out []ToBeSigned
 	for _, s := range p.list {
 		h, _ := hashFor(s.sig.Hash)
-		out = append(out, ToBeSigned{Fingerprint: s.key.Fingerprint(), Hash: h.id, Digest: slices.Clone(s.digest)})
+		opts := crypto.Hash(0)
+		switch s.sig.Algorithm {
+		case packet.RSA, packet.RSASignOnly, packet.DSA, packet.ECDSA:
+			opts = h.id
+		}
+		out = append(out, ToBeSigned{Fingerprint: s.key.Fingerprint(), Hash: h.id, Digest: slices.Clone(s.digest), opts: opts})
 	}
 	return out
 }
@@ -138,11 +152,12 @@ func (p *Prepared) MarshalBinary() ([]byte, error) {
 	return b, nil
 }
 
-// UnmarshalBinary restores a state written by MarshalBinary.
-func (p *Prepared) UnmarshalBinary(data []byte) error {
+// ParsePrepared restores a state written by MarshalBinary. The state is not
+// authenticated: keep it where nobody else can change it.
+func ParsePrepared(data []byte) (*Prepared, error) {
 	bad := malformed("prepared signature")
 	if len(data) < 3 || len(data) > 1<<22 || data[0] != preparedVersion || data[1] > 1 || data[2] == 0 || data[2] > maxSigners {
-		return bad
+		return nil, bad
 	}
 	out := Prepared{armor: data[1] == 1}
 	count := int(data[2])
@@ -162,34 +177,33 @@ func (p *Prepared) UnmarshalBinary(data []byte) error {
 	for range count {
 		key, body, digest := field(), field(), field()
 		if key == nil || body == nil || digest == nil {
-			return bad
+			return nil, bad
 		}
 		k, err := packet.Decode(packet.TagPublicKey, key, policy.Limits{})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		s, err := packet.Decode(packet.TagSignature, body, policy.Limits{})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		public, ok1 := k.(*packet.PublicKey)
 		sig, ok2 := s.(*packet.Signature)
 		if !ok1 || !ok2 {
-			return bad
+			return nil, bad
 		}
 		h, ok := hashFor(sig.Hash)
 		if !ok || len(digest) != h.id.Size() || sig.Algorithm != public.Algorithm {
-			return bad
+			return nil, bad
 		}
 		if _, ok := sig.CreationTime(); !ok {
-			return bad
+			return nil, bad
 		}
 		sig.MPIs, sig.Raw = nil, nil
 		out.list = append(out.list, prepared{public, sig, digest})
 	}
 	if len(data) != 0 {
-		return bad
+		return nil, bad
 	}
-	*p = out
-	return nil
+	return &out, nil
 }
