@@ -69,8 +69,8 @@ func (a *aead) Overhead() int  { return Overhead }
 // leaves the counter of s at 1.
 func tag(s *chachaState, out *[Overhead]byte, ciphertext, additionalData []byte) {
 	var block [chachaBlockSize]byte
-	s.block(&block)
-	s[12] = 1
+	s.xorBlock(&block, &block) // XOR with zeros: the keystream itself
+	s.in[12] = 1
 	var p poly1305
 	p.init((*[32]byte)(block[:32]))
 	p.updatePadded(additionalData)
@@ -97,9 +97,9 @@ func (a *aead) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
 	}
 	body := out[:len(plaintext)]
 	s := newState(&a.key, nonce)
-	s[12] = 1
+	s.in[12] = 1
 	s.xorKeyStream(body, plaintext)
-	s[12] = 0
+	s.in[12] = 0
 	var t [Overhead]byte
 	tag(&s, &t, body, additionalData)
 	copy(out[len(body):], t[:])

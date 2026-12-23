@@ -121,7 +121,7 @@ func (f *filler) segment(pass, slice, lane uint32) {
 	// Argon2id, take reference positions from a counter; the rest take them
 	// from the previous block.
 	independent := f.mode == I || f.mode == ID && pass == 0 && slice < slices/2
-	var zero, input, addresses block
+	var zero, input, addresses, work block
 	if independent {
 		input[0] = uint64(pass)
 		input[1] = uint64(lane)
@@ -132,8 +132,8 @@ func (f *filler) segment(pass, slice, lane uint32) {
 	}
 	nextAddresses := func() {
 		input[6]++
-		compress(&addresses, &zero, &input, false)
-		compress(&addresses, &zero, &addresses, false)
+		compress(&addresses, &zero, &input, &work, false)
+		compress(&addresses, &zero, &addresses, &work, false)
 	}
 
 	start := uint32(0)
@@ -161,7 +161,7 @@ func (f *filler) segment(pass, slice, lane uint32) {
 		refLane, ref := f.reference(pass, slice, lane, n, uint32(j), uint32(j>>32))
 		// Passes after the first XOR into the old block (step 6). In the
 		// first pass the memory is still zero where it is written.
-		compress(f.at(lane, i), f.at(lane, prev), f.at(refLane, ref), pass > 0)
+		compress(f.at(lane, i), f.at(lane, prev), f.at(refLane, ref), &work, pass > 0)
 	}
 }
 
@@ -195,58 +195,94 @@ func (f *filler) reference(pass, slice, lane, n, j1, j2 uint32) (refLane, index 
 }
 
 // compress is the function G of RFC 9106 3.5. It writes G(x, y) to out, or
-// XORs it into out. out may be x or y.
-func compress(out, x, y *block, xor bool) {
-	var r, q block
-	for i := range r {
-		r[i] = x[i] ^ y[i]
+// XORs it into out. out may be x or y. q is working space, overwritten.
+func compress(out, x, y, q *block, xor bool) {
+	for i := range q {
+		q[i] = x[i] ^ y[i]
 	}
-	q = r
 	// P on the eight rows of the 8x8 matrix of 16-byte registers, then on the
 	// eight columns.
 	for i := 0; i < blockWords; i += 16 {
-		permute(&q[i], &q[i+1], &q[i+2], &q[i+3], &q[i+4], &q[i+5], &q[i+6], &q[i+7],
-			&q[i+8], &q[i+9], &q[i+10], &q[i+11], &q[i+12], &q[i+13], &q[i+14], &q[i+15])
+		permuteRow((*[16]uint64)(q[i:]))
 	}
 	for i := 0; i < 16; i += 2 {
-		permute(&q[i], &q[i+1], &q[i+16], &q[i+17], &q[i+32], &q[i+33], &q[i+48], &q[i+49],
-			&q[i+64], &q[i+65], &q[i+80], &q[i+81], &q[i+96], &q[i+97], &q[i+112], &q[i+113])
+		permuteColumn(q, i)
 	}
+	// R = x XOR y is read again rather than kept in a second block. Each word
+	// of x and y is read before the same word of out is written.
 	if xor {
 		for i := range out {
-			out[i] ^= r[i] ^ q[i]
+			out[i] ^= x[i] ^ y[i] ^ q[i]
 		}
 		return
 	}
 	for i := range out {
-		out[i] = r[i] ^ q[i]
+		out[i] = x[i] ^ y[i] ^ q[i]
 	}
 }
 
-// permute is the permutation P of RFC 9106 3.6.
-func permute(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15 *uint64) {
-	mix(v0, v4, v8, v12)
-	mix(v1, v5, v9, v13)
-	mix(v2, v6, v10, v14)
-	mix(v3, v7, v11, v15)
-	mix(v0, v5, v10, v15)
-	mix(v1, v6, v11, v12)
-	mix(v2, v7, v8, v13)
-	mix(v3, v4, v9, v14)
+// permuteRow is the permutation P of RFC 9106 3.6 on the sixteen words of a row.
+func permuteRow(r *[16]uint64) {
+	v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15 := r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]
+	v0, v4, v8, v12 = mix1(v0, v4, v8, v12)
+	v0, v4, v8, v12 = mix2(v0, v4, v8, v12)
+	v1, v5, v9, v13 = mix1(v1, v5, v9, v13)
+	v1, v5, v9, v13 = mix2(v1, v5, v9, v13)
+	v2, v6, v10, v14 = mix1(v2, v6, v10, v14)
+	v2, v6, v10, v14 = mix2(v2, v6, v10, v14)
+	v3, v7, v11, v15 = mix1(v3, v7, v11, v15)
+	v3, v7, v11, v15 = mix2(v3, v7, v11, v15)
+	v0, v5, v10, v15 = mix1(v0, v5, v10, v15)
+	v0, v5, v10, v15 = mix2(v0, v5, v10, v15)
+	v1, v6, v11, v12 = mix1(v1, v6, v11, v12)
+	v1, v6, v11, v12 = mix2(v1, v6, v11, v12)
+	v2, v7, v8, v13 = mix1(v2, v7, v8, v13)
+	v2, v7, v8, v13 = mix2(v2, v7, v8, v13)
+	v3, v4, v9, v14 = mix1(v3, v4, v9, v14)
+	v3, v4, v9, v14 = mix2(v3, v4, v9, v14)
+	r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15] = v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15
 }
 
-// mix is GB: the BLAKE2b mixing function with a multiplication in each addition.
-func mix(a, b, c, d *uint64) {
-	x, y, z, w := *a, *b, *c, *d
-	x = blaMka(x, y)
-	w = bits.RotateLeft64(w^x, -32)
-	z = blaMka(z, w)
-	y = bits.RotateLeft64(y^z, -24)
-	x = blaMka(x, y)
-	w = bits.RotateLeft64(w^x, -16)
-	z = blaMka(z, w)
-	y = bits.RotateLeft64(y^z, -63)
-	*a, *b, *c, *d = x, y, z, w
+// permuteColumn is P on the column of registers that starts at word c, an even
+// number below 16: two words from each row.
+func permuteColumn(q *block, c int) {
+	c &= 14 // lets the compiler drop the bounds checks
+	v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15 := q[c], q[c+1], q[c+16], q[c+17], q[c+32], q[c+33], q[c+48], q[c+49], q[c+64], q[c+65], q[c+80], q[c+81], q[c+96], q[c+97], q[c+112], q[c+113]
+	v0, v4, v8, v12 = mix1(v0, v4, v8, v12)
+	v0, v4, v8, v12 = mix2(v0, v4, v8, v12)
+	v1, v5, v9, v13 = mix1(v1, v5, v9, v13)
+	v1, v5, v9, v13 = mix2(v1, v5, v9, v13)
+	v2, v6, v10, v14 = mix1(v2, v6, v10, v14)
+	v2, v6, v10, v14 = mix2(v2, v6, v10, v14)
+	v3, v7, v11, v15 = mix1(v3, v7, v11, v15)
+	v3, v7, v11, v15 = mix2(v3, v7, v11, v15)
+	v0, v5, v10, v15 = mix1(v0, v5, v10, v15)
+	v0, v5, v10, v15 = mix2(v0, v5, v10, v15)
+	v1, v6, v11, v12 = mix1(v1, v6, v11, v12)
+	v1, v6, v11, v12 = mix2(v1, v6, v11, v12)
+	v2, v7, v8, v13 = mix1(v2, v7, v8, v13)
+	v2, v7, v8, v13 = mix2(v2, v7, v8, v13)
+	v3, v4, v9, v14 = mix1(v3, v4, v9, v14)
+	v3, v4, v9, v14 = mix2(v3, v4, v9, v14)
+	q[c], q[c+1], q[c+16], q[c+17], q[c+32], q[c+33], q[c+48], q[c+49], q[c+64], q[c+65], q[c+80], q[c+81], q[c+96], q[c+97], q[c+112], q[c+113] = v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15
+}
+
+// mix1 and mix2 are the two halves of GB: the BLAKE2b mixing function with a
+// multiplication in each addition. They are two so that each is inlined.
+func mix1(a, b, c, d uint64) (uint64, uint64, uint64, uint64) {
+	a = blaMka(a, b)
+	d = bits.RotateLeft64(d^a, -32)
+	c = blaMka(c, d)
+	b = bits.RotateLeft64(b^c, -24)
+	return a, b, c, d
+}
+
+func mix2(a, b, c, d uint64) (uint64, uint64, uint64, uint64) {
+	a = blaMka(a, b)
+	d = bits.RotateLeft64(d^a, -16)
+	c = blaMka(c, d)
+	b = bits.RotateLeft64(b^c, -63)
+	return a, b, c, d
 }
 
 func blaMka(a, b uint64) uint64 {
