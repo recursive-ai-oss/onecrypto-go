@@ -298,3 +298,41 @@ func TestASiCSignatureSigningOnlyItself(t *testing.T) {
 		}
 	}
 }
+
+// A signature that did not pass covers nothing: the file under it alone is
+// listed, and the error still says first what is wrong with the signature.
+func TestASiCRefusedSignatureCoversNothing(t *testing.T) {
+	p, other := newPKI(t), newPKI(t)
+	ctx := context.Background()
+	for kind, sign := range map[string]func(*ades.ASiC, *pki, []string) error{
+		"CAdES": func(a *ades.ASiC, by *pki, names []string) error {
+			return a.SignCAdES(ctx, names, by.cms(), by.cadesOptions(ades.LevelB))
+		},
+		"XAdES": func(a *ades.ASiC, by *pki, names []string) error {
+			return a.SignXAdES(ctx, names, by.signer, nil)
+		},
+	} {
+		a := newContainer(t, twoFiles)
+		if err := sign(a, p, []string{"a.txt"}); err != nil {
+			t.Fatal(kind, err)
+		}
+		if err := sign(a, other, []string{"docs/b.txt"}); err != nil {
+			t.Fatal(kind, err)
+		}
+		for _, allow := range []bool{false, true} {
+			o := p.trust()
+			o.AllowUncoveredFiles = allow
+			res, err := verifyContainer(t, a, o)
+			if err == nil || !strings.Contains(err.Error(), string(ades.NoCertificateChainFound)) || res.Indication != ades.Indeterminate ||
+				!slices.Equal(res.Uncovered, []string{"docs/b.txt"}) || !slices.Contains(res.Findings, ades.FindingUncovered) {
+				t.Error(kind, allow, err, res.Indication, res.Uncovered)
+			}
+		}
+		// Nothing is covered by the only signature of a container that cannot
+		// be judged.
+		res, err := verifyContainer(t, a, &ades.VerifyOptions{})
+		if err == nil || !strings.Contains(err.Error(), "no trust anchors") || len(res.Uncovered) != 2 {
+			t.Error(kind, "no roots:", err, res.Uncovered)
+		}
+	}
+}

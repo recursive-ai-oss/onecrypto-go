@@ -22,9 +22,13 @@ type ASiCSignature struct {
 	// Indication is the worst of the signatures of the file and of the
 	// manifest that says what they are over.
 	Indication Indication
-	// Covered names the data files the file vouches for, sorted. It is empty
-	// unless the signatures, or the token, are sound.
+	// Covered names the data files the file is over, sorted. It is empty
+	// unless the signatures, or the token, are sound, which is less than
+	// having passed: ASiCResult.Uncovered says what no passed signature covers.
 	Covered []string
+	// signed names the data files that a signature of the file which passed
+	// covers.
+	signed []string
 	// Level is the level of the first signature of a signature file.
 	Level Level
 	// CAdES and XAdES hold the signatures of a signature file, and Timestamp
@@ -47,9 +51,9 @@ type ASiCResult struct {
 	// ArchiveTimestamps are those of the archive manifests, the latest first.
 	// One that does not pass proves nothing and is otherwise set aside.
 	ArchiveTimestamps []*Timestamp
-	// Uncovered names the data files no signature covers, those under a
-	// time-stamp alone included. In a container without any signature it
-	// names those that no time-stamp covers either.
+	// Uncovered names the data files that no signature that passed covers,
+	// those under a time-stamp alone included. In a container without any
+	// signature it names those that no time-stamp covers either.
 	Uncovered []string
 	// TimestampOnly names the data files that no signature covers but a
 	// time-stamp does: nobody has signed them.
@@ -96,15 +100,17 @@ func (w *containerWork) file(name string) ([]byte, bool) {
 //
 // The error is nil only when the result is TotalPassed. With the default
 // options that means every data file is covered by a signature that passed: a
-// time-stamp alone does not make a file signed, and a signature that covers no
-// data file fails the container. VerifyOptions.AllowUncoveredFiles and
+// time-stamp alone does not make a file signed, a signature that did not pass
+// covers nothing, and a signature that covers no data file fails the container. VerifyOptions.AllowUncoveredFiles and
 // AllowTimestampOnlyFiles relax this; the result still names the files
 // concerned, in Uncovered and TimestampOnly, and a container without any
-// signature has [FindingNoSignature]. A container whose
-// time-stamps have no signature beside them is not: the result is returned with
-// an error matching [ErrNoSignatures], whatever the outcomes of the time-stamps,
-// unless VerifyOptions.AllowTimestampOnlyFiles is set. A file that cannot be
-// read as a container is an error without a result, as for [ReadASiC].
+// signature has [FindingNoSignature].
+//
+// A container whose time-stamps have no signature beside them is not
+// TotalPassed either: the result is returned with an error matching
+// [ErrNoSignatures], whatever the outcomes of the time-stamps, unless
+// VerifyOptions.AllowTimestampOnlyFiles is set. A file that cannot be read as
+// a container is an error without a result, as for [ReadASiC].
 //
 // A XAdES signature covers a data file that it references as it is or through
 // canonicalization alone. In the latter case what canonicalization drops, such
@@ -158,8 +164,8 @@ func VerifyASiC(data []byte, opts *VerifyOptions) (*ASiCResult, error) {
 }
 
 // coverage lists the data files that are not covered and those under
-// time-stamps alone. Beside signatures the latter are not covered: anyone can
-// add a file and have it time-stamped.
+// time-stamps alone. Beside signatures the latter are not covered: a
+// time-stamp is not a signature.
 func (w *containerWork) coverage(evidenceFiles []ASiCEvidence) {
 	signed := slices.ContainsFunc(evidenceFiles, func(e ASiCEvidence) bool {
 		return e.Kind == EvidenceCAdES || e.Kind == EvidenceXAdES
@@ -168,11 +174,17 @@ func (w *containerWork) coverage(evidenceFiles []ASiCEvidence) {
 	if !signed {
 		w.find(FindingNoSignature)
 	}
-	// covered holds true for a file that a signature covers.
+	// covered holds true for a file that a passed signature covers, and false
+	// for one that only a time-stamp does.
 	covered := map[string]bool{}
 	for _, s := range w.res.Signatures {
-		for _, name := range s.Covered {
-			covered[name] = covered[name] || s.Kind != EvidenceTimestamp
+		if s.Kind == EvidenceTimestamp {
+			for _, name := range s.Covered {
+				covered[name] = covered[name]
+			}
+		}
+		for _, name := range s.signed {
+			covered[name] = true
 		}
 	}
 	for _, f := range w.a.DataFiles() {
@@ -212,15 +224,7 @@ func (w *containerWork) verdict() error {
 		switch f {
 		// Files under a time-stamp alone are judged with the uncovered ones
 		// beside signatures, and as a container without signatures otherwise.
-		case FindingMimeTypeMissing, FindingArchiveChain, FindingTimestampOnly:
-		case FindingUncovered:
-			switch {
-			case w.opts.AllowUncoveredFiles:
-			case w.unsigned || len(r.Uncovered) > len(r.TimestampOnly):
-				lower(Indeterminate, refused("the container holds files that nothing covers"))
-			case !w.opts.AllowTimestampOnlyFiles:
-				lower(Indeterminate, refused("the container holds files that are time-stamped but not signed"))
-			}
+		case FindingMimeTypeMissing, FindingArchiveChain, FindingTimestampOnly, FindingUncovered:
 		case FindingNoSignature:
 			// Time-stamps and no signature are judged below, where the
 			// caller may accept them.
@@ -238,6 +242,17 @@ func (w *containerWork) verdict() error {
 	for _, s := range r.Signatures {
 		if s.Indication != TotalPassed {
 			lower(s.Indication, s.Err)
+		}
+	}
+	// Judged after the signatures, so that why one did not pass is told ahead
+	// of the files it therefore leaves uncovered.
+	if slices.Contains(r.Findings, FindingUncovered) {
+		switch {
+		case w.opts.AllowUncoveredFiles:
+		case w.unsigned || len(r.Uncovered) > len(r.TimestampOnly):
+			lower(Indeterminate, refused("the container holds files that nothing covers"))
+		case !w.opts.AllowTimestampOnlyFiles:
+			lower(Indeterminate, refused("the container holds files that are time-stamped but not signed"))
 		}
 	}
 	// Stripping the signatures from a time-stamped container leaves this.
@@ -527,6 +542,7 @@ func (w *containerWork) evidence(e ASiCEvidence, manifests map[string]*container
 			}
 			lower(x.Indication, x.Err)
 			if x.Indication == TotalPassed {
+				s.signed = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return !isDataName(n) })
 				continue
 			}
 			sound = sound && x.Integrity == Passed && x.Indication != TotalFailed
@@ -623,6 +639,9 @@ func (w *containerWork) xades(s *ASiCSignature, data []byte, lower func(Indicati
 			w.noDataObject(i, &x.Outcome)
 		}
 		lower(x.Indication, x.Err)
+		if x.Indication == TotalPassed {
+			s.signed = append(s.signed, files...)
+		}
 		for _, name := range files {
 			covered[name] = true
 		}
