@@ -1,0 +1,47 @@
+package hwkeys_test
+
+import (
+	"bytes"
+	"log"
+	"os"
+
+	"recursiveai.org/go/onecrypto/cms"
+	"recursiveai.org/go/onecrypto/hwkeys"
+)
+
+// Sign a message with a key that stays in its token. It has no expected output
+// because it needs a token.
+func Example() {
+	module, err := hwkeys.Load("/usr/lib/softhsm/libsofthsm2.so")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer module.Close()
+	slot, err := module.Token("signing token")
+	if err != nil {
+		log.Fatal(err)
+	}
+	session, err := slot.OpenSession(nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer session.Close()
+	pin := []byte(os.Getenv("TOKEN_PIN"))
+	if err := session.Login(pin); err != nil {
+		log.Fatal(err)
+	}
+	clear(pin)
+	key, err := session.Key(hwkeys.Query{Label: "signing key"})
+	if err != nil {
+		log.Fatal(err)
+	}
+	certificates, err := session.Certificates(hwkeys.Query{ID: key.Info().ID})
+	if err != nil || len(certificates) == 0 {
+		log.Fatal("no certificate for the key: ", err)
+	}
+	signer := certificates[0].Certificate
+	err = cms.Sign(os.Stdout, bytes.NewReader([]byte("hello")), []cms.Signer{{Certificate: signer, Key: key}}, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+}

@@ -155,3 +155,9 @@ func (s *Session) LoggedIn() (bool, error) {
 	})
 	return in, err
 }
+
+// String names the session without anything of its options.
+func (s *Session) String() string { return "hwkeys session" }
+
+// GoString is String.
+func (s *Session) GoString() string { return s.String() }

@@ -19,8 +19,12 @@ import (
 	"recursiveai.org/go/onecrypto/pkix"
 )
 
-// The most objects one search returns.
-const maxObjects = 4096
+// The most objects one search returns, and the most octets kept of them
+// together.
+const (
+	maxObjects = 4096
+	maxTotal   = 16 << 20
+)
 
 // KeyType is the kind of a key on a token.
 type KeyType int
@@ -133,12 +137,17 @@ func (s *Session) Keys(q Query) ([]KeyInfo, error) {
 		if err != nil {
 			return err
 		}
+		total := 0
 		for _, h := range found {
 			a := &attributes{l: l, session: s.handle, object: h}
-			out = append(out, a.keyInfo())
+			info := a.keyInfo()
 			if a.err != nil {
 				return a.err
 			}
+			if total += len(info.Label) + len(info.ID); total > maxTotal {
+				return fail(ReasonLimit, "the labels of the keys on the token are too large together")
+			}
+			out = append(out, info)
 		}
 		return nil
 	})
@@ -448,7 +457,7 @@ func (s *Session) certificates(l *pkcs11.Lib, q Query) ([]Certificate, error) {
 		if a.err != nil {
 			return nil, a.err
 		}
-		if total += len(c.Raw); total > 16<<20 {
+		if total += len(c.Raw) + len(c.Label) + len(c.ID); total > maxTotal {
 			return nil, fail(ReasonLimit, "the certificates on the token are too large together")
 		}
 		c.Certificate, _ = x509.ParseCertificate(c.Raw)

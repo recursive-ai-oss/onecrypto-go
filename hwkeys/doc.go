@@ -32,12 +32,18 @@
 //
 // Modules can be loaded on Linux (amd64, arm64), macOS (arm64) and Windows
 // (amd64, arm64), without cgo. Elsewhere [Load] returns an error that matches
-// onecrypto.ErrUnsupported. On Linux, a program that imports this package is
-// linked dynamically against the GNU C library. Without cgo this package
-// supplies the hooks that let C code run on Go's threads; a second package in
-// the same program that supplies them too makes the link fail, and building
-// with CGO_ENABLED=1 avoids that only if it then leaves them to runtime/cgo as
-// this one does.
+// onecrypto.ErrUnsupported.
+//
+// On Linux, a program that imports this package is linked dynamically against
+// the GNU C library. When built without cgo, this package supplies the runtime
+// hooks that let C code run on Go's threads; a program that also holds another
+// package supplying them does not link.
+//
+// # What the keys do not do
+//
+// Like a key in memory, a key here signs what it is given: the policy of the
+// onecrypto packages, which refuses SHA-1 for new signatures for example, is
+// applied by the packages that sign, not by the key.
 //
 // # Concurrency
 //

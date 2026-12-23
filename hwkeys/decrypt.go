@@ -197,6 +197,8 @@ func (k *RSAKey) standInSecret(l *pkcs11.Lib) ([]byte, error) {
 	// A private operation on a fixed value gives the same secret every time,
 	// which only the holder of the key can compute.
 	fixed := sha256.Sum256([]byte("onecrypto stand-in secret for keys in a token"))
+	// The next way is tried only when the token refuses the one before: after
+	// any other failure it would give another secret than it did last time.
 	var value []byte
 	var err error
 	if k.session.offers(pkcs11.CKMRSAX509) {
@@ -205,17 +207,19 @@ func (k *RSAKey) standInSecret(l *pkcs11.Lib) ([]byte, error) {
 		if err = l.DecryptInit(k.session.handle, pkcs11.Mechanism{Type: pkcs11.CKMRSAX509}, k.object); err == nil {
 			value, err = l.Decrypt(k.session.handle, block, k.size())
 		}
+		if err != nil && !refused(err) {
+			return nil, err
+		}
 	}
 	if len(value) == 0 && k.info.Sign && k.session.offers(pkcs11.CKMRSAPKCS) {
 		if err = l.SignInit(k.session.handle, pkcs11.Mechanism{Type: pkcs11.CKMRSAPKCS}, k.object); err == nil {
 			value, err = l.Sign(k.session.handle, fixed[:], k.size())
 		}
-	}
-	if len(value) == 0 {
-		// A token that cannot do either, as opposed to one that just failed.
-		if e, ok := err.(*pkcs11.Error); err != nil && (!ok || !refusesUse(e.RV)) {
+		if err != nil && !refused(err) {
 			return nil, err
 		}
+	}
+	if len(value) == 0 {
 		value = make([]byte, 32)
 		rand.Read(value)
 	}
@@ -225,8 +229,14 @@ func (k *RSAKey) standInSecret(l *pkcs11.Lib) ([]byte, error) {
 	return k.standIn, nil
 }
 
-func refusesUse(code uint64) bool {
-	switch code {
+// refused reports whether the token will not do an operation at all, as
+// opposed to having failed at it.
+func refused(err error) bool {
+	e, ok := err.(*pkcs11.Error)
+	if !ok || e.Lie != "" {
+		return false
+	}
+	switch e.RV {
 	case pkcs11.CKRMechanismInvalid, pkcs11.CKRMechanismParamInvalid, pkcs11.CKRKeyFunctionNotPermitted,
 		pkcs11.CKRKeyTypeInconsistent, pkcs11.CKRDataInvalid:
 		return true
