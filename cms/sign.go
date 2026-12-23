@@ -64,6 +64,13 @@ type Signer struct {
 	SigningCertificate SigningCertificate
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Signer) String() string { return "cms.Signer" }
+
+// GoString does the same for %#v.
+func (v Signer) GoString() string { return v.String() }
+
 // SigningCertificate is the form of the attribute that binds a signature to
 // the signer's certificate, so that another certificate for the same key
 // cannot be put in its place.

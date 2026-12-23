@@ -133,6 +133,13 @@ type PendingError struct {
 	Key crypto.Signer `json:"-"`
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (PendingError) String() string { return "est.PendingError" }
+
+// GoString does the same for %#v.
+func (v PendingError) GoString() string { return v.String() }
+
 // Error says that the request is pending.
 func (e *PendingError) Error() string { return "est: the server will issue later" }
 

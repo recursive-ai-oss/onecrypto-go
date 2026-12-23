@@ -186,6 +186,13 @@ type Transaction struct {
 	want    enroll.Requested
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Transaction) String() string { return "scep.Transaction" }
+
+// GoString does the same for %#v.
+func (v Transaction) GoString() string { return v.String() }
+
 // The message types (RFC 8894 3.2.1.2).
 const (
 	certRep    = "3"
@@ -270,6 +277,13 @@ type PendingError struct {
 	// made. It is secret: keep it until the certificate arrives.
 	Key crypto.Signer `json:"-"`
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (PendingError) String() string { return "scep.PendingError" }
+
+// GoString does the same for %#v.
+func (v PendingError) GoString() string { return v.String() }
 
 // Error says that the request is pending.
 func (e *PendingError) Error() string { return "scep: the request is pending" }

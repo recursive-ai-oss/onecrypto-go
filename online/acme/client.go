@@ -57,6 +57,13 @@ type Client struct {
 	nonces    []string
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret. A Client is not copied, so the method is that of a pointer.
+func (*Client) String() string { return "acme.Client" }
+
+// GoString does the same for %#v.
+func (c *Client) GoString() string { return c.String() }
+
 // Directory is what an authority's directory says (RFC 8555 7.1.1).
 type Directory struct {
 	NewNonce    string `json:"newNonce"`

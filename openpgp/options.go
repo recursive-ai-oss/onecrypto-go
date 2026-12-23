@@ -30,6 +30,13 @@ type Signer struct {
 	Digest crypto.Hash
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (Signer) String() string { return "openpgp.Signer" }
+
+// GoString does the same for %#v.
+func (v Signer) GoString() string { return v.String() }
+
 // SignOptions configures signing. The zero value is usable.
 type SignOptions struct {
 	// Armor writes ASCII armor. Cleartext signatures are always armored.
@@ -210,6 +217,13 @@ type DecryptionKey struct {
 	Decrypter crypto.Decrypter
 	Agreer    onecrypto.KeyAgreer
 }
+
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (DecryptionKey) String() string { return "openpgp.DecryptionKey" }
+
+// GoString does the same for %#v.
+func (v DecryptionKey) GoString() string { return v.String() }
 
 // DecryptOptions configures decryption. Keys are given to Decrypt itself.
 type DecryptOptions struct {

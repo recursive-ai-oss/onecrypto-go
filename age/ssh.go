@@ -160,6 +160,13 @@ type SSHIdentity struct {
 	x         *ecdh.PrivateKey
 }
 
+// String shows the name of the type and none of its fields, some of which
+// may be secret.
+func (SSHIdentity) String() string { return "age.SSHIdentity" }
+
+// GoString does the same for %#v.
+func (v SSHIdentity) GoString() string { return v.String() }
+
 // NewSSHIdentity returns an identity for an ed25519.PrivateKey, an
 // *rsa.PrivateKey or any other crypto.Decrypter with an *rsa.PublicKey that
 // does OAEP with a label, such as a key in a hardware token.
