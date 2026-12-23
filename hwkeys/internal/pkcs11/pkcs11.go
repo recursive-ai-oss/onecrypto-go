@@ -591,32 +591,44 @@ func (l *Lib) start(f int, session uint64, m Mechanism, key uint64) error {
 	return l.call(f, uintptr(session), l.mechanism(&pins, m), uintptr(key))
 }
 
-// Sign calls C_Sign once, with room for size octets, which ends the operation
-// whatever the outcome unless the room was too small.
-func (l *Lib) Sign(session uint64, data []byte, size int) ([]byte, error) {
-	return l.finish(fSign, session, data, size)
+// resultRoom is the room given for a signature or a plaintext, more than any
+// mechanism used here produces. A module that finds too little room keeps the
+// operation active (5.2), and the session then refuses everything else until it
+// is closed, so the room never depends on what the key is believed to be.
+const resultRoom = 1 << 16
+
+// Sign calls C_Sign once, which ends the operation. The length of the result is
+// for the caller to check.
+func (l *Lib) Sign(session uint64, data []byte) ([]byte, error) {
+	return l.finish(fSign, session, data)
 }
 
-// Decrypt calls C_Decrypt once, as [Lib.Sign] does.
+// Decrypt calls C_Decrypt once, which ends the operation, and refuses a result
+// of more than size octets.
 func (l *Lib) Decrypt(session uint64, data []byte, size int) ([]byte, error) {
-	return l.finish(fDecrypt, session, data, size)
+	out, err := l.finish(fDecrypt, session, data)
+	if err == nil && len(out) > size {
+		clear(out)
+		return nil, l.lie(fDecrypt, "a longer result than the key gives")
+	}
+	return out, err
 }
 
-func (l *Lib) finish(f int, session uint64, data []byte, size int) ([]byte, error) {
+func (l *Lib) finish(f int, session uint64, data []byte) ([]byte, error) {
 	var pins mem.Pins
 	defer pins.Free()
 	in, inAddr := pins.Alloc(len(data))
 	copy(in, data)
-	out, outAddr := pins.Alloc(size)
+	out, outAddr := pins.Alloc(resultRoom)
 	count, countAddr := pins.Alloc(l.ulong)
 	w := l.writer()
-	w.ulong(uint64(size))
+	w.ulong(resultRoom)
 	copy(count, w.b)
 	if err := l.call(f, uintptr(session), inAddr, uintptr(len(data)), outAddr, countAddr); err != nil {
 		return nil, err
 	}
 	n := l.getUlong(count)
-	if n > uint64(size) {
+	if n > resultRoom {
 		return nil, l.lie(f, "a longer result than there was room for")
 	}
 	return append([]byte{}, out[:n]...), nil

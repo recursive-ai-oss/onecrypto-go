@@ -150,6 +150,8 @@ type Key struct {
 	owned bool
 	// cert is the context the key came from, kept while the key is used.
 	cert uintptr
+	// silent says that the provider is to show no window.
+	silent bool
 }
 
 // Close frees the key.
@@ -236,8 +238,9 @@ func encoded(cert uintptr) []byte {
 }
 
 func acquire(pins *mem.Pins, cert uintptr, silent bool) (*Key, error) {
-	// CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG, and CRYPT_ACQUIRE_SILENT_FLAG.
-	flags := uintptr(0x40000)
+	// CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG, CRYPT_ACQUIRE_COMPARE_KEY_FLAG (the
+	// key has to be the certificate's) and CRYPT_ACQUIRE_SILENT_FLAG.
+	flags := uintptr(0x40000 | 0x4)
 	if silent {
 		flags |= 0x40
 	}
@@ -248,7 +251,7 @@ func acquire(pins *mem.Pins, cert uintptr, silent bool) (*Key, error) {
 		cert, flags, 0, handleAt, specAt, freeAt); err != nil {
 		return nil, err
 	}
-	return &Key{h: uintptr(binary.LittleEndian.Uint64(handle)), owned: binary.LittleEndian.Uint32(free) != 0, cert: cert}, nil
+	return &Key{h: uintptr(binary.LittleEndian.Uint64(handle)), owned: binary.LittleEndian.Uint32(free) != 0, cert: cert, silent: silent}, nil
 }
 
 // OpenKey opens a key by name.
@@ -283,7 +286,7 @@ func OpenKey(provider, name string, machine, silent bool) (*Key, error) {
 	if err := status("NCryptOpenKey", api.openKey, p, keyAt, nameAt, 0, flags); err != nil {
 		return nil, err
 	}
-	return &Key{h: uintptr(binary.LittleEndian.Uint64(key)), owned: true}, nil
+	return &Key{h: uintptr(binary.LittleEndian.Uint64(key)), owned: true, silent: silent}, nil
 }
 
 // output runs a function that writes at most size octets and their number.
@@ -302,6 +305,14 @@ func output(name string, size int, call func(at, size, lengthAt uintptr) uint32)
 	return bytes.Clone(buf[:n]), nil
 }
 
+// quiet is the dwFlags of a call that reads something of the key.
+func (k *Key) quiet() uintptr {
+	if k.silent {
+		return FlagSilent
+	}
+	return 0
+}
+
 func (k *Key) property(object uintptr, name string) ([]byte, error) {
 	var pins mem.Pins
 	defer pins.Free()
@@ -310,7 +321,7 @@ func (k *Key) property(object uintptr, name string) ([]byte, error) {
 		return nil, err
 	}
 	return output("NCryptGetProperty", 512, func(out, size, length uintptr) uint32 {
-		return uint32(ffi.Call(api.getProperty, object, at, out, size, length, 0))
+		return uint32(ffi.Call(api.getProperty, object, at, out, size, length, k.quiet()))
 	})
 }
 
@@ -341,7 +352,7 @@ func (k *Key) PublicBlob(kind string) ([]byte, error) {
 		return nil, err
 	}
 	return output("NCryptExportKey", maxOutput, func(out, size, length uintptr) uint32 {
-		return uint32(ffi.Call(api.exportKey, k.h, 0, at, 0, out, size, length, 0))
+		return uint32(ffi.Call(api.exportKey, k.h, 0, at, 0, out, size, length, k.quiet()))
 	})
 }
 

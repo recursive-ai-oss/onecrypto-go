@@ -6,6 +6,10 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/asn1"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -90,5 +94,23 @@ func TestPadding(t *testing.T) {
 	// A good block with a message of another length.
 	if got := unpadSessionKey(block(0, 2, 8, "abcde"), standIn); !bytes.Equal(got, standIn) {
 		t.Errorf("wrong length: %q", got)
+	}
+}
+
+func TestStandInSecretStaysHidden(t *testing.T) {
+	secret := []byte("SECRETSECRETSECRET")
+	for _, o := range []any{OSKeyOptions{StandInSecret: secret}, &OSKeyOptions{StandInSecret: secret},
+		SessionOptions{StandInSecret: secret}, &SessionOptions{StandInSecret: secret}} {
+		encoded, err := json.Marshal(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		printed := fmt.Sprintf("%v %+v %#v %s", o, o, o, encoded)
+		// As text, as numbers and in base64.
+		for _, form := range []string{"SECRET", "83 69 67", "0x53, 0x45", base64.StdEncoding.EncodeToString(secret)} {
+			if strings.Contains(printed, form) {
+				t.Errorf("%T shows the secret: %s", o, printed)
+			}
+		}
 	}
 }

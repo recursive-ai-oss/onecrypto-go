@@ -226,6 +226,7 @@ var windowsStatus = map[uint32]struct {
 	0x80090016: {"NTE_BAD_KEYSET", ReasonKey, ErrKeyNotFound},
 	0x8009000d: {"NTE_NO_KEY", ReasonKey, ErrKeyNotFound},
 	0x80090011: {"NTE_NOT_FOUND", ReasonKey, ErrKeyNotFound},
+	0x80090015: {"NTE_BAD_PUBLIC_KEY", ReasonKey, nil},
 	0x8009200b: {"CRYPT_E_NO_KEY_PROPERTY", ReasonKey, ErrKeyNotFound},
 	0x80090022: {"NTE_SILENT_CONTEXT", ReasonPIN, ErrPromptRequired},
 	0x8010006e: {"SCARD_W_CANCELLED_BY_USER", ReasonPIN, nil},

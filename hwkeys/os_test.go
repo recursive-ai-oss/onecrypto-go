@@ -12,6 +12,7 @@ import (
 	"crypto/sha512"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 
 	"recursiveai.org/go/onecrypto"
@@ -20,9 +21,11 @@ import (
 // softKey stands for a key of an operating system, so that what is done around
 // one is tested on every system.
 type softKey struct {
-	rsa      *rsa.PrivateKey
-	ec       *ecdsa.PrivateKey
-	noRaw    bool
+	rsa   *rsa.PrivateKey
+	ec    *ecdsa.PrivateKey
+	noRaw bool
+	// noSign is a key that only decrypts.
+	noSign   bool
 	fixedPSS bool
 	agrees   bool
 	// fail, when set, answers every private operation.
@@ -34,6 +37,9 @@ type softKey struct {
 }
 
 func (b *softKey) supports(s osScheme) bool {
+	if b.noSign && (s.padding == osPKCS1v15 || s.padding == osPSS) {
+		return false
+	}
 	switch s.padding {
 	case osPKCS1v15, osPSS, osDecryptPKCS1v15, osOAEP:
 		return b.rsa != nil
@@ -229,6 +235,41 @@ func TestOSKeyDecrypt(t *testing.T) {
 		if _, err := k.Decrypt(nil, good, nil); !errors.Is(err, onecrypto.ErrKeyUnavailable) {
 			t.Errorf("closed: %v", err)
 		}
+	}
+}
+
+// A key that neither signs nor decrypts without padding has nothing to make a
+// stand-in from.
+func TestOSKeyWithoutRepeatableSecret(t *testing.T) {
+	public := &softRSA.PublicKey
+	message := []byte("0123456789abcdef")
+	ciphertext, err := rsa.EncryptPKCS1v15(rand.Reader, public, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := &rsa.PKCS1v15DecryptOptions{SessionKeyLen: len(message)}
+	soft := &softKey{rsa: softRSA, noRaw: true, noSign: true}
+	k := open(t, public, soft).(*OSRSAKey)
+	for range 2 {
+		_, err = k.Decrypt(nil, ciphertext, session)
+		if !errors.Is(err, onecrypto.ErrPolicy) || !errors.Is(err, onecrypto.ErrKeyUnavailable) ||
+			!strings.Contains(err.Error(), "OSKeyOptions.StandInSecret") {
+			t.Fatalf("without a secret: %v", err)
+		}
+	}
+	if len(soft.calls) != 0 {
+		t.Errorf("the key was used: %v", soft.calls)
+	}
+	if got, err := k.Decrypt(nil, ciphertext, nil); err != nil || !bytes.Equal(got, message) {
+		t.Fatalf("without a session key length: %v", err)
+	}
+	with, err := newOSKey(public, &softKey{rsa: softRSA, noRaw: true, noSign: true},
+		&OSKeyOptions{StandInSecret: bytes.Repeat([]byte{7}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := with.(*OSRSAKey).Decrypt(nil, ciphertext, session); err != nil || !bytes.Equal(got, message) {
+		t.Fatalf("with a secret: %v", err)
 	}
 }
 

@@ -141,6 +141,8 @@ func TestLyingModule(t *testing.T) {
 		{"output-longer", rsaSign, hwkeys.ReasonDevice},
 		{"output-short", rsaSign, hwkeys.ReasonBadSignature},
 		{"output-empty", rsaSign, hwkeys.ReasonBadSignature},
+		{"output-long", rsaSign, hwkeys.ReasonBadSignature},
+		{"output-long", ec, hwkeys.ReasonBadSignature},
 		{"", rsaSign, hwkeys.ReasonBadSignature},
 		{"", pss, hwkeys.ReasonBadSignature},
 		{"", ec, hwkeys.ReasonBadSignature},
@@ -174,7 +176,7 @@ func TestLyingModule(t *testing.T) {
 		t.Errorf("a failing stand-in: %v", err)
 	}
 	var messages []string
-	for _, lie := range []string{"padding-code", "length-code", "removed-code", "decrypt-huge", "decrypt-too-small", "decrypt-vendor-code", ""} {
+	for _, lie := range []string{"padding-code", "length-code", "removed-code", "decrypt-huge", "decrypt-too-small", "decrypt-vendor-code", "decrypt-long", ""} {
 		for _, opts := range []crypto.DecrypterOpts{nil, &rsa.OAEPOptions{Hash: crypto.SHA256}} {
 			if opts != nil && lie == "" {
 				continue // a module can return any plaintext
