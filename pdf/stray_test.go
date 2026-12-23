@@ -18,8 +18,8 @@ func TestStrayChildKeepsItsValue(t *testing.T) {
 		fields string
 		objs   []string
 	}{
-		"listed in /Fields": {"4 0 R 5 0 R", []string{"<< /Type /Annot /Subtype /Widget /Parent 4 0 R /T (total) /Ff 1 /Rect [72 700 400 750] >>"}},
-		"listed under another field": {"4 0 R 6 0 R", []string{"<< /Type /Annot /Subtype /Widget /Parent 4 0 R /T (total) /Ff 1 /Rect [72 700 400 750] >>", "<< /T (other) /Kids [5 0 R] >>"}},
+		"listed in /Fields":              {"4 0 R 5 0 R", []string{"<< /Type /Annot /Subtype /Widget /Parent 4 0 R /T (total) /Ff 1 /Rect [72 700 400 750] >>"}},
+		"listed under another field":     {"4 0 R 6 0 R", []string{"<< /Type /Annot /Subtype /Widget /Parent 4 0 R /T (total) /Ff 1 /Rect [72 700 400 750] >>", "<< /T (other) /Kids [5 0 R] >>"}},
 		"below a node listed in /Fields": {"4 0 R 6 0 R", []string{"<< /Type /Annot /Subtype /Widget /Parent 6 0 R /T (total) /Ff 1 /Rect [72 700 400 750] >>", "<< /T (mid) /Parent 4 0 R /Kids [5 0 R] >>"}},
 	} {
 		bodies := append([]string{
