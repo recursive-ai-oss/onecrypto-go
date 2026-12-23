@@ -9,6 +9,7 @@ package pdf
 import (
 	"bytes"
 	"slices"
+	"strings"
 
 	"recursiveai.org/go/onepdf"
 )
@@ -507,6 +508,16 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		stack = append(stack, node{o: o, parent: -1})
 	}
 	seen := map[onepdf.Ref]bool{}
+	// strays are fields that name a parent other than the one they are listed
+	// under; they inherit from it all the same.
+	var strays []*onepdf.Dict
+	// above keeps the names read under each parent, so that many fields naming
+	// one parent do not read it again and again.
+	type named struct {
+		name string
+		long bool
+	}
+	above := map[onepdf.Ref]named{}
 	for len(stack) > 0 && a.step() {
 		it := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -537,10 +548,19 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		if d.Has("Parent") {
 			p, ok := d.Raw("Parent").(onepdf.Ref)
 			if it.parent < 0 {
-				state.name, state.long = a.nameAbove(d)
+				r, _ := d.Raw("Parent").(onepdf.Ref)
+				n, known := above[r]
+				if !known || r == (onepdf.Ref{}) {
+					n.name, n.long = a.nameAbove(d)
+					above[r] = n
+				}
+				state.name, state.long = n.name, n.long
 			}
 			if it.parent < 0 || !ok || p.Number != tree[it.parent].number {
 				state.blocked = true
+				if !d.Has("V") {
+					strays = append(strays, d)
+				}
 			}
 		}
 		if t, ok := d.Text("T"); ok {
@@ -552,7 +572,7 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 			}
 			state.name += t.Text()
 			if len(state.name) > maxName {
-				state.name, state.long = state.name[:maxName], true
+				state.name, state.long = strings.Clone(state.name[:maxName]), true
 			}
 		}
 		if ft := nameOf(d, "FT"); ft != "" {
@@ -604,10 +624,11 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 				continue
 			}
 		}
-		d := dictOf(resolve(a.s, o))
-		if d == nil || d.Has("V") {
-			continue
+		if d := dictOf(resolve(a.s, o)); d != nil && !d.Has("V") {
+			strays = append(strays, d)
 		}
+	}
+	for _, d := range strays {
 		for next := d.Raw("Parent"); next != nil && a.step(); {
 			if p, ok := next.(onepdf.Ref); ok {
 				if i, ok := position[p.Number]; ok {
@@ -668,7 +689,7 @@ func (a *analysis) nameAbove(d *onepdf.Dict) (name string, long bool) {
 			}
 			name = t.Text() + name
 			if len(name) > maxName {
-				name, long = name[:maxName], true
+				name, long = strings.Clone(name[:maxName]), true
 			}
 		}
 		next = up.Raw("Parent")
