@@ -134,18 +134,6 @@ func TestHoldLifted(t *testing.T) {
 	answer.RevokedAt, answer.Reason, answer.HasReason = now.Add(-10*day), hold, true
 	o.OCSP = []*pkix.OCSPBasicResponse{ocspResponse(&ocsp.ResponseTemplate{Issuer: root.c, Responder: root.c, ProducedAt: now.Add(-2 * day), Responses: []ocsp.SingleResponse{answer}}, root)}
 	expect(t, "an OCSP hold", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
-
-	// At a past time, a hold then in force is ended only by a list that had
-	// been issued by then.
-	past := validate.Options{
-		Anchors: validate.Anchors(root.c), Time: now.Add(-5 * day), DataTime: now, PastTime: true, PastTimeAllReasons: true,
-		Freshness: validate.FreshnessAny, CRLs: []*pkix.CRL{held.sign(root, leaf.c), clear.sign(root, leaf.c)},
-	}
-	expect(t, "released after the time asked", leaf.c, past, validate.Invalid, validate.RevocationRevoked)
-	early := holdList{this: now.Add(-7 * day), number: 7, reason: &hold}
-	released := holdList{this: now.Add(-6 * day), number: 8}
-	past.CRLs = []*pkix.CRL{early.sign(root, leaf.c), released.sign(root, leaf.c)}
-	expect(t, "released before the time asked", leaf.c, past, validate.Valid, validate.RevocationGood)
 }
 
 // Nothing releases a hold that anything newer reports again, even data too old

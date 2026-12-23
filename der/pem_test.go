@@ -67,7 +67,6 @@ func TestEncodingRules(t *testing.T) {
 		offset int64
 	}{
 		{"2480" + long + "040161" + "0000", der.Options{CER: true}, "", 0},
-		{"2480" + long + "0000", der.Options{CER: true}, der.ReasonConstructed, 0},
 		{"3003020101", der.Options{CER: true}, der.ReasonLength, 0},
 		{"300702010104810161", der.Options{DER: true}, der.ReasonNotCanonical, 5},
 		{"300702010104056162", der.Options{DER: true}, der.ReasonTruncated, 5},

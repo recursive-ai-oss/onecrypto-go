@@ -42,55 +42,6 @@ func TestRevokedOnOneOfTwoFailingPaths(t *testing.T) {
 	}
 }
 
-// reissue certifies the name and key of a under another authority.
-func reissue(a, by party, usage x509.KeyUsage) party {
-	constraints := pkix.Extension{ID: []int{2, 5, 29, 19}, Critical: true, Value: []byte{0x30, 3, 1, 1, 0xff}}
-	serial++
-	c := must(pkix.CreateCertificate(&pkix.CertificateTemplate{
-		Subject: a.c.Subject, PublicKey: a.c.PublicKey, SerialNumber: big.NewInt(serial),
-		NotBefore: now.Add(-80 * day), NotAfter: now.Add(80 * day),
-		Extensions: pkix.Extensions{constraints, must(pkix.KeyUsageExtension(usage))},
-	}, by.c, by.k, nil))
-	return party{c, a.k}
-}
-
-// twoAnchors is an authority certified under two roots, whose list signer is
-// certified under one of them only: a list it signs can be read on the path to
-// that root and not on the other.
-type twoAnchors struct {
-	root, other, first, second, lists, leaf party
-}
-
-func newTwoAnchors() twoAnchors {
-	var p twoAnchors
-	p.root = newRoot()
-	p.other = issue("Root 2", nil, true, x509.KeyUsageCertSign|x509.KeyUsageCRLSign, now.Add(-100*day), now.Add(100*day))
-	// Valid longer than the other certificate, so that it is tried first.
-	p.first = issue("CA", &p.root, true, x509.KeyUsageCertSign, now.Add(-90*day), now.Add(90*day))
-	p.second = reissue(p.first, p.other, x509.KeyUsageCertSign)
-	p.lists = issue("CA", &p.other, false, x509.KeyUsageCRLSign, now.Add(-80*day), now.Add(80*day))
-	p.leaf = issue("leaf", &p.first, false, x509.KeyUsageDigitalSignature, now.Add(-50*day), now.Add(50*day))
-	return p
-}
-
-// newSigningAnchors is newTwoAnchors with an authority that signs lists of its
-// own as well.
-func newSigningAnchors() twoAnchors {
-	p := newTwoAnchors()
-	p.first = issue("CA", &p.root, true, x509.KeyUsageCertSign|x509.KeyUsageCRLSign, now.Add(-90*day), now.Add(90*day))
-	p.second = reissue(p.first, p.other, x509.KeyUsageCertSign|x509.KeyUsageCRLSign)
-	p.leaf = issue("leaf", &p.first, false, x509.KeyUsageDigitalSignature, now.Add(-50*day), now.Add(50*day))
-	return p
-}
-
-func (p twoAnchors) options(crls ...*pkix.CRL) validate.Options {
-	return validate.Options{
-		Anchors:       validate.Anchors(p.root.c, p.other.c),
-		Intermediates: []*pkix.Certificate{p.first.c, p.second.c, p.lists.c},
-		CRLs:          crls,
-	}
-}
-
 // A valid path that cannot read the data must not hide what another shows
 // about the target.
 func TestRevokedOnAnotherPath(t *testing.T) {
@@ -419,4 +370,53 @@ func TestClaimWithADuplicateExtension(t *testing.T) {
 	o := p.options(must(pkix.ParseCRL(must(asn1.Marshal(list)), &pkix.ParseOptions{KeepDuplicateExtensions: true})))
 	o.EmbeddedCRLs = []*pkix.CRL{clean(p.first), clean(p.root), clean(p.other)}
 	expect(t, "revoked elsewhere", p.leaf.c, o, validate.Invalid, validate.RevocationRevoked)
+}
+
+// twoAnchors is an authority certified under two roots, whose list signer is
+// certified under one of them only: a list it signs can be read on the path to
+// that root and not on the other.
+type twoAnchors struct {
+	root, other, first, second, lists, leaf party
+}
+
+func newTwoAnchors() twoAnchors {
+	var p twoAnchors
+	p.root = newRoot()
+	p.other = issue("Root 2", nil, true, x509.KeyUsageCertSign|x509.KeyUsageCRLSign, now.Add(-100*day), now.Add(100*day))
+	// Valid longer than the other certificate, so that it is tried first.
+	p.first = issue("CA", &p.root, true, x509.KeyUsageCertSign, now.Add(-90*day), now.Add(90*day))
+	p.second = reissue(p.first, p.other, x509.KeyUsageCertSign)
+	p.lists = issue("CA", &p.other, false, x509.KeyUsageCRLSign, now.Add(-80*day), now.Add(80*day))
+	p.leaf = issue("leaf", &p.first, false, x509.KeyUsageDigitalSignature, now.Add(-50*day), now.Add(50*day))
+	return p
+}
+
+// newSigningAnchors is newTwoAnchors with an authority that signs lists of its
+// own as well.
+func newSigningAnchors() twoAnchors {
+	p := newTwoAnchors()
+	p.first = issue("CA", &p.root, true, x509.KeyUsageCertSign|x509.KeyUsageCRLSign, now.Add(-90*day), now.Add(90*day))
+	p.second = reissue(p.first, p.other, x509.KeyUsageCertSign|x509.KeyUsageCRLSign)
+	p.leaf = issue("leaf", &p.first, false, x509.KeyUsageDigitalSignature, now.Add(-50*day), now.Add(50*day))
+	return p
+}
+
+// reissue certifies the name and key of a under another authority.
+func reissue(a, by party, usage x509.KeyUsage) party {
+	constraints := pkix.Extension{ID: []int{2, 5, 29, 19}, Critical: true, Value: []byte{0x30, 3, 1, 1, 0xff}}
+	serial++
+	c := must(pkix.CreateCertificate(&pkix.CertificateTemplate{
+		Subject: a.c.Subject, PublicKey: a.c.PublicKey, SerialNumber: big.NewInt(serial),
+		NotBefore: now.Add(-80 * day), NotAfter: now.Add(80 * day),
+		Extensions: pkix.Extensions{constraints, must(pkix.KeyUsageExtension(usage))},
+	}, by.c, by.k, nil))
+	return party{c, a.k}
+}
+
+func (p twoAnchors) options(crls ...*pkix.CRL) validate.Options {
+	return validate.Options{
+		Anchors:       validate.Anchors(p.root.c, p.other.c),
+		Intermediates: []*pkix.Certificate{p.first.c, p.second.c, p.lists.c},
+		CRLs:          crls,
+	}
 }

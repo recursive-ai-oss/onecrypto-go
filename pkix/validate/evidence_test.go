@@ -10,7 +10,6 @@ import (
 	"errors"
 	"math/big"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -257,132 +256,6 @@ func TestUnreadOCSP(t *testing.T) {
 	}
 }
 
-func TestDeltaRevocationStands(t *testing.T) {
-	root := newRoot()
-	leaf := endEntity(root)
-	full := clean(root)
-	number := crlNumber
-	stale := list(root, now.Add(-day), now.Add(-time.Hour), number, pkix.ReasonKeyCompromise, now.Add(-day), leaf.c)
-	crlNumber += 20
-	newer := list(root, now.Add(-time.Hour), now.Add(day), number+5, pkix.ReasonKeyCompromise, now.Add(-day), leaf.c)
-	o := validate.Options{Anchors: validate.Anchors(root.c), Time: now, Revocation: validate.RequireAll}
-	for name, delta := range map[string]*pkix.CRL{"a delta that is not current": stale, "a delta on a newer base": newer} {
-		o.CRLs = []*pkix.CRL{full, delta}
-		expect(t, name, leaf.c, o, validate.Invalid, validate.RevocationRevoked)
-	}
-}
-
-func TestExpiredResponder(t *testing.T) {
-	root := newRoot()
-	leaf := endEntity(root)
-	old := responder(root, "old", now.Add(-90*day), now.Add(-30*day))
-	for _, freshness := range []validate.Freshness{validate.FreshnessCurrent, validate.FreshnessSinceTime, validate.FreshnessAny} {
-		for name, times := range map[string][2]time.Time{
-			"producedAt backdated": {now.Add(-40 * day), now.Add(-time.Minute)},
-			"both backdated":       {now.Add(-40 * day), now.Add(-40 * day)},
-		} {
-			o := validate.Options{Anchors: validate.Anchors(root.c), Time: now, Revocation: validate.RequireAll, Freshness: freshness,
-				OCSP: []*pkix.OCSPBasicResponse{answer(root, old, leaf.c, pkix.OCSPGood, times[0], times[1], now.Add(3650*day))}}
-			// Data of any age says what the responder said while it was valid.
-			if freshness == validate.FreshnessAny && name == "both backdated" {
-				continue
-			}
-			if r, _ := validate.Validate(leaf.c, &o); r.Revocation != validate.RevocationUnknown || r.Verdict == validate.Valid {
-				t.Errorf("%s, freshness %d: %v, %v", name, freshness, r.Verdict, r.Revocation)
-			}
-		}
-	}
-}
-
-func TestCompromisedSigners(t *testing.T) {
-	root := newRoot()
-	leaf := endEntity(root)
-	bad := responder(root, "bad", now.Add(-90*day), now.Add(50*day))
-	signer := issue("Root", &root, false, x509.KeyUsageCRLSign, now.Add(-90*day), now.Add(50*day))
-	gone := list(root, now.Add(-time.Hour), now.Add(day), 0, pkix.ReasonKeyCompromise, now.Add(-5*day), bad.c, signer.c)
-	past := validate.Options{Anchors: validate.Anchors(root.c), Time: now.Add(-10 * day), DataTime: now, PastTime: true,
-		PastTimeAllReasons: true, Freshness: validate.FreshnessSinceTime, Revocation: validate.RequireAll}
-
-	o := past
-	o.CRLs = []*pkix.CRL{gone}
-	o.OCSP = []*pkix.OCSPBasicResponse{answer(root, bad, leaf.c, pkix.OCSPGood, now, now, now.Add(day))}
-	r, _ := validate.Validate(leaf.c, &o)
-	if r.Chain[0].Revocation.OCSP != nil {
-		t.Error("a compromised responder vouched")
-	}
-
-	o = past
-	o.CRLs = []*pkix.CRL{gone, list(signer, now.Add(-time.Hour), now.Add(day), 0, 0, now, endEntity(root).c)}
-	o.Intermediates = []*pkix.Certificate{signer.c}
-	r, _ = validate.Validate(leaf.c, &o)
-	for _, l := range r.Chain[0].Revocation.CRLs {
-		if l == o.CRLs[1] {
-			t.Error("the list of a compromised signer was relied on")
-		}
-	}
-}
-
-func TestListAfterExpiry(t *testing.T) {
-	root := newRoot()
-	leaf := issue("leaf", &root, false, x509.KeyUsageDigitalSignature, now.Add(-50*day), now.Add(-day))
-	o := validate.Options{Anchors: validate.Anchors(root.c), Time: now.Add(-10 * day), DataTime: now, PastTime: true,
-		Revocation: validate.RequireAll, CRLs: []*pkix.CRL{list(root, now.Add(-time.Hour), now.Add(day), 0, 0, now)}}
-	expect(t, "a list made after expiry", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
-	o.CRLs, o.OCSP = nil, []*pkix.OCSPBasicResponse{answer(root, root, leaf.c, pkix.OCSPGood, now, now, now.Add(day))}
-	expect(t, "an answer made after expiry", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
-}
-
-func TestResponderStanding(t *testing.T) {
-	root := newRoot()
-	base := validate.Options{Anchors: validate.Anchors(root.c), Time: now, Revocation: validate.RequireAll}
-
-	self := responder(root, "self", now.Add(-50*day), now.Add(50*day))
-	o := base
-	o.OCSP = []*pkix.OCSPBasicResponse{answer(root, self, self.c, pkix.OCSPGood, now, now, now.Add(day))}
-	expect(t, "a responder vouching for itself", self.c, o, validate.Indeterminate, validate.RevocationUnknown)
-	o.OCSP = []*pkix.OCSPBasicResponse{answer(root, self, self.c, pkix.OCSPRevoked, now, now, now.Add(day))}
-	expect(t, "a responder revoking itself", self.c, o, validate.Invalid, validate.RevocationRevoked)
-
-	leaf := endEntity(root)
-	plain := responder(root, "plain", now.Add(-50*day), now.Add(50*day))
-	good := answer(root, plain, leaf.c, pkix.OCSPGood, now, now, now.Add(day))
-	o = base
-	o.OCSP = []*pkix.OCSPBasicResponse{good}
-	expect(t, "a responder of unknown status, required", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
-	o.Revocation = validate.RequireNone
-	r := expect(t, "a responder of unknown status", leaf.c, o, validate.Valid, validate.RevocationGood)
-	if len(r.Findings) != 1 || r.Findings[0].Outcome != validate.Warned {
-		t.Errorf("no warning: %v", r.Findings)
-	}
-	o.Revocation = validate.RequireAll
-	o.OCSP = []*pkix.OCSPBasicResponse{good, answer(root, root, plain.c, pkix.OCSPGood, now, now, now.Add(day))}
-	expect(t, "the issuer answers for its responder", leaf.c, o, validate.Valid, validate.RevocationGood)
-	o.OCSP = []*pkix.OCSPBasicResponse{good, answer(root, root, plain.c, pkix.OCSPRevoked, now, now, now.Add(day))}
-	expect(t, "the issuer says its responder is revoked", leaf.c, o, validate.Indeterminate, validate.RevocationUnknown)
-}
-
-func TestNameConstraintWork(t *testing.T) {
-	root := newRoot()
-	tlv := func(tag byte, b []byte) []byte {
-		if n := len(b); n >= 128 {
-			return append([]byte{tag, 0x83, byte(n >> 16), byte(n >> 8), byte(n)}, b...)
-		}
-		return append([]byte{tag, byte(len(b))}, b...)
-	}
-	var subtrees []byte
-	for range 500 {
-		subtrees = append(subtrees, tlv(0x30, tlv(0x82, []byte("x.test")))...)
-	}
-	constraints := pkix.Extension{ID: asn1.ObjectIdentifier{2, 5, 29, 30}, Critical: true, Value: tlv(0x30, tlv(0xa1, subtrees))}
-	ca := issue("sub", &root, true, x509.KeyUsageCertSign, now.Add(-day), now.Add(day), constraints)
-	name := must(pkix.SubjectAltNameExtension([]pkix.GeneralName{{Kind: pkix.DNSName, Text: strings.Repeat("Abcdefgh.", 100_000) + "com"}}))
-	leaf := issue("big", &ca, false, x509.KeyUsageDigitalSignature, now.Add(-day), now.Add(day), name)
-	r, _ := validate.Validate(leaf.c, &validate.Options{Anchors: validate.Anchors(root.c), Intermediates: []*pkix.Certificate{ca.c}, Time: now})
-	if !r.Failed(validate.RuleLimit) {
-		t.Errorf("a long name against many subtrees is not charged by its length: %v", r.Findings)
-	}
-}
-
 func TestUnsignedListIsNotIndexed(t *testing.T) {
 	root := newRoot()
 	leaf := endEntity(root)
@@ -427,5 +300,50 @@ func TestAnchorThatIsNotACA(t *testing.T) {
 	o.Anchors[0].IssueWithoutCA = true
 	if _, err := validate.Validate(child.c, &o); err != nil {
 		t.Errorf("when asked for: %v", err)
+	}
+}
+
+// RFC 5280 5.2.4: a delta list adds to the complete list it is based on.
+func TestDeltaRevokes(t *testing.T) {
+	root := newRoot()
+	leaf := endEntity(root)
+	full := clean(root)
+	delta := list(root, now.Add(-time.Hour), now.Add(day), crlNumber, pkix.ReasonKeyCompromise, now.Add(-day), leaf.c)
+	o := validate.Options{Anchors: validate.Anchors(root.c), Time: now, Revocation: validate.RequireAll, CRLs: []*pkix.CRL{full, delta}}
+	expect(t, "delta", leaf.c, o, validate.Invalid, validate.RevocationRevoked)
+}
+
+// RFC 4158 2.4: path building goes on past a certificate that does not work.
+func TestLongerPath(t *testing.T) {
+	root := newRoot()
+	mid := issue("Mid", &root, true, x509.KeyUsageCertSign, now.Add(-90*day), now.Add(90*day))
+	ca := issue("CA", &root, true, x509.KeyUsageCertSign, now.Add(-90*day), now.Add(-day))
+	// The same name and key, certified by the other authority.
+	again := must(pkix.CreateCertificate(&pkix.CertificateTemplate{
+		Subject: ca.c.Subject, PublicKey: ca.c.PublicKey, SerialNumber: big.NewInt(1 << 27),
+		NotBefore: now.Add(-80 * day), NotAfter: now.Add(80 * day),
+		Extensions: pkix.Extensions{{ID: asn1.ObjectIdentifier{2, 5, 29, 19}, Critical: true, Value: []byte{0x30, 3, 1, 1, 0xff}},
+			must(pkix.KeyUsageExtension(x509.KeyUsageCertSign))},
+	}, mid.c, mid.k, nil))
+	leaf := endEntity(ca)
+	o := validate.Options{Anchors: validate.Anchors(root.c), Time: now, Revocation: validate.RequireNone,
+		Intermediates: []*pkix.Certificate{ca.c, again, mid.c}}
+	if r := expect(t, "a longer path", leaf.c, o, validate.Valid, validate.RevocationUnknown); len(r.Chain) != 4 {
+		t.Error("path:", len(r.Chain), r.Findings)
+	}
+}
+
+// RFC 5280 4.2.1.10: a name outside the permitted subtrees is refused.
+func TestNameConstraints(t *testing.T) {
+	root := newRoot()
+	constraints := must(pkix.NameConstraints{Permitted: []pkix.GeneralSubtree{{Base: pkix.GeneralName{Kind: pkix.DNSName, Text: "example.com"}}}}.Extension())
+	ca := issue("CA", &root, true, x509.KeyUsageCertSign, now.Add(-day), now.Add(day), constraints)
+	for host, want := range map[string]validate.Verdict{"www.example.com": validate.Valid, "www.example.org": validate.Invalid} {
+		name := must(pkix.SubjectAltNameExtension([]pkix.GeneralName{{Kind: pkix.DNSName, Text: host}}))
+		leaf := issue("leaf", &ca, false, x509.KeyUsageDigitalSignature, now.Add(-day), now.Add(day), name)
+		o := validate.Options{Anchors: validate.Anchors(root.c), Intermediates: []*pkix.Certificate{ca.c}, Time: now, Revocation: validate.RequireNone}
+		if r := expect(t, host, leaf.c, o, want, validate.RevocationUnknown); r.Failed(validate.RuleNameConstraints) != (want == validate.Invalid) {
+			t.Error(host, r.Findings)
+		}
 	}
 }

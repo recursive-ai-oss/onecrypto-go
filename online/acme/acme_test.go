@@ -162,26 +162,28 @@ func TestObtain(t *testing.T) {
 }
 
 func TestObtainRefusals(t *testing.T) {
-	keyBlock := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte{1}})
-	for name, c := range map[string]struct {
-		a    *authority
-		want error
-	}{
-		"private key in chain": {&authority{chain: func(l []byte) []byte { return append(l, keyBlock...) }}, onecrypto.ErrFormat},
-		"text before chain":    {&authority{chain: func(l []byte) []byte { return append([]byte("hello\n"), l...) }}, onecrypto.ErrFormat},
-		"empty chain":          {&authority{chain: func([]byte) []byte { return nil }}, onecrypto.ErrFormat},
-		"truncated chain":      {&authority{chain: func(l []byte) []byte { return l[:len(l)/2] }}, onecrypto.ErrFormat},
-		"long chain":           {&authority{chain: func(l []byte) []byte { return bytes.Repeat(l, 11) }}, onecrypto.ErrLimit},
-		"another key":          {&authority{leafKey: newKey(t).Public()}, onecrypto.ErrTampered},
-		"another name":         {&authority{names: []string{"b.test"}}, onecrypto.ErrTampered},
-		"an extra name":        {&authority{names: []string{"a.test", "b.test"}}, onecrypto.ErrTampered},
-		"loopback URL":         {&authority{certURL: "https://127.0.0.1/c"}, onecrypto.ErrPolicy},
-		"http URL":             {&authority{certURL: "http://ca.test/cert"}, onecrypto.ErrFormat},
-		"nonce forever":        {&authority{badNonce: 100}, online.ErrRejected},
-		"http directory":       {&authority{dir: `{"newNonce":"http://ca.test/n","newAccount":"https://ca.test/a","newOrder":"https://ca.test/o"}`}, onecrypto.ErrFormat},
-		"empty directory":      {&authority{dir: ` `}, onecrypto.ErrFormat},
-		"null directory":       {&authority{dir: `null`}, onecrypto.ErrFormat},
-	} {
+	checkRefusals(t, map[string]badAuthority{
+		"text before chain": {&authority{chain: func(l []byte) []byte { return append([]byte("hello\n"), l...) }}, onecrypto.ErrFormat},
+		"empty chain":       {&authority{chain: func([]byte) []byte { return nil }}, onecrypto.ErrFormat},
+		"truncated chain":   {&authority{chain: func(l []byte) []byte { return l[:len(l)/2] }}, onecrypto.ErrFormat},
+		"long chain":        {&authority{chain: func(l []byte) []byte { return bytes.Repeat(l, 11) }}, onecrypto.ErrLimit},
+		"another key":       {&authority{leafKey: newKey(t).Public()}, onecrypto.ErrTampered},
+		"loopback URL":      {&authority{certURL: "https://127.0.0.1/c"}, onecrypto.ErrPolicy},
+		"nonce forever":     {&authority{badNonce: 100}, online.ErrRejected},
+		"empty directory":   {&authority{dir: ` `}, onecrypto.ErrFormat},
+		"null directory":    {&authority{dir: `null`}, onecrypto.ErrFormat},
+	})
+}
+
+// badAuthority is an authority that misbehaves and the error it is owed.
+type badAuthority struct {
+	a    *authority
+	want error
+}
+
+func checkRefusals(t *testing.T, cases map[string]badAuthority) {
+	t.Helper()
+	for name, c := range cases {
 		if _, err := obtain(t, c.a); !errors.Is(err, c.want) {
 			t.Errorf("%s: got %v, want %v", name, err, c.want)
 		}

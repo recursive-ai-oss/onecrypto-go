@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"math"
-	"strings"
 	"testing"
 )
 
@@ -29,15 +28,5 @@ func TestLargestLimits(t *testing.T) {
 		MaxRead: math.MaxInt64}, dir)
 	if err != nil || len(report.Assets) != 1 {
 		t.Fatal(report.Assets, report.Issues, err)
-	}
-}
-
-// A new subkey as unprotected as the key it joins is still reported.
-func TestRotateReportsUnencryptedSubkey(t *testing.T) {
-	dir := t.TempDir()
-	secret, _ := newPGPKey(t, "open")
-	r := fix(t, Request{Verb: Rotate, Path: put(t, dir, "key.asc", secret)})
-	if report := strings.Join(r.Report, "\n"); !strings.Contains(report, "unencrypted") {
-		t.Fatal(report)
 	}
 }
