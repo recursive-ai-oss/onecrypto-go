@@ -179,8 +179,13 @@ type VerifyOptions struct {
 // which the caller vouches for: no path is built. The error is nil only when
 // an authorised responder's current answer is that the certificate is good.
 // Otherwise the returned status is revoked or unknown and the error says why;
-// an unknown status must never be taken for good. The error for an unknown
-// status matches validate.ErrRevocationUnknown.
+// an unknown status must never be taken for good.
+//
+// A response about the certificate whose signature does not verify under a
+// responder otherwise entitled to answer, forged or damaged, is an error
+// matching onecrypto.ErrTampered, with an unknown status. Any other unknown
+// status, such as that of a stale response or of one about another
+// certificate, is an error matching validate.ErrRevocationUnknown.
 //
 // A good answer with Revocation.ResponderUnchecked set comes from a delegated
 // responder whose own revocation status nothing showed. It is given only when
@@ -231,6 +236,9 @@ func Verify(response []byte, cert, issuer *pkix.Certificate, o *VerifyOptions) (
 		return result, nil
 	case validate.RevocationRevoked:
 		return result, errs.New(errs.ErrPolicy, "ocsp: the certificate is revoked")
+	}
+	if result.BadSignature {
+		return result, errs.New(errs.ErrTampered, "ocsp: the signature of the response does not verify")
 	}
 	return result, errs.New(validate.ErrRevocationUnknown, "ocsp: the status of the certificate is not established")
 }

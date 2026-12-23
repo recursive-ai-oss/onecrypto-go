@@ -479,6 +479,11 @@ type Revocation struct {
 	// own revocation status nothing showed (RFC 6960 4.2.2.2.1 leaves that to
 	// local policy).
 	ResponderUnchecked bool
+	// BadSignature means the status is unknown and the response given to
+	// [CheckOCSP] carries a signature that does not verify under a responder
+	// otherwise entitled to answer. Only CheckOCSP sets it: in path validation
+	// such a response is no evidence.
+	BadSignature bool
 	// compromised means a revocation found names a compromise.
 	compromised bool
 }

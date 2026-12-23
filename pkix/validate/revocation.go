@@ -373,6 +373,9 @@ type evidence struct {
 	// revocation is judged against the time it signed, so none is set aside.
 	signer      bool
 	compromised bool
+	// forged means a response about the certificate has a signature that does
+	// not verify under a responder entitled to answer.
+	forged bool
 	// Data was supplied and not read: see Revocation.
 	unread  string
 	limited bool
@@ -1118,6 +1121,7 @@ func (e *engine) fromOCSP(v *evidence, used *[2]int, n, issuer, anchor *node, de
 				case signer.disqualified != "":
 					reject("an OCSP response was not used: " + signer.disqualified)
 				default:
+					v.forged = v.forged || signer.forged
 					v.note("an OCSP response was not used: no authorised responder verifies it")
 				}
 				continue
@@ -1218,6 +1222,9 @@ type responderResult struct {
 	// unread says why a response that may well be genuine could not be
 	// checked, and disqualified why its genuine signer may not be relied on.
 	unread, disqualified string
+	// forged means the signature is wrong under the key of one entitled to
+	// answer, as distinct from one that could not be checked.
+	forged bool
 	// self means the responder is the certificate asked about, and unchecked
 	// that its own status is not known.
 	self, unchecked bool
@@ -1236,13 +1243,21 @@ const maxResponders = 8
 func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, anchor *node, depth int) responderResult {
 	id := "ocsp" + e.memo.digest(crypto.SHA256, r.Raw)
 	unread := ""
+	// wrong says that the signature verify last tried could be checked and did
+	// not hold; forged, that this happened under a key entitled to answer.
+	wrong, forged := false, false
 	verify := func(key pkix.PublicKeyInfo) bool {
 		res := e.verify(id, key, r.SignatureAlgorithm, r.RawTBS, r.Signature, e.o.DataTime)
-		unread = cmp.Or(unread, unchecked(res))
+		why := unchecked(res)
+		unread = cmp.Or(unread, why)
+		wrong = res.err != nil && why == ""
 		return res.err == nil
 	}
-	if e.memo.namesResponder(r, issuer.name, issuer.key) && verify(issuer.key) {
-		return responderResult{ok: true}
+	if e.memo.namesResponder(r, issuer.name, issuer.key) {
+		if verify(issuer.key) {
+			return responderResult{ok: true}
+		}
+		forged = wrong
 	}
 	// A responder must have been valid when it signed; where only what is true
 	// now is asked, it must still be.
@@ -1256,10 +1271,14 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 	late := func(c *pkix.Certificate) bool { return !e.o.PastTime && !e.inTime(c, e.o.Time) }
 	disqualified := ""
 	for _, t := range e.o.TrustedResponders {
-		if t != nil && e.memo.namesResponder(r, t.Subject, t.PublicKey) && verify(t.PublicKey) {
-			if valid(t) {
-				return responderResult{ok: true, responder: t, late: late(t), self: e.node(t).identity == n.identity}
-			}
+		if t == nil || !e.memo.namesResponder(r, t.Subject, t.PublicKey) {
+			continue
+		}
+		if !verify(t.PublicKey) {
+			forged = forged || wrong && valid(t)
+		} else if valid(t) {
+			return responderResult{ok: true, responder: t, late: late(t), self: e.node(t).identity == n.identity}
+		} else {
 			disqualified = untimely
 		}
 	}
@@ -1308,7 +1327,11 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 			break
 		}
 		tried++
-		if !info.has(1) && !info.has(2) || !verify(s.key) {
+		if !info.has(1) && !info.has(2) {
+			continue
+		}
+		if !verify(s.key) {
+			forged = forged || wrong && valid(c)
 			continue
 		}
 		if !valid(c) {
@@ -1350,7 +1373,7 @@ func (e *engine) ocspSigner(v *evidence, r *pkix.OCSPBasicResponse, n, issuer, a
 		}
 		return result
 	}
-	return responderResult{unread: unread, disqualified: disqualified}
+	return responderResult{unread: unread, disqualified: disqualified, forged: forged}
 }
 
 // CheckOCSP says what a response tells about cert, issued by issuer, judging
@@ -1392,5 +1415,6 @@ func CheckOCSP(response *pkix.OCSPBasicResponse, cert, issuer *pkix.Certificate,
 	if result.ResponderUnchecked && opts.Revocation != RequireNone {
 		result.Status = RevocationUnknown
 	}
+	result.BadSignature = v.forged && result.Status == RevocationUnknown
 	return result, nil
 }

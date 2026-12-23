@@ -229,7 +229,8 @@ func (k *Keybox) Certificates(l Limits) (openpgp.Keyring, error) {
 }
 
 // WriteTo writes the keybox. A parsed one that was not changed is written back
-// byte for byte.
+// byte for byte. Blobs are written as they were read: [Keybox.Add] writes no
+// secret key data, but whatever a parsed file held is written again.
 func (k *Keybox) WriteTo(w io.Writer) (int64, error) {
 	b := append([]byte(nil), k.header...)
 	if k.header == nil {

@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"recursiveai.org/go/onecrypto/ades"
+	"recursiveai.org/go/onecrypto/pkix/validate"
 )
 
 // VerifyOptions holds what to trust and what to require. The zero value trusts
@@ -42,7 +43,10 @@ type Signature struct {
 	LaterRevisions bool
 	// Changes lists what was changed after the signed revision.
 	Changes []Change
-	// DisallowedChanges is set when one of the changes is not permitted.
+	// DisallowedChanges is set when one of the changes is not permitted. A
+	// visible signature added later whose revocation status is all that is not
+	// known is listed as not allowed without setting it: nothing is known to be
+	// forbidden, and the error matches validate.ErrRevocationUnknown.
 	DisallowedChanges bool
 }
 
@@ -95,7 +99,10 @@ func (r *Result) Report() ([]byte, error) {
 //
 // The error is nil only when there is at least one signature and each entry is
 // valid. A file without a signature, even one with document time-stamps, is
-// [ErrNoSignatures]. The result is returned with the error whenever the file
+// [ErrNoSignatures]. The error of the file and that of a signature match
+// validate.ErrRevocationUnknown only when a revocation status is all that is
+// missing: any other fault, such as a change that is not permitted, takes its
+// place. The result is returned with the error whenever the file
 // could be read.
 //
 // ctx stops the work between its steps, with the error of ctx and no result.
@@ -128,13 +135,20 @@ func (v *verification) verdict() error {
 	if !v.result.signed() {
 		return ErrNoSignatures
 	}
+	// The first error, except that one which only misses a revocation status
+	// gives way to any other.
+	var kept error
 	for _, s := range v.result.Signatures {
-		if !s.Valid() {
-			return s.Err
+		if !s.Valid() && (kept == nil || unchecked(kept) && !unchecked(s.Err)) {
+			kept = s.Err
 		}
 	}
-	return nil
+	return kept
 }
+
+// unchecked reports whether err says that a revocation status is all that is
+// missing.
+func unchecked(err error) bool { return errors.Is(err, validate.ErrRevocationUnknown) }
 
 // judged returns the signatures whose layout can be relied on, as package ades
 // takes them, and their positions.
@@ -200,7 +214,8 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 
 	// Later signatures first: what an earlier one permits depends on them.
 	// From signature dictionary to the field it was verified in.
-	passed := map[int]int{}
+	// unknown is the same for those that only miss a revocation status.
+	passed, unknown := map[int]int{}, map[int]int{}
 	for i := len(r.fields) - 1; i >= 0; i-- {
 		f, s := r.fields[i], v.result.Signatures[i]
 		if f.Err != nil {
@@ -214,18 +229,22 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 			if o.SkipChangeAnalysis {
 				s.fail(i, ades.Indeterminate, ades.SigConstraintsFailure, fmt.Errorf("%w: later revisions were not analysed", ErrModified))
 			} else {
-				refused, err := r.changes(o.ChangeOptions, f, s, passed)
+				refused, pending, err := r.changes(o.ChangeOptions, f, s, passed, unknown)
 				if err != nil {
 					return nil, err
 				}
 				if refused != nil {
 					s.DisallowedChanges = true
 					s.fail(i, ades.Indeterminate, ades.SigConstraintsFailure, fmt.Errorf("%w: %s", ErrModified, refused.Description))
+				} else if pending != nil {
+					s.fail(i, ades.Indeterminate, ades.RevocationDataNotYetObtained, fmt.Errorf("%w: %s", validate.ErrRevocationUnknown, pending.Description))
 				}
 			}
 		}
 		if s.Valid() {
 			passed[f.object] = f.widget
+		} else if unchecked(s.Err) {
+			unknown[f.object] = f.widget
 		}
 	}
 	if b.err != nil {
@@ -235,9 +254,10 @@ func verify(b *budget, file []byte, opts *VerifyOptions) (*verification, error) 
 }
 
 // fail records that the signature did not pass. A verdict already against it is
-// kept.
+// kept, unless all it says is that a revocation status is missing and err says
+// more.
 func (s *Signature) fail(i int, indication ades.Indication, sub ades.SubIndication, err error) {
-	if s.Err != nil {
+	if s.Err != nil && (!unchecked(s.Err) || unchecked(err)) {
 		return
 	}
 	// The qualification was for a signature that passed.
@@ -252,23 +272,32 @@ func blank(b []byte) bool {
 	return len(bytes.TrimLeft(b, "\r\n \t\x00\f")) == 0
 }
 
-// changes fills in what was changed after the revision of f, and returns the
-// first change the signature does not permit.
-func (r *reader) changes(opts ChangeOptions, f *Field, s *Signature, passed map[int]int) (*Change, error) {
+// changes fills in what was changed after the revision of f. It returns the
+// first change the signature does not permit, and the first one that waits for
+// the revocation status of a visible signature it adds.
+func (r *reader) changes(opts ChangeOptions, f *Field, s *Signature, passed, unknown map[int]int) (refused, pending *Change, err error) {
 	changes, refused, err := analyse(r.budget, opts, r.file, f.signed, r.doc, r.form(f.signed))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, c := range changes {
 		if c.needs != 0 && c.Allowed && (c.field == 0 || passed[c.needs] != c.field) {
 			c.Allowed = false
-			c.Description = "a visible signature that does not verify was added"
-			if refused == nil {
-				x := c
-				refused = &x
+			if c.field != 0 && unknown[c.needs] == c.field {
+				c.Description = "a visible signature whose revocation status is not known was added"
+				if pending == nil {
+					x := c
+					pending = &x
+				}
+			} else {
+				c.Description = "a visible signature that does not verify was added"
+				if refused == nil {
+					x := c
+					refused = &x
+				}
 			}
 		}
 		s.Changes = append(s.Changes, c)
 	}
-	return refused, nil
+	return refused, pending, nil
 }
