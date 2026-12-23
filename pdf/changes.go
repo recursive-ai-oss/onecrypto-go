@@ -65,24 +65,28 @@ type Change struct {
 // ChangeOptions says which changes made after signing are accepted beyond the
 // ones that cannot alter what a page shows and the signatures of signers the
 // caller trusts. The zero value accepts none. Whatever it accepts is still
-// listed in [Signature.Changes].
-//
-// An option cannot accept what onepdf, whose comparison applies as well,
-// refuses: among it a changed value of a field that was already filled in, a
-// ticked check box or radio button, and annotations that show anything.
+// listed in [Signature.Changes]. A change must also pass the comparison of
+// onepdf, which refuses some that ISO 32000-2 permits; the options say which.
 type ChangeOptions struct {
-	// AllowFormFilling accepts values, with their appearances, for text and
-	// list fields that were empty and showed nothing when signed, where the
-	// document's certification and field locks permit filling in (ISO 32000-2
-	// Table 257 and 12.7.5.5). The appearance that comes with a value is not
+	// AllowFormFilling accepts one thing today: a value, with its appearance,
+	// put into a text or list field that was empty and showed nothing when
+	// signed, where the document's certification and field locks permit
+	// filling in (ISO 32000-2 Table 257 and 12.7.5.5). The appearance is not
 	// held against the value: it can show anything inside the field's
-	// rectangle. A change of appearance without a change of value, and any
-	// change to a read-only field, a push button or an unsigned signature
-	// field, stays refused.
+	// rectangle.
+	//
+	// Still refused, although filling in a form may include them: a new value
+	// for a field that already had one, and ticking a check box or choosing a
+	// radio button. Refused as well: a change of appearance without a change
+	// of value, and any change to a read-only field, a push button or an
+	// unsigned signature field.
 	AllowFormFilling bool
-	// AllowAnnotations accepts annotations that show nothing, such as links
-	// without a border, added after a certification of level 3, which permits
-	// them.
+	// AllowAnnotations accepts one thing today: annotations that show
+	// nothing, such as links without a border, added after a certification of
+	// level 3.
+	//
+	// Still refused, although level 3 permits them: every annotation that
+	// shows something, such as a note, highlight or stamp.
 	AllowAnnotations bool
 	// MaxSteps bounds the work of one call, counted in elements visited: array
 	// and dictionary entries, as often as they are read. Zero means 1<<26. A
