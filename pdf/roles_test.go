@@ -69,12 +69,12 @@ func TestFilledValueTypes(t *testing.T) {
 	}
 }
 
-// Only text and list fields are filled in: not a button, and not an annotation
-// that the form also lists.
+// Only a widget is filled in, not an annotation that the form also lists; and a
+// button is not filled in without the option for unchecked content.
 func TestFilledKinds(t *testing.T) {
 	p := newParty(t)
 	fill := pdf.ChangeOptions{AllowFormFilling: true}
-	for _, kind := range []string{"/Subtype /Widget /FT /Btn", "/Subtype /FreeText /FT /Tx"} {
+	for kind, why := range map[string]string{"/Subtype /Widget /FT /Btn": "check box or radio button", "/Subtype /FreeText /FT /Tx": "may not be filled"} {
 		field := func(more, ap string) string {
 			return "<< /Type /Annot " + kind + " /T (amount) /Rect [72 700 400 750] " + more + " /AP << /N " + ap + " >> >>"
 		}
@@ -85,7 +85,7 @@ func TestFilledKinds(t *testing.T) {
 			field("", "5 0 R"),
 			stream("/Type /XObject /Subtype /Form /BBox [0 0 328 50]", "")), ades.LevelB, nil)
 		file := update(signed, "", map[int]string{4: field("/V /Yes", "90 0 R"), 90: appearanceOf("Pay 999")})
-		refused(t, p, file, "may not be filled", fill)
+		refused(t, p, file, why, fill)
 	}
 }
 

@@ -62,6 +62,9 @@ func (r *reader) compare(o *VerifyOptions, inner *ades.PAdESResult) (*sign.Repor
 		sign.WithKeyUsageRequired(false),
 		sign.WithChangeAnalysis(!o.SkipChangeAnalysis),
 	}
+	if o.AllowUncheckedVisibleContent {
+		options = append(options, sign.WithUncheckedContentAllowed())
+	}
 	if at := o.Time; !at.IsZero() {
 		options = append(options, sign.WithClock(func() time.Time { return at }))
 	}
@@ -84,13 +87,46 @@ func (r *reader) judgeLater(s *Signature, i int, f *Field, report *sign.Report) 
 			continue
 		}
 		found = true
-		why, listed := "", 0
+		// What the comparison of this package says of each object.
+		own, forbidden := map[int][]int{}, map[int]bool{}
+		for i, c := range s.Changes {
+			own[c.Object] = append(own[c.Object], i)
+			if !c.Allowed && !c.Unchecked {
+				forbidden[c.Object] = true
+			}
+		}
+		why, listed, added := "", 0, 0
 		for _, c := range v.Changes {
 			if c.Allowed && !c.Unchecked {
 				continue
 			}
 			if !r.step() {
 				return
+			}
+			// What cannot be checked is marked so on what is listed already,
+			// except where this package refuses the object outright.
+			marked := false
+			if c.Unchecked && c.Object != 0 && !forbidden[c.Object] {
+				for _, i := range own[c.Object] {
+					x := &s.Changes[i]
+					x.Visible, x.Unchecked, x.Allowed, marked = true, true, x.Allowed && c.Allowed, true
+				}
+			}
+			change := Change{
+				Object: c.Object, Kind: kindOf(c.Category), Allowed: c.Allowed, Visible: c.Unchecked,
+				Unchecked: c.Unchecked && !forbidden[c.Object], Description: c.Description,
+			}
+			if c.Allowed {
+				// Accepted on request, and so it has to be listed.
+				if !marked && !forbidden[c.Object] {
+					if added == maxChanges {
+						why, listed = "there are more changes than can be listed", listed+1
+						break
+					}
+					added++
+					s.Changes = append(s.Changes, change)
+				}
+				continue
 			}
 			if why == "" {
 				why = c.Description
@@ -99,9 +135,7 @@ func (r *reader) judgeLater(s *Signature, i int, f *Field, report *sign.Report) 
 				break
 			}
 			listed++
-			s.Changes = append(s.Changes, Change{
-				Object: c.Object, Kind: kindOf(c.Category), Visible: c.Unchecked, Description: c.Description,
-			})
+			s.Changes = append(s.Changes, change)
 		}
 		covered := v.Coverage == sign.CoverageWholeDocument || v.Coverage == sign.CoverageAllowedChanges
 		if covered && listed == 0 {

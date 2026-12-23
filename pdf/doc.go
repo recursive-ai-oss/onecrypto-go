@@ -18,9 +18,9 @@
 // Later changes are judged strictly, twice: by this package and by onepdf
 // (package sign). A change is accepted only when both accept it. Anything that
 // can alter what a page shows makes the earlier signature not valid, so that a
-// caller who reads only the error is protected, with two exceptions: a later
-// signature of a signer the caller trusts, and filling in a form where the
-// caller asks for it. Accepted are:
+// caller who reads only the error is protected, with these exceptions: a later
+// signature of a signer the caller trusts, filling in a form where the caller
+// asks for it, and what the caller accepts unchecked. Accepted are:
 //
 //   - a document security store, document metadata, information and
 //     extensions;
@@ -47,10 +47,20 @@
 // A field whose /Parent is not the field it is listed under is not filled in.
 //
 // [ChangeOptions.AllowFormFilling] adds values for form fields that were empty,
-// and [ChangeOptions.AllowAnnotations] annotations that show nothing on a
-// document certified with level 3. The security store, metadata, information
-// and field appearances may change only in objects that nothing else in the
-// file refers to.
+// and [ChangeOptions.AllowAnnotations] links that show nothing on a document
+// certified with level 3; such a link may lead to any web or mail address and
+// is listed as added. In the file as it ends up, an annotation that was there
+// may differ only in its dates and name, and may not be deleted; a change that
+// a later revision undoes is accepted. The security store, metadata, information and field
+// appearances may change only in objects that nothing else in the file refers
+// to.
+//
+// Some changes the document permits are refused because what they show couldn't
+// be checked: a ticked box or chosen radio button, a new value for a field that
+// already had one, an added note or highlight. They are listed with
+// [Change.Unchecked] set. [ChangeOptions.AllowUncheckedVisibleContent] accepts
+// them, together with the option for their kind; use it only when a person is
+// shown the list of changes.
 //
 // The work of one call is bounded ([ChangeOptions.MaxSteps]) and stops with
 // the context.
