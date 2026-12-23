@@ -314,16 +314,17 @@ type VerifyOptions struct {
 	// when a work limit stopped the reading of revocation data. It does not
 	// cover data the caller supplied that could not be read: that may revoke.
 	//
-	// Data a signature carries that cannot be parsed, or is over a bound on
-	// what is taken from a signature, proves nothing: whoever wrote it could
-	// have left it out. It makes revocation unknown, whatever other data shows,
-	// and it is not signed: anyone who can change the file can add it without
-	// breaking the signature. Without this option the signature is then
-	// Indeterminate and its time-stamps prove nothing; with it, the signature
-	// passes although not all revocation data was read. A list or response that
-	// is parsed and then passed over by path validation, such as a list with a
-	// critical extension that is not processed, fails whoever supplied it (see
-	// validate.Revocation.Unread).
+	// Data a signature carries that cannot be parsed, or is over a bound on what
+	// is taken from a signature, proves nothing: whoever wrote it could have left
+	// it out. It makes revocation unknown, whatever other data shows, and it is
+	// not signed: anyone who can change the file can add it without breaking the
+	// signature. Without this option the signature is then Indeterminate and its
+	// time-stamps prove nothing; with it, the signature passes although not all
+	// revocation data was read. A list or response that cannot be processed, such
+	// as one with a critical extension or a signature algorithm that is not
+	// supported, fails whoever supplied it (see validate.Revocation.Unread). One
+	// that nobody entitled to answer signed, or that is not current, is no
+	// evidence.
 	AllowUnknownRevocation bool
 	// Policy judges algorithms and keys. Nil means policy.Standard.
 	Policy *policy.Policy

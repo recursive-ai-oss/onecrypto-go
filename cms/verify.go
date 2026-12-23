@@ -52,13 +52,14 @@ type VerifyOptions struct {
 	// settle a status that Revocation requires. The result still says
 	// RevocationUnknown.
 	//
-	// It does not cover data the caller supplied that could not be read: that
-	// may revoke. Data the message carries that cannot be parsed is left out,
-	// as if the message held none: whoever wrote it could have left it out, so
-	// it proves nothing, and the status is whatever the other data shows,
-	// unknown without any. A list or response that is parsed and then passed
-	// over by path validation, such as a list with a critical extension that is
-	// not processed, fails whoever supplied it (see validate.Revocation.Unread).
+	// It does not cover data the caller supplied that could not be read: that may
+	// revoke. Data the message carries that cannot be parsed is left out, as if
+	// the message held none: whoever wrote it could have left it out, so it proves
+	// nothing, and the status is whatever the other data shows, unknown without
+	// any. A list or response that cannot be processed, such as one with a
+	// critical extension or a signature algorithm that is not supported, fails
+	// whoever supplied it (see validate.Revocation.Unread). One that nobody
+	// entitled to answer signed, or that is not current, is no evidence.
 	AllowUnknownRevocation bool
 	// PathLimits bounds the work of path validation; zero fields mean the
 	// defaults of validate.Limits. MaxSignatures and MaxSearchSteps are also
