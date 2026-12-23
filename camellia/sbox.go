@@ -1,101 +1,165 @@
 package camellia
 
 // The S-box SBOX1 of RFC 3713 2.4.1 is computed, not looked up, so that no
-// memory address depends on the data. SBOX1 is affine-equivalent to inversion
-// in GF(2^8):
+// memory address depends on the data.
 //
-//	SBOX1[x] = N(inv(M x ^ a)) ^ b
-//
-// with M and N linear over GF(2). Inversion is done in the tower of fields
-// GF(2^2) = GF(2)[u]/(u^2+u+1), GF(2^4) = GF(2^2)[v]/(v^2+v+u) and
-// GF(2^8) = GF(2^4)[w]/(w^2+w+0b1000). The maps M and N and the constants
-// were solved for from the table in the RFC; the tests compare all 256 values
-// with it.
-//
-// The computation is bitsliced over the eight bytes of a 64-bit word: plane i
-// holds bit i of every byte, at the bottom of its byte.
+// SBOX1 is affine-equivalent to inversion in GF(2^8), and therefore to the
+// S-box of AES: SBOX1[x] = G(AES[H x ^ c]) ^ d for linear maps G and H. The
+// circuit below is the one for the AES S-box of J. Boyar and R. Peralta, "A
+// depth-16 circuit for the AES S-box" (2011, https://eprint.iacr.org/2011/332),
+// with its nonlinear middle kept and its two linear layers solved for anew so
+// that they take in H and G. The tests compare all 256 values with the table in
+// the RFC.
 
+// sboxCircuit applies SBOX1 bitsliced: x0 holds bit 0 of each input, x7 bit 7,
+// and the results likewise. Every bit position is computed independently of the
+// others, so the caller chooses what the positions mean.
+func sboxCircuit(x0, x1, x2, x3, x4, x5, x6, x7 uint64) (o0, o1, o2, o3, o4, o5, o6, o7 uint64) {
+	a0 := x0 ^ x1
+	a1 := x3 ^ x6
+	a2 := x2 ^ x3
+	a3 := x1 ^ x4
+	a4 := a0 ^ a1
+	a5 := x0 ^ x7
+	a6 := a2 ^ a3
+	a7 := a1 ^ a5
+	a8 := a3 ^ a7
+	a9 := x5 ^ a8
+	a10 := a6 ^ a9
+	a11 := a4 ^ a10
+	a12 := x2 ^ a8
+	a13 := a0 ^ a12
+	a14 := x1 ^ a12
+	a15 := a5 ^ a14
+	a16 := a3 ^ a14
+	a17 := a4 ^ a13
+	a18 := a8 ^ a15
+	a19 := a6 ^ a13
+	a20 := a11 ^ a19
+
+	y1 := a10
+	y2 := ^a8
+	y3 := a5
+	y4 := a15
+	y5 := ^a7
+	y6 := a11
+	y7 := ^a9
+	y8 := ^a1
+	y9 := ^a18
+	y10 := a4
+	y11 := ^a17
+	y12 := a14
+	y13 := a3
+	y14 := a16
+	y15 := a19
+	y16 := ^a6
+	y17 := ^a13
+	y18 := x5
+	y19 := ^a0
+	y20 := x4
+	y21 := ^a2
+	w := a20
+
+	t2 := y12 & y15
+	t3 := y3 & y6
+	t4 := t3 ^ t2
+	t5 := y4 & w
+	t6 := t5 ^ t2
+	t7 := y13 & y16
+	t8 := y5 & y1
+	t9 := t8 ^ t7
+	t10 := y2 & y7
+	t11 := t10 ^ t7
+	t12 := y9 & y11
+	t13 := y14 & y17
+	t14 := t13 ^ t12
+	t15 := y8 & y10
+	t16 := t15 ^ t12
+	t17 := t4 ^ t14
+	t18 := t6 ^ t16
+	t19 := t9 ^ t14
+	t20 := t11 ^ t16
+	t21 := t17 ^ y20
+	t22 := t18 ^ y19
+	t23 := t19 ^ y21
+	t24 := t20 ^ y18
+	t25 := t21 ^ t22
+	t26 := t21 & t23
+	t27 := t24 ^ t26
+	t28 := t25 & t27
+	t29 := t28 ^ t22
+	t30 := t23 ^ t24
+	t31 := t22 ^ t26
+	t32 := t31 & t30
+	t33 := t32 ^ t24
+	t34 := t23 ^ t33
+	t35 := t27 ^ t33
+	t36 := t24 & t35
+	t37 := t36 ^ t34
+	t38 := t27 ^ t36
+	t39 := t29 & t38
+	t40 := t25 ^ t39
+	t41 := t40 ^ t37
+	t42 := t29 ^ t33
+	t43 := t29 ^ t40
+	t44 := t33 ^ t37
+	t45 := t42 ^ t41
+	z0 := t44 & y15
+	z1 := t37 & y6
+	z2 := t33 & w
+	z3 := t43 & y16
+	z4 := t40 & y1
+	z5 := t29 & y7
+	z6 := t42 & y11
+	z7 := t45 & y17
+	z8 := t41 & y10
+	z9 := t44 & y12
+	z10 := t37 & y3
+	z11 := t33 & y4
+	z12 := t43 & y13
+	z13 := t40 & y5
+	z14 := t29 & y2
+	z15 := t42 & y9
+	z16 := t45 & y14
+	z17 := t41 & y8
+
+	b0 := z9 ^ z15
+	b1 := z17 ^ b0
+	b2 := z13 ^ z14
+	b3 := z3 ^ z6
+	b4 := z2 ^ z8
+	b5 := b1 ^ b2
+	b6 := z10 ^ b5
+	b7 := z16 ^ b0
+	b8 := z1 ^ b4
+	b9 := z4 ^ b3
+	b10 := z10 ^ b7
+	b11 := z14 ^ z15
+	b12 := z12 ^ b11
+	b13 := z17 ^ b12
+	b14 := b2 ^ b7
+	b15 := b3 ^ b6
+	b16 := b8 ^ b9
+	b17 := z11 ^ b1
+	b18 := z7 ^ b13
+	b19 := z8 ^ b15
+	b20 := z0 ^ z6
+	b21 := b4 ^ b20
+	b22 := b10 ^ b16
+	b23 := z7 ^ b9
+	b24 := z11 ^ b14
+	b25 := z5 ^ b19
+	b26 := b8 ^ b18
+
+	return b26, ^b17, ^b25, ^b24, b22, ^b23, ^b6, b21
+}
+
+// lanes marks the lowest bit of each byte.
 const lanes = 0x0101010101010101
 
-// sbox1 applies SBOX1 to each byte of x.
+// sbox1 applies SBOX1 to each of the eight bytes of x.
 func sbox1(x uint64) uint64 {
-	x0, x1, x2, x3 := x&lanes, x>>1&lanes, x>>2&lanes, x>>3&lanes
-	x4, x5, x6, x7 := x>>4&lanes, x>>5&lanes, x>>6&lanes, x>>7&lanes
-
-	t0 := x0 ^ x1 ^ lanes
-	t1 := x4
-	t2 := x2 ^ x3 ^ lanes
-	t3 := x2 ^ x3 ^ x5 ^ lanes
-	t4 := x6 ^ lanes
-	t5 := x1 ^ x5 ^ x6 ^ x7
-	t6 := x3 ^ x4 ^ x7 ^ lanes
-	t7 := x5 ^ x6 ^ x7
-
-	r0, r1, r2, r3, r4, r5, r6, r7 := inverse(t0, t1, t2, t3, t4, t5, t6, t7)
-
-	y0 := r0 ^ r3 ^ r4 ^ r5 ^ r7
-	y1 := r1 ^ r2 ^ r3 ^ r5 ^ lanes
-	y2 := r2 ^ r4 ^ lanes
-	y3 := r1 ^ r3 ^ r4 ^ r6 ^ r7 ^ lanes
-	y4 := r0 ^ r1 ^ r3 ^ r5 ^ r7
-	y5 := r0 ^ r1 ^ r2 ^ r5 ^ r7 ^ lanes
-	y6 := r0 ^ r2 ^ r3 ^ r5 ^ r6 ^ r7 ^ lanes
-	y7 := r0 ^ r1 ^ r2 ^ r3 ^ r4 ^ r5
-
-	return y0 | y1<<1 | y2<<2 | y3<<3 | y4<<4 | y5<<5 | y6<<6 | y7<<7
-}
-
-// inverse inverts in GF(2^8), with 0 mapped to 0.
-func inverse(a0, a1, a2, a3, a4, a5, a6, a7 uint64) (r0, r1, r2, r3, r4, r5, r6, r7 uint64) {
-	// The element is h w + l with h and l in GF(2^4). Its inverse is
-	// (h e) w + (h+l) e, where e inverts the norm h^2 lambda + h l + l^2.
-	s0, s1, s2, s3 := square4(a4, a5, a6, a7)
-	s0, s1, s2, s3 = lambda4(s0, s1, s2, s3)
-	p0, p1, p2, p3 := mul4(a4, a5, a6, a7, a0, a1, a2, a3)
-	q0, q1, q2, q3 := square4(a0, a1, a2, a3)
-	e0, e1, e2, e3 := inverse4(s0^p0^q0, s1^p1^q1, s2^p2^q2, s3^p3^q3)
-	r4, r5, r6, r7 = mul4(a4, a5, a6, a7, e0, e1, e2, e3)
-	r0, r1, r2, r3 = mul4(a0^a4, a1^a5, a2^a6, a3^a7, e0, e1, e2, e3)
-	return
-}
-
-func lambda4(a0, a1, a2, a3 uint64) (r0, r1, r2, r3 uint64) {
-	return a2 ^ a3,
-		a2,
-		a1 ^ a3,
-		a0 ^ a1 ^ a2 ^ a3
-}
-
-func mul2(a0, a1, b0, b1 uint64) (r0, r1 uint64) {
-	l, h, m := a0&b0, a1&b1, (a0^a1)&(b0^b1)
-	return l ^ h, m ^ l
-}
-
-// scale2 multiplies by u.
-func scale2(a0, a1 uint64) (r0, r1 uint64) { return a1, a0 ^ a1 }
-
-// square2 squares in GF(2^2), which there is also inversion.
-func square2(a0, a1 uint64) (r0, r1 uint64) { return a0 ^ a1, a1 }
-
-func mul4(a0, a1, a2, a3, b0, b1, b2, b3 uint64) (r0, r1, r2, r3 uint64) {
-	l0, l1 := mul2(a0, a1, b0, b1)
-	h0, h1 := mul2(a2, a3, b2, b3)
-	m0, m1 := mul2(a0^a2, a1^a3, b0^b2, b1^b3)
-	h0, h1 = scale2(h0, h1)
-	return l0 ^ h0, l1 ^ h1, m0 ^ l0, m1 ^ l1
-}
-
-func square4(a0, a1, a2, a3 uint64) (r0, r1, r2, r3 uint64) {
-	return mul4(a0, a1, a2, a3, a0, a1, a2, a3)
-}
-
-func inverse4(a0, a1, a2, a3 uint64) (r0, r1, r2, r3 uint64) {
-	s0, s1 := square2(a2, a3)
-	s0, s1 = scale2(s0, s1)
-	p0, p1 := mul2(a2, a3, a0, a1)
-	q0, q1 := square2(a0, a1)
-	e0, e1 := square2(s0^p0^q0, s1^p1^q1)
-	r2, r3 = mul2(a2, a3, e0, e1)
-	r0, r1 = mul2(a0^a2, a1^a3, e0, e1)
-	return
+	y0, y1, y2, y3, y4, y5, y6, y7 := sboxCircuit(x, x>>1, x>>2, x>>3, x>>4, x>>5, x>>6, x>>7)
+	return y0&lanes | y1&lanes<<1 | y2&lanes<<2 | y3&lanes<<3 |
+		y4&lanes<<4 | y5&lanes<<5 | y6&lanes<<6 | y7&lanes<<7
 }
