@@ -28,6 +28,8 @@ func (f *fixer) resign(data []byte) error {
 	switch {
 	case bytes.HasPrefix(data, []byte("%PDF-")):
 		return f.resignPDF(data)
+	case cleartext(data) != nil:
+		return f.resignCleartext(cleartext(data))
 	case isPGPSignature(data):
 		return f.resignPGP(data)
 	}
@@ -465,7 +467,7 @@ func armorOf(data []byte) *packet.Armor {
 
 // soleArmor refuses a text file that is not one armored block with only white
 // space around it. What a fix writes replaces the whole file, so anything else
-// in it, another block or the text of a cleartext signature, would be lost.
+// in it, another block or other text, would be lost.
 func soleArmor(data []byte) error {
 	data = bytes.TrimPrefix(data, []byte("\ufeff"))
 	if binaryPGP(data) {
@@ -517,6 +519,35 @@ func (f *fixer) passphraseFunc() openpgp.PassphraseFunc {
 	return func(*openpgp.Key) ([]byte, error) { return f.q.Password, nil }
 }
 
+// pgpTrusted reads the certificates the caller vouches for, which may be none
+// only when forced.
+func (f *fixer) pgpTrusted() (openpgp.Keyring, error) {
+	var trusted openpgp.Keyring
+	for _, name := range f.q.VerifyCertificates {
+		ring, err := f.keyring(name)
+		if err != nil {
+			return nil, err
+		}
+		trusted = append(trusted, ring...)
+	}
+	if len(trusted) == 0 && f.q.Force == "" {
+		return nil, refuse(MissingInput, "no certificate to check the old signature against")
+	}
+	return trusted, nil
+}
+
+// pgpSigner reads the key that makes the new signature.
+func (f *fixer) pgpSigner() (*openpgp.Certificate, error) {
+	ring, err := f.keyring(f.q.SignerKey)
+	if err != nil {
+		return nil, err
+	}
+	if len(ring) != 1 || !ring[0].HasSecret() {
+		return nil, refuse(WrongKey, "the signer key file holds no single secret key")
+	}
+	return ring[0], nil
+}
+
 func (f *fixer) resignPGP(data []byte) error {
 	old := data
 	armored := false
@@ -544,16 +575,9 @@ func (f *fixer) resignPGP(data []byte) error {
 	if err != nil {
 		return err
 	}
-	var trusted openpgp.Keyring
-	for _, name := range f.q.VerifyCertificates {
-		ring, err := f.keyring(name)
-		if err != nil {
-			return err
-		}
-		trusted = append(trusted, ring...)
-	}
-	if len(trusted) == 0 && f.q.Force == "" {
-		return refuse(MissingInput, "no certificate to check the old signature against")
+	trusted, err := f.pgpTrusted()
+	if err != nil {
+		return err
 	}
 	// Every signature, not just one of them: a stranger's beside a trusted one
 	// would be carried along.
@@ -563,15 +587,12 @@ func (f *fixer) resignPGP(data []byte) error {
 		return err
 	}
 	f.pgpSigners(result)
-	ring, err := f.keyring(f.q.SignerKey)
+	signer, err := f.pgpSigner()
 	if err != nil {
 		return err
 	}
-	if len(ring) != 1 || !ring[0].HasSecret() {
-		return refuse(WrongKey, "the signer key file holds no single secret key")
-	}
 	var signed bytes.Buffer
-	err = openpgp.SignDetached(&signed, bytes.NewReader(content), []openpgp.Signer{{Certificate: ring[0]}},
+	err = openpgp.SignDetached(&signed, bytes.NewReader(content), []openpgp.Signer{{Certificate: signer}},
 		&openpgp.SignOptions{Time: f.q.Time, Policy: f.policy, Passphrase: f.passphraseFunc()})
 	if err != nil {
 		return failed(WrongKey, err)

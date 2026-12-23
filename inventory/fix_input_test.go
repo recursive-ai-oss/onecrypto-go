@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -416,4 +417,82 @@ func TestFixArmorAmongOtherText(t *testing.T) {
 			t.Error(name, "white space around the block: nothing written", r.Report)
 		}
 	}
+}
+
+// A cleartext signed message keeps its text octet for octet (RFC 9580 7).
+func TestReSignCleartext(t *testing.T) {
+	dir := t.TempDir()
+	secret, old := newPGPKey(t, "old")
+	_, stranger := newPGPKey(t, "stranger")
+	nextSecret, next := newPQPGPKey(t, "new")
+	sign := func(text string, by ...*openpgp.Certificate) string {
+		var signers []openpgp.Signer
+		for _, c := range by {
+			signers = append(signers, openpgp.Signer{Certificate: c})
+		}
+		var b bytes.Buffer
+		if err := openpgp.SignCleartext(&b, strings.NewReader(text), signers, &openpgp.SignOptions{Time: fixTime.AddDate(0, 0, -1)}); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	oldKey := put(t, dir, "old.asc", secret)
+	q := Request{Verb: ReSign, Time: fixTime, SignerKey: put(t, dir, "new.asc", nextSecret), VerifyCertificates: []string{oldKey}}
+	plain := sign("- dashed\nFrom here\n-----BEGIN PGP SIGNATURE-----\nlast\n\n", old)
+	bodyOf := func(m string) string {
+		_, text, _ := clearParts([]byte(m))
+		return string(text)
+	}
+	for name, m := range map[string]string{
+		"plain":    plain,
+		"crlf":     strings.ReplaceAll(plain, "\n", "\r\n"),
+		"spaces":   strings.Replace(plain, "last\n", "last \t \n", 1),
+		"unended":  strings.TrimRight(plain, "\n"),
+		"marked":   "\ufeff\n" + plain + "\n \n",
+		"empty":    sign("", old),
+		"no break": sign("one line", old),
+	} {
+		for _, replace := range []bool{false, true} {
+			c := q
+			c.Replace = replace
+			c.Path = put(t, dir, fmt.Sprint(name, replace), []byte(m))
+			r := fix(t, c)
+			out := string(readFile(t, r.Files[0]))
+			if bodyOf(out) != bodyOf(string(cleartext([]byte(m)))) {
+				t.Errorf("%s: text %q", name, out)
+			}
+			if name == "crlf" && strings.Count(out, "\n") != strings.Count(out, "\r\n") {
+				t.Errorf("%s: line ends %q", name, out)
+			}
+			for who, key := range map[string]*openpgp.Certificate{"new": next, "old": old} {
+				_, err := openpgp.VerifyCleartext(io.Discard, strings.NewReader(out), &openpgp.VerifyOptions{Signers: openpgp.Keyring{key}, Time: fixTime})
+				if want := who == "new" || !replace; (err == nil) != want {
+					t.Errorf("%s, replace %v, %s: %v", name, replace, who, err)
+				}
+			}
+		}
+	}
+	altered := strings.Replace(plain, "last", "lost", 1)
+	for name, c := range map[string]struct {
+		message string
+		want    Failure
+	}{
+		"altered":  {altered, InvalidOriginal},
+		"stranger": {sign("note\n", stranger), InvalidOriginal},
+		"beside":   {sign("note\n", old, stranger), InvalidOriginal},
+		"before":   {"A note.\n" + plain, UnsupportedInput},
+		"after":    {plain + "A note.\n", UnsupportedInput},
+		"twice":    {plain + plain, UnsupportedInput},
+		"header":   {strings.Replace(plain, "\n\n", "\nComment: x\n\n", 1), UnsupportedInput},
+	} {
+		d := q
+		d.Path = put(t, dir, name, []byte(c.message))
+		refused(t, dir, d, c.want)
+	}
+	// Force does not leave a signature that does not verify in the result.
+	forced := q
+	forced.Force, forced.Path = "approved", put(t, dir, "forced", []byte(altered))
+	refused(t, dir, forced, UnsupportedInput)
+	forced.Replace = true
+	fix(t, forced)
 }
