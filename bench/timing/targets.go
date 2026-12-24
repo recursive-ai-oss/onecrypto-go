@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/binary"
+	mathrand "math/rand/v2"
 
 	"recursiveai.org/go/onecrypto/argon2"
 	"recursiveai.org/go/onecrypto/brainpool"
@@ -70,21 +72,55 @@ func onInput(value []byte, op func(input []byte) error) func(int) sample {
 	buffer := make([]byte, len(value))
 	run := func() error { return op(buffer) }
 	return func(class int) sample {
-		input := secrets(value, class)
-		return sample{load: func() { copy(buffer, input) }, run: run}
+		input := placed(secrets(value, class))
+		return sample{load: func() { copy(buffer, *input) }, run: run}
+	}
+}
+
+// inputs are those of the target being measured. shuffle moves them between the
+// places they lie in.
+var inputs []*[]byte
+
+// placed returns an input whose place in memory shuffle may change.
+func placed(input []byte) *[]byte {
+	input = bytes.Clone(input)
+	inputs = append(inputs, &input)
+	return &input
+}
+
+// shuffle gives every input the place of another of the same length, at random.
+// How long an operation takes depends a little on where its input was copied
+// from. An input that kept its place would add the same error to each of its
+// measurements, and a million of them would show it as a difference between
+// the classes.
+func shuffle() {
+	bySize := map[int][]*[]byte{}
+	for _, p := range inputs {
+		bySize[len(*p)] = append(bySize[len(*p)], p)
+	}
+	for _, group := range bySize {
+		places, contents := make([][]byte, len(group)), make([][]byte, len(group))
+		for i, p := range group {
+			places[i], contents[i] = *p, bytes.Clone(*p)
+		}
+		for i, from := range mathrand.Perm(len(group)) {
+			copy(places[from], contents[i])
+			*group[i] = places[from]
+		}
 	}
 }
 
 // eitherInput is onInput for two classes made by the caller.
-func eitherInput(size int, input func(class int) []byte, op func([]byte) error) func(int) sample {
-	buffer := make([]byte, size)
+func eitherInput(size int, make func(class int) []byte, op func([]byte) error) func(int) sample {
+	buffer := bytes.Repeat([]byte{0}, size)
 	run := func() error { return op(buffer) }
 	return func(class int) sample {
-		data := input(class)
+		data := make(class)
 		if len(data) != size {
 			panic("input of the wrong size")
 		}
-		return sample{load: func() { copy(buffer, data) }, run: run}
+		input := placed(data)
+		return sample{load: func() { copy(buffer, *input) }, run: run}
 	}
 }
 
@@ -99,9 +135,8 @@ func freshMessage(op func(message []byte) error) sample {
 	}
 }
 
-type mismatch struct{}
-
-func (mismatch) Error() string { return "not equal" }
+// compared keeps the result of a control alive.
+var compared bool
 
 // leakyEqual stops at the first difference. It exists to be reported.
 //
@@ -119,13 +154,12 @@ func leakyEqual(a, b []byte) bool {
 // on the same inputs: equal to the reference in class 0, random in class 1.
 func controls() []target {
 	compare := func(name string, equal func(a, b []byte) bool) target {
-		return target{name: name, classes: "equal / random", want: either, build: func() func(int) sample {
+		return target{name: name, classes: "equal / random", build: func() func(int) sample {
 			reference := random(4096)
 			return onInput(reference, func(in []byte) error {
-				if equal(in, reference) {
-					return nil
-				}
-				return mismatch{}
+				// No branch on the result: it would be timed too.
+				compared = equal(in, reference)
+				return nil
 			})
 		}}
 	}
@@ -564,7 +598,11 @@ func compositeTargets() []target {
 					b = encoded()
 				}
 				key := must(composite.NewPrivateKey(c.alg, b))
-				return freshMessage(func(m []byte) error { _, err := key.Sign(nil, m, nil); return err })
+				s := freshMessage(func(m []byte) error { _, err := key.Sign(nil, m, nil); return err })
+				// As for Ed448 alone: its public key is known in both classes.
+				fill := s.load
+				s.load = func() { key.Sign(nil, nil, nil); fill() }
+				return s
 			}
 		}})
 	}
@@ -596,3 +634,7 @@ func targets() []target {
 	all = append(all, macTargets()...)
 	return append(all, messageTargets()...)
 }
+
+type mismatch struct{}
+
+func (mismatch) Error() string { return "not equal" }

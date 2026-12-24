@@ -124,6 +124,7 @@ func fill(t target) (pools [2][]sample) {
 	if size == 0 {
 		size = 64
 	}
+	inputs = nil
 	next := t.build()
 	for range size {
 		for class := range pools {
@@ -159,6 +160,7 @@ func measure(pools [2][]sample, budget time.Duration, limit int) (times [2][]flo
 	// The first batch warms up and is thrown away.
 	for warm, total := false, 0; total < limit && (!warm || time.Since(start) < budget); warm = true {
 		rand.Read(random[:])
+		shuffle()
 		runtime.GC()
 		for i := range batch {
 			r := binary.LittleEndian.Uint32(random[4*i:])
