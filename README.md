@@ -49,6 +49,8 @@ usually come from a separate package each, with different keys, errors and limit
 The main module needs only the standard library. PDF signing is a separate module that adds our PDF library, onepdf,
 and `hwkeys` adds a small module of ours for calling system libraries.
 
+Unlike our C# library, onecrypto only verifies SSH signatures made with DSA keys; it does not create them.
+
 onecrypto has not been independently audited.
 
 ## More
