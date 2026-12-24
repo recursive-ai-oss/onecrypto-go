@@ -106,6 +106,8 @@ type evidence struct {
 	// is set no certificate is reported as not revoked: what was left out may
 	// say that it is.
 	unread error
+	// read is shared by all the evidence of one call.
+	read *readings
 }
 
 type tally struct{ certs, crls, ocsps, size int }
@@ -169,7 +171,7 @@ func bothForms(field string, std []*x509.Certificate, model []*pkix.Certificate)
 // callerEvidence reads what the options bring. Anything that cannot be taken
 // in is an error: a verdict must not be reached as if it had not been given.
 func callerEvidence(o *VerifyOptions) (*evidence, error) {
-	e := &evidence{}
+	e := &evidence{read: &readings{}}
 	certificates, err := bothForms("Certificates", o.Certificates, o.PKIXCertificates)
 	if err != nil {
 		return nil, err
@@ -218,7 +220,7 @@ func (e *evidence) addCertificate(der []byte, embedded bool) (*certificate, erro
 	if n.certs >= max.certs || len(der) > max.size-n.size {
 		return nil, limited("certificate count or size")
 	}
-	c := readCertificate(der)
+	c := e.read.certificate(der)
 	if c == nil {
 		return nil, formatError("a certificate cannot be read")
 	}
@@ -239,7 +241,7 @@ func (e *evidence) addCRL(der []byte, embedded bool) error {
 	if n.crls >= max.crls || len(der) > max.size-n.size {
 		return limited("revocation list count or size")
 	}
-	list, err := pkix.ParseCRL(der, nil)
+	list, err := e.read.crl(der)
 	if err != nil {
 		return errs.Wrap(errs.ErrFormat, "ades: a revocation list cannot be read", err)
 	}
@@ -260,7 +262,7 @@ func (e *evidence) addOCSP(der []byte, embedded bool) error {
 	if n.ocsps >= max.ocsps || len(der) > max.size-n.size {
 		return limited("OCSP response count or size")
 	}
-	r, err := pkix.ParseOCSPResponse(der, nil)
+	r, err := e.read.ocsp(der)
 	if err != nil {
 		return errs.Wrap(errs.ErrFormat, "ades: an OCSP response cannot be read", err)
 	}
@@ -495,7 +497,7 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 			if r.revocation != RevocationRevoked {
 				r.revocation, r.revokedAt = RevocationRevoked, s.At
 				if r.status == ChainTrusted {
-					r.sub, r.err = revocationVerdict(report.Chain)
+					r.sub, r.err = revocationVerdict(report.Chain, v.ev.read)
 				}
 			}
 		case !m.Anchor && s.Status == validate.RevocationUnknown:
@@ -550,19 +552,19 @@ func (v *standardValidator) path(leaf *certificate, q pathQuery) pathResult {
 	// at, so it gives the sub-indication. The error still names the other fault.
 	if r.status != ChainTrusted && r.sub != NoCertificateChainFound && r.revocation == RevocationRevoked {
 		// The error stays that of validation, which names the other fault.
-		r.sub, _ = revocationVerdict(report.Chain)
+		r.sub, _ = revocationVerdict(report.Chain, v.ev.read)
 	}
 	return r
 }
 
 // revocationVerdict is the sub-indication and error for a path on which a
 // certificate is revoked (EN 319 102-1 section 5.2.6.4 step 2).
-func revocationVerdict(chain []validate.Certificate) (SubIndication, error) {
+func revocationVerdict(chain []validate.Certificate, read *readings) (SubIndication, error) {
 	revoked := refused("a certificate of the path is revoked")
 	if chain[0].Revocation.Status != validate.RevocationRevoked {
 		return RevokedCANoProof, revoked
 	}
-	held, next := onHold(chain[0])
+	held, next := onHold(chain[0], read)
 	if !held {
 		return RevokedNoProof, revoked
 	}
@@ -571,7 +573,7 @@ func revocationVerdict(chain []validate.Certificate) (SubIndication, error) {
 		if m.Revocation.Status != validate.RevocationRevoked {
 			continue
 		}
-		if held, _ := onHold(m); !held {
+		if held, _ := onHold(m, read); !held {
 			return RevokedCANoProof, revoked
 		}
 	}
@@ -586,7 +588,7 @@ func revocationVerdict(chain []validate.Certificate) (SubIndication, error) {
 // onHold reports whether the certificate is on hold and nothing shows it
 // revoked for good, and when the data saying so is next updated, zero when it
 // does not say.
-func onHold(m validate.Certificate) (held bool, next time.Time) {
+func onHold(m validate.Certificate, read *readings) (held bool, next time.Time) {
 	s, c := m.Revocation, m.Certificate
 	if c == nil || s.Status != validate.RevocationRevoked || !s.HasReason || s.Reason != pkix.ReasonCertificateHold {
 		return false, next
@@ -599,7 +601,7 @@ func onHold(m validate.Certificate) (held bool, next time.Time) {
 	// The status carries the reason of the earliest revocation, so a hold may
 	// stand in front of a later revocation that no update lifts.
 	for _, l := range s.CRLs {
-		entry, ok := l.Lookup(c.Issuer, c.SerialNumber)
+		entry, ok := read.lookup(l, c)
 		if !ok {
 			continue
 		}

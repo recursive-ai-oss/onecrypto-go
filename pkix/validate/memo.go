@@ -19,6 +19,8 @@ type memo struct {
 	forms   map[string]nameForm
 	digests map[digestRef]string
 	oids    map[oidRef]string
+	// lists are the revocation lists already indexed.
+	lists map[*pkix.CRL]*keptIndex
 }
 
 type oidRef struct {

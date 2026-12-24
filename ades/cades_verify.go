@@ -129,7 +129,7 @@ func (d *cadesDocument) verifyIntegrity(content io.Reader, o *VerifyOptions, giv
 	// Certificates the signature itself holds in attributes may be the
 	// signer's too.
 	for _, si := range d.sd.Signers {
-		c := &cadesExam{examination: &examination{ev: &evidence{}}, si: si}
+		c := &cadesExam{examination: &examination{ev: &evidence{read: given.read}}, si: si}
 		c.collectValues()
 		for _, x := range c.ev.certs {
 			certificates = append(certificates, x.full)
