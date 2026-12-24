@@ -127,7 +127,8 @@ type KeyState struct {
 	// revocation (a compromised key, or no reason given) holds at any time.
 	Revoked bool
 	// UncheckedRevocation reports a revocation in the name of a designated
-	// revoker whose certificate was not given, so that it could be neither
+	// revoker whose certificate was not given, or who may be named by a
+	// signature left unread for a bound, so that it could be neither
 	// honoured nor dismissed. Obtain that certificate and judge again.
 	UncheckedRevocation bool
 	// Reason says why the key is not valid.

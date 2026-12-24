@@ -28,10 +28,13 @@ func binaryInput(r io.Reader) (io.Reader, error) {
 	return packet.NewArmorReader(br, nil)
 }
 
-// ReadCertificates reads every certificate of r, which is binary or one
-// armored block. The zero Limits means the defaults; the input is held in
-// memory and may not exceed MaxContentSize. Self-signatures are not checked
-// until a key is judged.
+// ReadCertificates reads every certificate of r, which is binary or armored.
+// Every public and private key block of armored input is read, with text
+// allowed around them; other blocks after the first are passed over as text is.
+// Each further key block must hold certificates. The zero Limits means the
+// defaults; the certificates are held in memory and may not exceed
+// MaxContentSize, nor armored input twice that and 1 MiB. Self-signatures are
+// not checked until a key is judged.
 //
 // Certificates of one primary key are read as one, at the place of the first,
 // and so are copies of one subkey, user ID or user attribute in a certificate:
@@ -41,11 +44,18 @@ func binaryInput(r io.Reader) (io.Reader, error) {
 // that protect the same secret differently, the first one's is kept.
 func ReadCertificates(r io.Reader, l policy.Limits) (Keyring, error) {
 	l = l.WithDefaults()
-	in, err := binaryInput(r)
-	if err != nil {
+	br := bufio.NewReader(r)
+	first, err := br.Peek(1)
+	if err != nil && err != io.EOF {
 		return nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(in, min(l.MaxContentSize, math.MaxInt64-1)+1))
+	most := min(l.MaxContentSize, math.MaxInt64-1)
+	var data []byte
+	if len(first) == 0 || first[0]&0x80 != 0 {
+		data, err = io.ReadAll(io.LimitReader(br, most+1))
+	} else {
+		data, err = keyBlocks(br, most)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +63,80 @@ func ReadCertificates(r io.Reader, l policy.Limits) (Keyring, error) {
 		return nil, limited("keyring size")
 	}
 	return certificates(data, l)
+}
+
+// keyBlocks returns the contents of the first armored block of br and of every
+// key block after it, one after another, stopping once there are more than most
+// octets. A block left unread could revoke what was read.
+func keyBlocks(br *bufio.Reader, most int64) ([]byte, error) {
+	// The armored input is bounded too: what stands around the blocks is read.
+	raw := int64(math.MaxInt64)
+	if most < (math.MaxInt64-1<<20)/2 {
+		raw = 2*most + 1<<20
+	}
+	source := &io.LimitedReader{R: br, N: raw}
+	br = bufio.NewReader(source)
+	armor, err := packet.NewArmorReader(br, nil)
+	var data []byte
+	for further := false; ; further = true {
+		var block []byte
+		if err == nil {
+			block, err = io.ReadAll(io.LimitReader(armor, most-int64(len(data))+1))
+		}
+		if source.N <= 0 {
+			return nil, limited("keyring size")
+		}
+		if err != nil {
+			return nil, err
+		}
+		// A block that starts with anything else would add to the certificate
+		// before it, in a place where it may not be looked at.
+		if further && (len(block) == 0 || !startsWithKey(block)) {
+			return nil, malformed("keyring: a key block that does not start with a key")
+		}
+		data = append(data, block...)
+		if int64(len(data)) > most {
+			return data, nil
+		}
+		for {
+			line, err := startOfLine(br)
+			if source.N <= 0 {
+				return nil, limited("keyring size")
+			}
+			if err == io.EOF {
+				return data, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			// Files put one after another may each start with a byte order mark.
+			if line = strings.TrimPrefix(line, "\ufeff"); line == armoredPublicKey || line == armoredPrivateKey {
+				armor, err = packet.NewArmorReader(armorAfter(line, br), nil)
+				if err != nil {
+					return nil, err
+				}
+				break
+			}
+		}
+	}
+}
+
+// startsWithKey reports whether the first packet of block, markers aside, is a
+// primary key.
+func startsWithKey(block []byte) bool {
+	r := packet.NewReader(bytes.NewReader(block))
+	for {
+		h, body, err := r.Next()
+		if err != nil {
+			return false
+		}
+		if h.Tag != packet.TagMarker {
+			return h.Tag == packet.TagPublicKey || h.Tag == packet.TagSecretKey
+		}
+		if _, err := io.Copy(io.Discard, body); err != nil {
+			return false
+		}
+	}
 }
 
 // ParseCertificates is ReadCertificates for data in memory.

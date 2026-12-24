@@ -4,11 +4,13 @@ package openpgp
 // reads the result again.
 
 import (
+	"bufio"
 	"bytes"
 	"crypto"
 	"crypto/rand"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
@@ -631,7 +633,8 @@ func (c *Certificate) RevocationSignature(reason RevocationReason, opts *EditOpt
 // AddRevocation applies a revocation of the certificate, binary or armored,
 // made by its primary key. It is verified first.
 func (c *Certificate) AddRevocation(revocation []byte) error {
-	in, err := binaryInput(bytes.NewReader(revocation))
+	br := bufio.NewReader(bytes.NewReader(revocation))
+	in, err := binaryInput(br)
 	if err != nil {
 		return err
 	}
@@ -639,6 +642,19 @@ func (c *Certificate) AddRevocation(revocation []byte) error {
 	list, err := v.signatures(in)
 	if err != nil {
 		return err
+	}
+	// One block is taken. A further one, left unread, could revoke too.
+	for {
+		line, err := startOfLine(br)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if blockHeader(strings.TrimPrefix(line, "\ufeff")) {
+			return malformed("revocation: more than one armored block")
+		}
 	}
 	parts, err := components(c.packets)
 	if err != nil {

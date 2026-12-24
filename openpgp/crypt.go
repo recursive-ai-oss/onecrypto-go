@@ -36,11 +36,16 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 	}
 	// Each primary key is a recipient once, judged by all the copies of its
 	// certificate, and hidden if any of them was to be.
-	hidden, err := oneEach(o.Hidden, o.Revokers, o.ClassicalOnly, to)
+	// So do the copies given to sign with.
+	own := slices.Clone(o.Sign.Revokers)
+	for _, s := range o.Signers {
+		own = append(own, s.Certificate)
+	}
+	hidden, err := oneEach(o.Hidden, o.Revokers, o.ClassicalOnly, to, own)
 	if err != nil {
 		return err
 	}
-	if to, err = oneEach(without(to, o.Hidden), o.Revokers, o.ClassicalOnly); err != nil {
+	if to, err = oneEach(without(to, o.Hidden), o.Revokers, o.ClassicalOnly, own); err != nil {
 		return err
 	}
 	// The other recipients may be the designated revokers of one.

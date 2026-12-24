@@ -227,6 +227,9 @@ type judge struct {
 	revokers Keyring
 	// designated caches what designations returns.
 	designated *[]designation
+	// unread is set when a signature that names a designated revoker was left
+	// unchecked for a bound, so that designations is not the whole list.
+	unread bool
 }
 
 // charge counts one check by signer against the budget, and reports whether it
@@ -400,7 +403,11 @@ func (j *judge) designations() []designation {
 	var out []designation
 	primary := j.cert.Primary
 	checks := 0
-	collect := func(sigs []*packet.Signature, user *UserID) {
+	known := map[string]bool{}
+	name := func(d designation) string { return string(byte(d.algorithm)) + string(d.fingerprint) }
+	// Past a bound a signature is not checked, and the list is then known to
+	// be partial: what it names may be a revoker of this certificate.
+	collect := func(sigs []*packet.Signature, user *UserID, within bool) {
 		for _, s := range sigs {
 			if s.Type != packet.SigDirectKey && (user == nil || !slices.Contains(certificationTypes, s.Type)) {
 				continue
@@ -409,27 +416,55 @@ func (j *judge) designations() []designation {
 			// Only the hashed area is signed.
 			for _, p := range s.Hashed {
 				if n := len(p.Data); p.Type == packet.SubRevocationKey && (n == 22 || n == 34) && p.Data[0]&0x80 != 0 {
-					named = append(named, designation{packet.PublicKeyAlgorithm(p.Data[1]), p.Data[2:]})
+					if d := (designation{packet.PublicKeyAlgorithm(p.Data[1]), p.Data[2:]}); !known[name(d)] {
+						named = append(named, d)
+					}
 				}
 			}
-			if named == nil || !j.selfSignature(s) || j.isJunk(s) || checks >= maxSelfChecks || len(out) >= maxDesignations || j.spent() {
+			if named == nil || !j.selfSignature(s) || j.isJunk(s) {
+				continue
+			}
+			if !within || checks >= maxSelfChecks || len(out) >= maxDesignations || j.spent() {
+				j.unread = true
 				continue
 			}
 			checks++
-			if j.check(primary, s, nil, user) == nil {
-				out = append(out, named...)
+			switch err := j.check(primary, s, nil, user); {
+			case errors.Is(err, errOverBudget):
+				j.unread = true
+			case err == nil:
+				for _, d := range named {
+					if known[name(d)] {
+						continue
+					}
+					if len(out) >= maxDesignations {
+						j.unread = true
+						break
+					}
+					known[name(d)] = true
+					out = append(out, d)
+				}
 			}
 		}
 	}
-	collect(primary.Signatures, nil)
+	collect(primary.Signatures, nil, true)
 	for i, u := range j.cert.UserIDs {
-		if i < maxUserIDs {
-			collect(u.Signatures, u)
-		}
+		collect(u.Signatures, u, i < maxUserIDs)
 	}
-	out = out[:min(len(out), maxDesignations)]
 	j.designated = &out
 	return out
+}
+
+// givenIssuer is the key among the revokers given that s names as its issuer.
+func (j *judge) givenIssuer(s *packet.Signature) *Key {
+	for _, c := range j.revokers {
+		for _, k := range c.Keys() {
+			if issuedBy(s, k.Fingerprint()) {
+				return k
+			}
+		}
+	}
+	return nil
 }
 
 // revokerKey is the key a designation names, if its certificate was given.
@@ -473,10 +508,12 @@ func (j *judge) revokedByDesignee(sigs []*packet.Signature, sub *Key, typ packet
 		if j.spent() {
 			return true, unchecked
 		}
+		matched := false
 		for _, d := range named {
 			if !issuedBy(s, d.fingerprint) {
 				continue
 			}
+			matched = true
 			k := j.revokerKey(d)
 			if k == nil {
 				unchecked = true
@@ -494,6 +531,17 @@ func (j *judge) revokedByDesignee(sigs []*packet.Signature, sub *Key, typ packet
 			if errors.Is(err, errs.ErrUnsupported) || errors.Is(err, errs.ErrPolicy) {
 				unchecked = true
 			}
+		}
+		// The signature that names this issuer may be among those left unread.
+		// A revocation that checks under a key given then holds, as when too
+		// many were left to try; any other is reported.
+		if !matched && j.unread && !j.selfSignature(s) {
+			if k := j.givenIssuer(s); k != nil {
+				if checks++; checks > maxSelfChecks || j.spent() || j.check(k, s, sub, nil) == nil {
+					return true, unchecked
+				}
+			}
+			unchecked = true
 		}
 	}
 	return false, unchecked

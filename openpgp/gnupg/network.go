@@ -484,21 +484,22 @@ func boundaries(c *openpgp.Certificate) []int64 {
 	return slices.Compact(out)
 }
 
-// maxRevokers bounds the designated revokers looked up for one certificate.
-const maxRevokers = 32
-
 // revokers returns the certificates among certs that hold a key c names as a
 // designated revoker (RFC 9580 5.2.3.23). Only primary keys are looked up, so
-// that the cost does not grow with the size of the set.
+// that the cost does not grow with the size of the set. The names are taken
+// from signatures not yet checked, so none is left out for their number: names
+// that someone else added would crowd out the real one.
 func revokers(c *openpgp.Certificate, certs map[string]*openpgp.Certificate) openpgp.Keyring {
 	var out openpgp.Keyring
+	found := map[*openpgp.Certificate]bool{}
 	collect := func(sigs []*packet.Signature) {
 		for _, s := range sigs {
 			for _, p := range s.Hashed {
-				if p.Type != packet.SubRevocationKey || len(p.Data) < 22 || len(out) >= maxRevokers {
+				if p.Type != packet.SubRevocationKey || len(p.Data) < 22 {
 					continue
 				}
-				if r := certs[string(p.Data[2:])]; r != nil && !slices.Contains(out, r) {
+				if r := certs[string(p.Data[2:])]; r != nil && !found[r] {
+					found[r] = true
 					out = append(out, r)
 				}
 			}

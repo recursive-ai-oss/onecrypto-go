@@ -39,13 +39,21 @@ func newParty(t *testing.T, id string) party {
 // when userID is empty, over the user ID otherwise.
 func (p party) vouch(t *testing.T, target *openpgp.Certificate, userID string, extra ...packet.Subpacket) *openpgp.Certificate {
 	t.Helper()
+	typ := packet.SigDirectKey
+	if userID != "" {
+		typ = packet.SigPositiveCertification
+	}
+	return p.signed(t, target, userID, typ, extra...)
+}
+
+// signed is vouch with a signature of the type given.
+func (p party) signed(t *testing.T, target *openpgp.Certificate, userID string, typ packet.SignatureType, extra ...packet.Subpacket) *openpgp.Certificate {
+	t.Helper()
 	data, err := target.Primary.Public.HashInput(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	typ := packet.SigDirectKey
 	if userID != "" {
-		typ = packet.SigPositiveCertification
 		data = binary.BigEndian.AppendUint32(append(data, 0xb4), uint32(len(userID)))
 		data = append(data, userID...)
 	}

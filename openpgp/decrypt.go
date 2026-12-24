@@ -47,6 +47,15 @@ func newDecryption(keys Keyring, opts *DecryptOptions) *decryption {
 	if verify.Policy == nil {
 		verify.Policy = d.policy
 	}
+	// A revocation in a certificate given to decrypt with counts against a
+	// signature inside, though not against decrypting.
+	revokers := slices.Concat(verify.Revokers, keys)
+	for _, x := range d.opts.External {
+		if x.Subkey != nil && x.Subkey.cert != nil {
+			revokers = append(revokers, x.Subkey.cert)
+		}
+	}
+	verify.Revokers = revokers
 	d.v = newVerifier(&verify)
 	d.v.limits = d.policy.Limits.WithDefaults()
 	d.unlock = newUnlocker(d.opts.Passphrase, &budget{limits: d.opts.Argon2})
