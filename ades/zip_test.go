@@ -28,6 +28,8 @@ type zipEntry struct {
 	attributes uint32 // external attributes in the directory
 	onlyLocal  bool   // the extra field is in the local header only
 	onlyDir    bool   // or in the directory only
+	empty      bool   // an empty deflated entry, whatever data says
+	wide       bool   // the sizes in the data descriptor take eight octets
 }
 
 func zipFile(comment string, entries ...zipEntry) []byte {
@@ -40,16 +42,21 @@ func zipFile(comment string, entries ...zipEntry) []byte {
 		if local == "" {
 			local = e.name
 		}
-		fields := func(b []byte, size int, name string, crc uint32) []byte {
+		method, sum, full := zip.Store, crc32.ChecksumIEEE([]byte(e.data)), len(e.data)
+		if e.empty {
+			// The deflate stream of nothing.
+			e.data, method, sum, full = "\x03\x00", zip.Deflate, 0, 0
+		}
+		fields := func(b []byte, packed, size int, name string, crc uint32) []byte {
 			b = le.AppendUint16(b, 20)
 			b = le.AppendUint16(b, e.flags)
-			b = le.AppendUint16(b, zip.Store)
+			b = le.AppendUint16(b, method)
 			b = le.AppendUint32(b, 0)
 			if crc == 0 {
-				crc = crc32.ChecksumIEEE([]byte(e.data))
+				crc = sum
 			}
 			b = le.AppendUint32(b, crc)
-			b = le.AppendUint32(b, uint32(size))
+			b = le.AppendUint32(b, uint32(packed))
 			b = le.AppendUint32(b, uint32(size))
 			b = le.AppendUint16(b, uint16(len(name)))
 			return b
@@ -64,21 +71,25 @@ func zipFile(comment string, entries ...zipEntry) []byte {
 		if e.descriptor {
 			e.flags |= 8
 		}
-		size := len(e.data) + e.localSize
+		packed, size := len(e.data)+e.localSize, full+e.localSize
 		if e.zeroLocal {
-			size = 0
+			packed, size = 0, 0
 		}
-		out = fields(le.AppendUint32(out, 0x04034b50), size, local, e.localCRC)
+		out = fields(le.AppendUint32(out, 0x04034b50), packed, size, local, e.localCRC)
 		out = le.AppendUint16(out, uint16(len(localExtra)))
 		out = append(append(append(out, local...), localExtra...), e.data...)
 		if e.descriptor {
 			if !e.unsigned {
 				out = le.AppendUint32(out, 0x08074b50)
 			}
-			out = le.AppendUint32(out, crc32.ChecksumIEEE([]byte(e.data)))
-			out = le.AppendUint32(le.AppendUint32(out, uint32(len(e.data))), uint32(len(e.data)))
+			out = le.AppendUint32(out, sum)
+			if e.wide {
+				out = le.AppendUint64(le.AppendUint64(out, uint64(len(e.data))), uint64(full))
+			} else {
+				out = le.AppendUint32(le.AppendUint32(out, uint32(len(e.data))), uint32(full))
+			}
 		}
-		directory = fields(le.AppendUint16(le.AppendUint32(directory, 0x02014b50), 20), len(e.data), e.name, 0)
+		directory = fields(le.AppendUint16(le.AppendUint32(directory, 0x02014b50), 20), len(e.data), full, e.name, 0)
 		directory = le.AppendUint16(directory, uint16(len(directoryExtra)))
 		// Comment length, disk and internal attributes, then the external ones.
 		directory = append(directory, make([]byte, 6)...)

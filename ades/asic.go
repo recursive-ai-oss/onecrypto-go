@@ -328,7 +328,9 @@ func centralDirectory(data []byte, limits ASiCLimits) (records []zipRecord, star
 	}
 	// Readers look for the last signature of an end record: it must be the
 	// record, and so the comment holds none.
-	window := max(len(data)-22-0xffff-(blockSize-1), 0)
+	// Many programs look no further back than a comment can reach, so what
+	// follows the end record, comment and padding together, has that limit.
+	window := max(len(data)-22-0xffff, 0)
 	end := bytes.LastIndex(data[window:], []byte("PK\x05\x06")) + window
 	if end < window || len(data)-end < 22 {
 		return bad()
@@ -493,8 +495,9 @@ func (r *zipRecord) checkKind() error {
 }
 
 // local checks the local header of an entry against the directory and returns
-// its packed data and the offset at which the entry ends.
-func (r *zipRecord) local(data []byte, limit uint64) (packed []byte, end uint64, extra int, err error) {
+// its packed data and the offset at which the entry ends. The directory starts
+// at limit, and next is where the following record starts, or limit.
+func (r *zipRecord) local(data []byte, limit, next uint64) (packed []byte, end uint64, extra int, err error) {
 	disagree := formatError("a local header disagrees with the central directory")
 	if r.start > limit || limit-r.start < 30 {
 		return nil, 0, 0, disagree
@@ -527,7 +530,14 @@ func (r *zipRecord) local(data []byte, limit uint64) (packed []byte, end uint64,
 	}
 	packed, end = data[from:from+r.packed], from+r.packed
 	if descriptor {
-		d := data[end:limit]
+		// The sizes of a descriptor take four octets or eight, and those of an
+		// empty entry can be read either way: the one that fits ends where the
+		// next record starts.
+		next = min(next, limit)
+		if next < end {
+			return nil, 0, 0, disagree
+		}
+		d := data[end:next]
 		signed := 0
 		if len(d) >= 4 && le.Uint32(d) == 0x08074b50 {
 			signed = 4
@@ -541,9 +551,9 @@ func (r *zipRecord) local(data []byte, limit uint64) (packed []byte, end uint64,
 			return nil, 0, 0, formatError("the end of a stored entry is ambiguous")
 		}
 		switch {
-		case len(d) >= 12 && le.Uint32(d) == r.crc && uint64(le.Uint32(d[4:])) == r.packed && uint64(le.Uint32(d[8:])) == r.size:
+		case len(d) == 12 && le.Uint32(d) == r.crc && uint64(le.Uint32(d[4:])) == r.packed && uint64(le.Uint32(d[8:])) == r.size:
 			end += uint64(signed) + 12
-		case len(d) >= 20 && le.Uint32(d) == r.crc && le.Uint64(d[4:]) == r.packed && le.Uint64(d[12:]) == r.size:
+		case len(d) == 20 && le.Uint32(d) == r.crc && le.Uint64(d[4:]) == r.packed && le.Uint64(d[12:]) == r.size:
 			end += uint64(signed) + 20
 		default:
 			return nil, 0, 0, disagree
@@ -653,7 +663,11 @@ func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 		if r.start != next {
 			return nil, formatError("data outside the entries, or entries over each other")
 		}
-		packed, end, extra, err := r.local(data, directory)
+		following := directory
+		if i+1 < len(records) {
+			following = records[i+1].start
+		}
+		packed, end, extra, err := r.local(data, directory, following)
 		if err != nil {
 			return nil, err
 		}

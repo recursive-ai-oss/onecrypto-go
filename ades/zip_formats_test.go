@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 
 	"recursiveai.org/go/onecrypto"
@@ -156,5 +157,59 @@ func TestReadASiCOtherFormats(t *testing.T) {
 	}
 	if content, err := io.ReadAll(r); string(content) != forged || err != nil {
 		t.Fatal(string(content), err)
+	}
+}
+
+// The sizes of the descriptor of an empty entry read the same in four octets
+// and in eight; only where the next record starts tells them apart.
+func TestReadASiCEmptyEntryDescriptors(t *testing.T) {
+	for what, e := range map[string]zipEntry{
+		"deflated": {name: "empty", empty: true},
+		"stored":   {name: "empty"},
+	} {
+		e.descriptor, e.zeroLocal = true, true
+		for _, wide := range []bool{false, true} {
+			e.wide = wide
+			for place, data := range map[string][]byte{
+				"last":    zipFile("", mimetype, e),
+				"between": zipFile("", mimetype, e, zipEntry{name: "b", data: "b"}),
+			} {
+				c, err := ades.ReadASiC(data, ades.ASiCLimits{})
+				if err != nil {
+					t.Error(what, wide, place, err)
+				} else if got, ok := c.File("empty"); !ok || len(got) != 0 {
+					t.Error(what, wide, place, ok, got)
+				}
+			}
+		}
+		// Octets that neither width accounts for.
+		e.wide = true
+		for _, extra := range []int{4, 8, 12} {
+			data := zipFile("", mimetype, e, zipEntry{name: "b", data: "b", gap: string(make([]byte, extra))})
+			if _, err := ades.ReadASiC(data, ades.ASiCLimits{}); !errors.Is(err, onecrypto.ErrFormat) {
+				t.Error(what, extra, err)
+			}
+		}
+	}
+}
+
+// Comment and padding together reach no further than a comment can.
+func TestReadASiCBehindTheEndRecord(t *testing.T) {
+	// A file whose padding after the end record can be exactly n octets long.
+	file := func(comment, n int) []byte {
+		build := func(filler int) []byte {
+			return zipFile("", mimetype, zipEntry{name: "a", data: strings.Repeat("a", filler)})
+		}
+		filler := (10240 - (len(build(0))+n)%10240) % 10240
+		data := zipFile(strings.Repeat("c", comment), mimetype, zipEntry{name: "a", data: strings.Repeat("a", filler)})
+		return append(data, make([]byte, n-comment)...)
+	}
+	if _, err := ades.ReadASiC(file(60000, 65535), ades.ASiCLimits{}); err != nil {
+		t.Error("at the limit:", err)
+	}
+	for _, c := range [][2]int{{60000, 65536}, {65535, 65536}, {65535, 70000}} {
+		if _, err := ades.ReadASiC(file(c[0], c[1]), ades.ASiCLimits{}); !errors.Is(err, onecrypto.ErrFormat) {
+			t.Error(c, err)
+		}
 	}
 }
