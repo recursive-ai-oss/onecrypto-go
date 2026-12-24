@@ -121,14 +121,14 @@ func TestKeyMemo(t *testing.T) {
 func TestKeyMemoBound(t *testing.T) {
 	m := &keyMemo{}
 	for i := range 2 * maxGoodSignatures {
-		m.remember([32]byte{byte(i), byte(i >> 8)})
+		m.remember([32]byte{byte(i), byte(i >> 8)}, nil)
 	}
 	if len(m.good) != maxGoodSignatures {
 		t.Fatal(len(m.good))
 	}
 	var none *keyMemo
-	none.remember([32]byte{})
-	if none.verified([32]byte{}) {
+	none.remember([32]byte{}, nil)
+	if known, _ := none.recall([32]byte{}); known {
 		t.Fatal("nothing is kept")
 	}
 }

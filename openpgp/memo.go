@@ -20,6 +20,8 @@ type keyMemo struct {
 	mu sync.Mutex
 	// good are the signatures of this key whose value was found to verify.
 	good map[[sha256.Size]byte]struct{}
+	// bad are those found not to, with what the check said.
+	bad map[[sha256.Size]byte]error
 	// private is the private key last built from unprotected secret data.
 	private atomic.Pointer[builtKey]
 }
@@ -31,26 +33,44 @@ type builtKey struct {
 	key  any
 }
 
-// maxGoodSignatures bounds the memory of one key: past it, signatures are
-// verified each time.
-const maxGoodSignatures = 64
+// maxGoodSignatures and maxBadSignatures bound the memory of one key: past
+// them, signatures are verified each time. There are more bad ones, since
+// anyone can add them to a certificate and each judgement would meet them again.
+const (
+	maxGoodSignatures = 64
+	maxBadSignatures  = 1 << 15
+)
 
-func (m *keyMemo) verified(id [sha256.Size]byte) bool {
+// recall returns what checking the signature of id found, if that is kept.
+func (m *keyMemo) recall(id [sha256.Size]byte) (known bool, failure error) {
 	if m == nil {
-		return false
+		return false, nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, ok := m.good[id]
-	return ok
+	if _, ok := m.good[id]; ok {
+		return true, nil
+	}
+	failure, known = m.bad[id]
+	return known, failure
 }
 
-func (m *keyMemo) remember(id [sha256.Size]byte) {
+func (m *keyMemo) remember(id [sha256.Size]byte, failure error) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if failure != nil {
+		if len(m.bad) >= maxBadSignatures {
+			return
+		}
+		if m.bad == nil {
+			m.bad = map[[sha256.Size]byte]error{}
+		}
+		m.bad[id] = failure
+		return
+	}
 	if len(m.good) >= maxGoodSignatures {
 		return
 	}

@@ -12,16 +12,22 @@ import (
 	"recursiveai.org/go/onecrypto/policy"
 )
 
-// flood returns n copies of the subkey of c, each with as many bindings that do
-// not check as one list is tried for.
+// otherSubkey returns the packet of sub as of another creation time, which
+// makes it a different key.
+func otherSubkey(c *Certificate, sub *Key, i int) *packet.Framed {
+	k := *c.packets[subkeyIndex(c, sub)].Packet.(*packet.PublicKey)
+	k.Created -= uint32(i + 1)
+	return &packet.Framed{Packet: &k}
+}
+
+// flood returns n subkeys like sub, each with as many bindings that do not
+// check as one list is tried for.
 func flood(c *Certificate, sub *Key, n int) []*packet.Framed {
-	i := subkeyIndex(c, sub)
-	var one []*packet.Framed
-	one = append(one, c.packets[i])
-	one = append(one, unsound(sub.Signatures[0], packet.SigSubkeyBinding, maxSelfChecks)...)
+	bindings := unsound(sub.Signatures[0], packet.SigSubkeyBinding, maxSelfChecks)
 	var out []*packet.Framed
-	for range n {
-		out = append(out, one...)
+	for i := range n {
+		out = append(out, otherSubkey(c, sub, i))
+		out = append(out, bindings...)
 	}
 	return out
 }
@@ -100,18 +106,20 @@ func TestCheckBudget(t *testing.T) {
 	}
 
 	// One subkey has its own bound, however many signatures it carries.
-	one := append([]*packet.Framed{c.packets[i]}, unsound(sub.Signatures[0], packet.SigSubkeyBinding, 2*maxJudgementCost)...)
+	one := append([]*packet.Framed{otherSubkey(c, sub, 0)}, unsound(sub.Signatures[0], packet.SigSubkeyBinding, 2*maxJudgementCost)...)
 	hostile := parsed(t, slices.Concat(c.packets[:i], one, c.packets[i:]))
 	if keys := hostile.EncryptionKeys(at, nil); len(keys) != 1 {
 		t.Error("one hostile subkey:", len(keys), "encryption keys")
 	}
 
 	// Many subkeys that check are all found.
-	many := slices.Clone(c.packets)
-	for range 300 {
-		many = append(many, c.packets[i:]...)
+	many := newCertificate(t, Curve25519)
+	for range 100 {
+		if _, err := many.AddSubkey(Curve25519, UsageEncryptStorage, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if keys := parsed(t, many).EncryptionKeys(at, nil); len(keys) != 301 {
+	if keys := many.EncryptionKeys(timeOf(many.Subkeys[100].Public.Created+60), nil); len(keys) != 101 {
 		t.Error("many subkeys:", len(keys))
 	}
 

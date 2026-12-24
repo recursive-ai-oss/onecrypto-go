@@ -31,7 +31,9 @@ func binaryInput(r io.Reader) (io.Reader, error) {
 // ReadCertificates reads every certificate of r, which is binary or one
 // armored block. The zero Limits means the defaults; the input is held in
 // memory and may not exceed MaxContentSize. Self-signatures are not checked
-// until a key is judged.
+// until a key is judged. Copies of one subkey, user ID or user attribute in a
+// certificate are read as one, with the signatures of all of them, and are
+// written back as one.
 func ReadCertificates(r io.Reader, l policy.Limits) (Keyring, error) {
 	l = l.WithDefaults()
 	in, err := binaryInput(r)
@@ -57,6 +59,9 @@ func ParseCertificates(data []byte, l policy.Limits) (Keyring, error) {
 func certificates(data []byte, l policy.Limits) (Keyring, error) {
 	packets, err := packet.Parse(data, l)
 	if err != nil {
+		return nil, err
+	}
+	if packets, err = joinCopies(packets); err != nil {
 		return nil, err
 	}
 	var out Keyring

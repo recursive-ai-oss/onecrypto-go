@@ -485,8 +485,14 @@ func (j *judge) revokedByDesignee(sigs []*packet.Signature, sub *Key, typ packet
 			if checks++; checks > maxSelfChecks || j.spent() {
 				return true, unchecked
 			}
-			if j.check(k, s, sub, nil) == nil {
+			err := j.check(k, s, sub, nil)
+			if err == nil {
 				return true, unchecked
+			}
+			// A key too large, of a kind not read here or refused by the
+			// policy says nothing either way.
+			if errors.Is(err, errs.ErrUnsupported) || errors.Is(err, errs.ErrPolicy) {
+				unchecked = true
 			}
 		}
 	}
@@ -796,7 +802,10 @@ func (k *Key) State(at time.Time, p *policy.Policy, revokers ...*Certificate) Ke
 
 // SigningKey returns the key that a new signature would use at the instant at:
 // the newest valid signing subkey, or the primary key if there is none. The
-// error matches onecrypto.ErrPolicy when no key may sign.
+// error matches onecrypto.ErrPolicy when no key may sign, and
+// onecrypto.ErrLimit too when keys were left unjudged for the bound on
+// signature checks (see [Key.State]). An unjudged key is never used, so an
+// older key that was judged in full may be returned in place of a newer one.
 func (c *Certificate) SigningKey(at time.Time, p *policy.Policy, revokers ...*Certificate) (*Key, error) {
 	j := c.judge(at, at, p)
 	j.revokers = revokers
@@ -820,7 +829,9 @@ func (c *Certificate) SigningKey(at time.Time, p *policy.Policy, revokers ...*Ce
 }
 
 // EncryptionKeys returns the valid encryption keys at the instant at.
-// revokers are as for [Key.State].
+// revokers are as for [Key.State]. Keys left unjudged for the bound on
+// signature checks are not returned, so the list may hold only older keys, or
+// none.
 func (c *Certificate) EncryptionKeys(at time.Time, p *policy.Policy, revokers ...*Certificate) []*Key {
 	keys, _ := c.encryptionKeys(at, p, revokers)
 	return keys
