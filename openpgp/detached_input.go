@@ -89,18 +89,23 @@ func blockHeader(line string) bool {
 // startOfLine reads one line of any length and returns it without trailing
 // white space, enough to tell a header line, however far it is padded. A line
 // that goes on with more than white space past the buffer is returned empty:
-// header lines are short.
+// header lines are short. A NUL ends the text of a line, as it does for
+// programs that hold it as a C string.
 func startOfLine(r *bufio.Reader) (string, error) {
+	ended := false
+	text := func(b []byte) []byte {
+		if i := bytes.IndexByte(b, 0); i >= 0 {
+			b, ended = b[:i], true
+		}
+		return b
+	}
 	part, err := r.ReadSlice('\n')
-	line := string(bytes.TrimRight(part, " \t\r\n"))
+	line := string(bytes.TrimRight(text(part), " \t\r\n"))
 	read := len(part) > 0
 	for err == bufio.ErrBufferFull {
 		part, err = r.ReadSlice('\n')
-		if len(bytes.TrimLeft(part, " \t\r\n")) > 0 {
-			line = ""
-			for err == bufio.ErrBufferFull {
-				_, err = r.ReadSlice('\n')
-			}
+		if !ended && len(bytes.TrimLeft(text(part), " \t\r\n")) > 0 {
+			line, ended = "", true
 		}
 	}
 	if err == io.EOF && read {

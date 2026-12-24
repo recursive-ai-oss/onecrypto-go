@@ -56,7 +56,9 @@ func TestDetachedSignatureInput(t *testing.T) {
 		"padded cleartext header before": pad(c, "SIGNED MESSAGE") + s,
 		"padded cleartext header after":  s + pad(c, "SIGNED MESSAGE"),
 		"padded message header before":   pad(m, "MESSAGE") + s, "padded message header after": s + pad(m, "MESSAGE"),
-		"message between": s + m + s, "truncated second block": s + s[:len(s)/2],
+		"NUL after a header":        s + strings.Replace(m, "MESSAGE-----\n", "MESSAGE-----\x00x\n", 1),
+		"NUL after a padded header": s + strings.Replace(pad(c, "SIGNED MESSAGE"), " \t\n", " \t\x00x\n", 1),
+		"message between":           s + m + s, "truncated second block": s + s[:len(s)/2],
 		"empty second block": s + "-----BEGIN PGP SIGNATURE-----\n\n-----END PGP SIGNATURE-----\n",
 		"message armor":      strings.ReplaceAll(s, "PGP SIGNATURE", "PGP MESSAGE"), "no block": "Hello\n",
 	} {
