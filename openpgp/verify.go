@@ -479,15 +479,26 @@ func (v *verifier) message(dst io.Writer, r packetSource, requireSigned, digest 
 
 // VerifyDetached verifies the signatures, binary or armored, over content.
 // The error is as for Verify. Nothing of the content is kept in memory.
+//
+// signature holds signature packets and nothing else: binary, or in PGP
+// SIGNATURE armor, of which the first block is read, with any plain text around
+// it. Any other block, before it or after it, and a cleartext signed message,
+// whose text would not be what is verified, give an error matching
+// onecrypto.ErrFormat.
 func VerifyDetached(signature, content io.Reader, opts *VerifyOptions) (*Result, error) {
 	v := newVerifier(opts)
-	in, err := binaryInput(signature)
+	in, rest, err := signatureInput(signature)
 	if err != nil {
 		return nil, err
 	}
 	list, err := v.signatures(in)
 	if err != nil {
 		return nil, err
+	}
+	if rest != nil {
+		if err := noOtherBlock(rest); err != nil {
+			return nil, err
+		}
 	}
 	var ds digests
 	for _, p := range list {

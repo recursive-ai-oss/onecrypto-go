@@ -112,6 +112,10 @@ func (w *containerWork) file(name string) ([]byte, bool) {
 // VerifyOptions.AllowTimestampOnlyFiles is set. A file that cannot be read as
 // a container is an error without a result, as for [ReadASiC].
 //
+// A CAdES signature or time-stamp is checked over the files of the container:
+// a signature file that carries content of its own is refused, even when that
+// content is a data file's.
+//
 // A XAdES signature covers a data file that it references as it is or through
 // canonicalization alone. In the latter case what canonicalization drops, such
 // as the XML declaration, comments where the method leaves them out, and with

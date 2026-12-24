@@ -184,6 +184,8 @@ func trimContents(contents []byte) ([]byte, error) {
 }
 
 // VerifyPAdES verifies the signatures and document time-stamps of a PDF file.
+// A signature that carries content of its own is refused, even when that
+// content is the octets the file signs.
 //
 // A document time-stamp is proof that a signature existed only when its
 // revision is the later one and its content holds the Contents of that

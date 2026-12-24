@@ -334,7 +334,12 @@ type VerifyOptions struct {
 	// Policy judges algorithms and keys. Nil means policy.Standard.
 	Policy *policy.Policy
 
-	// Resolver reads the content of external references.
+	// Resolver reads the content of external references. A signature over data
+	// in its own document never asks it, so a nil error does not say that the
+	// caller's file was signed. To check that, look in the References of each
+	// signature relied on for one with External set and the file's URI, and
+	// have the resolver return that file for that URI, as the example of
+	// [VerifyXAdES] with an external file does.
 	Resolver xmldsig.Resolver
 	// Transforms implements further transforms, as in
 	// [xmldsig.VerifyOptions].

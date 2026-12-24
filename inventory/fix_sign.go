@@ -27,6 +27,9 @@ func (f *fixer) resign(data []byte) error {
 	}
 	switch {
 	case bytes.HasPrefix(data, []byte("%PDF-")):
+		if f.q.Content != "" {
+			return refuse(UnsupportedInput, "a PDF file carries what it signs: name no content")
+		}
 		return f.resignPDF(data)
 	case cleartext(data) != nil:
 		return f.resignCleartext(cleartext(data))
@@ -148,6 +151,11 @@ func (f *fixer) resignCMS(data []byte) error {
 	}
 	if len(sd.Signers) == 0 {
 		return refuse(UnsupportedInput, "the message has no signature")
+	}
+	// What is signed again is what the caller named, so a named file is not
+	// passed over for the content inside the message.
+	if !sd.Detached && f.q.Content != "" {
+		return refuse(UnsupportedInput, "the message carries its own content: name no content")
 	}
 	content := sd.Content
 	if sd.Detached {

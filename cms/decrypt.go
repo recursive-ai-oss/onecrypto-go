@@ -41,7 +41,11 @@ type RecipientKey struct {
 	// serial number or by subject key identifier: the certificate's own, or one
 	// computed from its public key as RFC 5280 4.2.1.2 or RFC 7093 2 describe.
 	// Without it, Key is used only when the message has exactly one recipient
-	// of its kind.
+	// of its kind, except that an RSA Key also takes the first recipient
+	// that names a subject key identifier computed from its public key. For a
+	// message with several recipients that could be an RSA Key's, set
+	// Certificate or RecipientIndex, or see
+	// DecryptOptions.TryEveryPKCS1v15Recipient.
 	Certificate *x509.Certificate
 	// PKIXCertificate is Certificate in the form that also holds keys
 	// crypto/x509 cannot. Setting both gives an error matching
@@ -91,6 +95,14 @@ type RecipientKey struct {
 	KeyID []byte
 	// Password opens a password recipient.
 	Password []byte `json:"-"`
+	// RecipientIndex, when set, is the position, from 0, of the only recipient
+	// this key may open, among the Recipients that [ParseEnvelopedData] or
+	// [ParseAuthEnvelopedData] return. That is the order of the message, not the
+	// order in which recipients were given to [Encrypt]: DER sorts them
+	// (X.690 11.6). A Certificate given with it must still match. A position that the message
+	// lacks, or that the key cannot open, is like a message with no recipient
+	// for the key. A negative one is an error matching onecrypto.ErrFormat.
+	RecipientIndex *int
 }
 
 // String shows the name of the type and none of its fields, some of which
@@ -115,6 +127,20 @@ type DecryptOptions struct {
 	// RefusePKCS1v15 refuses RSA PKCS #1 v1.5 key transport, the padding of
 	// Bleichenbacher's attack, whatever Policy says of it.
 	RefusePKCS1v15 bool
+	// TryEveryPKCS1v15Recipient is UNSAFE. It handles a message with several
+	// RSA PKCS #1 v1.5 recipients that could be the key's, read without its
+	// Certificate, a matching subject key identifier or RecipientIndex: each is
+	// decrypted in turn and the first whose padding comes out is used.
+	//
+	// This gives up the protection against Bleichenbacher's attack. Whoever can
+	// send messages to be opened with the key and see whether they open can
+	// decrypt anything encrypted to it, other people's messages included, and
+	// can forge signatures with it (RFC 3218 2.3). Never set it on a server, a
+	// gateway or anything that opens mail unattended, including a client that
+	// answers or fetches on its own. A key held elsewhere that returns random
+	// bytes instead of an error for a block it cannot open makes the first such
+	// recipient win.
+	TryEveryPKCS1v15Recipient bool
 	// ReleaseUnverified makes [Decrypt] write GCM content as it is decrypted,
 	// in constant memory and without a size limit, BEFORE the tag has been
 	// checked. Everything written is UNVERIFIED, and may be chosen by an
@@ -285,7 +311,7 @@ func (d *decryption) enveloped(w io.Writer, msg io.Reader, keys []RecipientKey) 
 	if r.content == nil {
 		return nil, malformed("message: no encrypted content")
 	}
-	m, err := match(r.recipients, keys)
+	m, err := match(r.recipients, keys, d.opts.TryEveryPKCS1v15Recipient)
 	if err != nil {
 		return nil, err
 	}
@@ -319,6 +345,9 @@ type matched struct {
 	// entries has more than one element only for passwords, which name no
 	// recipient, and KEKs, whose identifiers need not be unique.
 	entries []*RecipientInfo
+	// others are further RSA PKCS #1 v1.5 recipients to try when
+	// DecryptOptions.TryEveryPKCS1v15Recipient is set.
+	others []*RecipientInfo
 	// entry is the encrypted key within a key agreement recipient.
 	entry     int
 	decrypter crypto.Decrypter
@@ -379,7 +408,13 @@ func (k *RecipientKey) identity() (*certificateID, error) {
 
 // match finds the first key that has a recipient. It looks only at public
 // data.
-func match(recipients []*RecipientInfo, keys []RecipientKey) (matched, error) {
+func match(recipients []*RecipientInfo, keys []RecipientKey, tryEvery bool) (matched, error) {
+	// A mistake in the call is reported whichever key would have matched.
+	for i := range keys {
+		if at := keys[i].RecipientIndex; at != nil && *at < 0 {
+			return matched{}, malformed("call: negative RecipientIndex")
+		}
+	}
 	for i := range keys {
 		k := &keys[i]
 		certificate, err := k.identity()
@@ -401,7 +436,14 @@ func match(recipients []*RecipientInfo, keys []RecipientKey) (matched, error) {
 		kem := agreer != nil && kemAlgorithm(agreer.Public()) != nil
 		var found []matched
 		var passwords, keks []*RecipientInfo
-		for _, ri := range recipients {
+		offered := recipients
+		if at := k.RecipientIndex; at != nil {
+			offered = nil
+			if *at < len(recipients) {
+				offered = recipients[*at : *at+1]
+			}
+		}
+		for _, ri := range offered {
 			m := matched{index: i, key: k, kind: ri.Type, entries: []*RecipientInfo{ri}, decrypter: decrypter, agreer: agreer}
 			switch ri.Type {
 			case RecipientKeyTransport, RecipientKeyAgreement, RecipientKEM:
@@ -430,12 +472,48 @@ func match(recipients []*RecipientInfo, keys []RecipientKey) (matched, error) {
 		if len(passwords) > 0 {
 			return matched{index: i, key: k, kind: RecipientPassword, entries: passwords}, nil
 		}
+		if certificate == nil && decrypter != nil {
+			// Recipients that name the key are all its own: the first is
+			// taken, as with the certificate.
+			if named := namedByKey(found, decrypter); len(named) > 0 {
+				return named[0], nil
+			}
+		}
 		// A certificate picks one; without, there must be only one to pick.
 		if len(found) > 0 && (certificate != nil || len(found) == 1) {
 			return found[0], nil
 		}
+		if tryEvery {
+			found = slices.DeleteFunc(found, func(m matched) bool {
+				return m.kind != RecipientKeyTransport || !m.entries[0].KeyEncryptionAlgorithm.Algorithm.Equal(oidRSAEncryption)
+			})
+			if len(found) > 0 {
+				first := found[0]
+				for _, m := range found[1:] {
+					first.others = append(first.others, m.entries[0])
+				}
+				return first, nil
+			}
+		}
 	}
 	return matched{}, errs.New(errs.ErrWrongKey, "cms: no recipient for the keys given")
+}
+
+// namedByKey returns the key transport recipients that name a subject key
+// identifier computed from the public key of d: they say which recipients are
+// the key's without its certificate.
+func namedByKey(found []matched, d crypto.Decrypter) (named []matched) {
+	spki, err := x509.MarshalPKIXPublicKey(d.Public())
+	if err != nil {
+		return nil
+	}
+	id := &certificateID{computed: keyIdentifiers(spki)}
+	for _, m := range found {
+		if m.kind == RecipientKeyTransport && m.entries[0].IDs[0].Issuer == nil && names(m.entries[0].IDs[0], id) {
+			named = append(named, m)
+		}
+	}
+	return named
 }
 
 func names(id RecipientID, c *certificateID) bool {
@@ -477,7 +555,11 @@ func (d *decryption) contentKey(m matched, keyLen int) (cek []byte, good bool, e
 	ri := m.entries[0]
 	switch m.kind {
 	case RecipientKeyTransport:
-		got, good, err = d.transported(m, ri, keyLen)
+		if m.others != nil {
+			got, good, err = d.firstTransported(m, keyLen)
+		} else {
+			got, good, err = d.transported(m, ri, keyLen)
+		}
 	case RecipientKeyAgreement:
 		got, good, err = d.agreed(m, ri, keyLen)
 	case RecipientKEM:
@@ -514,6 +596,35 @@ func (d *decryption) wrapAlgorithm(a pkix.AlgorithmIdentifier) (keyWrap, error) 
 		err = d.allowLegacy(policy.TripleDESCBC)
 	}
 	return w, err
+}
+
+// firstTransported tries the RSA PKCS #1 v1.5 recipients of m in turn and
+// returns the key of the first whose padding comes out. It is the oracle that
+// DecryptOptions.TryEveryPKCS1v15Recipient accepts. When none comes out the
+// first stand-in key is used, so the call fails where a wrong key does.
+func (d *decryption) firstTransported(m matched, keyLen int) ([]byte, bool, error) {
+	var standIn []byte
+	for _, ri := range append([]*RecipientInfo{m.entries[0]}, m.others...) {
+		key, good, err := d.transported(m, ri, keyLen)
+		if err != nil {
+			return nil, false, err
+		}
+		if !good {
+			continue
+		}
+		// A key other than the stand-in is one the block held.
+		unopened, err := fallbackKey(m.decrypter, m.key.StandInSecret, ri.EncryptedKeys[0], keyLen)
+		if err != nil {
+			return nil, false, err
+		}
+		if subtle.ConstantTimeCompare(key, unopened) == 0 {
+			return key, true, nil
+		}
+		if standIn == nil {
+			standIn = key
+		}
+	}
+	return standIn, standIn != nil, nil
 }
 
 func (d *decryption) transported(m matched, ri *RecipientInfo, keyLen int) ([]byte, bool, error) {

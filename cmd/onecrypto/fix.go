@@ -121,7 +121,7 @@ func fix(ctx context.Context, env *environment, args []string) int {
 	o.StringVar(&q.CAKey, "ca-key", "", "`key` of the CA")
 	o.StringVar(&q.SignerCertificate, "signer-cert", "", "`certificate` to sign again with")
 	o.StringVar(&q.SignerKey, "signer-key", "", "`key` to sign again with; for OpenPGP a secret key alone")
-	o.StringVar(&q.Content, "content", "", "`file` a detached signature signs")
+	o.StringVar(&q.Content, "content", "", "`file` a detached signature signs; refused for an input that carries its own content")
 	o.Var(&verify, "verify-cert", "`certificate` of a signer or CA you vouch for (repeatable)")
 	o.BoolVar(&q.Replace, "replace", false, "drop the old signatures")
 	o.StringVar(&q.Force, "force", "", "go on although the original does not verify or is not vouched for, for this `reason`")

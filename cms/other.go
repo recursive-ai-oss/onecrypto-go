@@ -648,7 +648,7 @@ func verifyAuthenticated(w io.Writer, msg, detached io.Reader, keys []RecipientK
 			return nil, err
 		}
 	}
-	m, err := match(r.recipients, keys)
+	m, err := match(r.recipients, keys, d.opts.TryEveryPKCS1v15Recipient)
 	if err != nil {
 		return nil, err
 	}

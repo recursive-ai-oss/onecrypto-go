@@ -58,7 +58,10 @@ type Request struct {
 	// SignerCertificate and SignerKey make the new signature. For OpenPGP,
 	// SignerKey alone, a secret key.
 	SignerCertificate, SignerKey string
-	// Content is what a detached signature signs.
+	// Content is the file a detached signature signs, for ReSign. It is never
+	// set aside: a message or PDF file that carries what it signs is refused
+	// with it, even when the file holds the same octets, as
+	// cms.VerifyDetached refuses such a message, and so is any other verb.
 	Content string
 	// VerifyCertificates say whom the caller vouches for. A CMS message or PDF
 	// file is signed again only when every signer of it is one of these
@@ -280,6 +283,9 @@ func Fix(ctx context.Context, q Request) (*Result, error) {
 	}
 	if q.Timestamp != nil && q.Verb != ReSign {
 		return nil, refuse(UnsupportedInput, "only a new CMS signature is time-stamped")
+	}
+	if q.Content != "" && q.Verb != ReSign {
+		return nil, refuse(UnsupportedInput, "only re-signing takes content")
 	}
 	info, err := os.Stat(q.Path)
 	if err != nil {
@@ -632,10 +638,10 @@ func FixAll(ctx context.Context, findings []Finding, template Request) []Outcome
 			q := template
 			q.Verb, q.Path, q.Target, q.Out = finding.Verb, filepath.FromSlash(finding.Location), "", ""
 			q.listed = true
-			// Only a new signature is time-stamped; the other fixes of the list
-			// run without.
+			// Only a new signature is time-stamped or takes content; the other
+			// fixes of the list run without.
 			if q.Verb != ReSign {
-				q.Timestamp = nil
+				q.Timestamp, q.Content = nil, ""
 			}
 			if q.Verb != Reissue {
 				q.ACME = nil
