@@ -48,11 +48,16 @@ func newDecryption(keys Keyring, opts *DecryptOptions) *decryption {
 		verify.Policy = d.policy
 	}
 	// A revocation in a certificate given to decrypt with counts against a
-	// signature inside, though not against decrypting.
-	revokers := slices.Concat(verify.Revokers, keys)
+	// signature inside, though not against decrypting. The copies of a signer's
+	// certificate are joined into the one the result names, so these go without
+	// their secret keys.
+	revokers := slices.Clone(verify.Revokers)
+	for _, c := range keys {
+		revokers = append(revokers, withoutSecretKeys(c))
+	}
 	for _, x := range d.opts.External {
 		if x.Subkey != nil && x.Subkey.cert != nil {
-			revokers = append(revokers, x.Subkey.cert)
+			revokers = append(revokers, withoutSecretKeys(x.Subkey.cert))
 		}
 	}
 	verify.Revokers = revokers
@@ -60,6 +65,19 @@ func newDecryption(keys Keyring, opts *DecryptOptions) *decryption {
 	d.v.limits = d.policy.Limits.WithDefaults()
 	d.unlock = newUnlocker(d.opts.Passphrase, &budget{limits: d.opts.Argon2})
 	return d
+}
+
+// withoutSecretKeys is c with no secret key, for judging revocations by. A
+// certificate that cannot be copied is kept, so that no revocation is lost.
+func withoutSecretKeys(c *Certificate) *Certificate {
+	if c == nil || !c.HasSecret() {
+		return c
+	}
+	public, err := c.WithoutSecretsWithLocal()
+	if err != nil {
+		return c
+	}
+	return public
 }
 
 // sessionPackets are the packets ahead of the encrypted data.

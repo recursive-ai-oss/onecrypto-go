@@ -41,6 +41,14 @@ const (
 	tooManyUserIDs     = "too many user IDs"
 )
 
+// The reasons of a key revoked by another.
+const (
+	byDesignatedRevoker = "revoked by a designated revoker"
+	// The signature that may name it was left unread, so that whether it is a
+	// designated revoker is not known.
+	byGivenRevoker = "revoked by a key given as a revoker, whose designation could not be read"
+)
+
 var errOverBudget = errs.New(errs.ErrLimit, "openpgp: too many signatures to check")
 
 // maxUserIDs bounds the user IDs looked at for the primary one.
@@ -220,6 +228,8 @@ type judge struct {
 	over bool
 	// userLimit is the bound, if any, that left a user ID unbound.
 	userLimit string
+	// given caches what givenKeys returns.
+	given map[string]*Key
 	// failed counts the signatures that did not check: see maxFailedChecks.
 	failed int
 	// junk caches junkAmong, once looked is set.
@@ -414,8 +424,9 @@ func (j *judge) designations() []designation {
 	checks := 0
 	known := map[string]bool{}
 	name := func(d designation) string { return string(byte(d.algorithm)) + string(d.fingerprint) }
-	// Past a bound a signature is not checked, and the list is then known to
-	// be partial: what it names may be a revoker of this certificate.
+	// A signature past a bound, or one that cannot be judged, is left unread,
+	// and the list is then known to be partial: what it names may be a revoker
+	// of this certificate.
 	collect := func(sigs []*packet.Signature, user *UserID, within bool) {
 		for _, s := range sigs {
 			if s.Type != packet.SigDirectKey && (user == nil || !slices.Contains(certificationTypes, s.Type)) {
@@ -439,7 +450,9 @@ func (j *judge) designations() []designation {
 			}
 			checks++
 			switch err := j.check(primary, s, nil, user); {
-			case errors.Is(err, errOverBudget):
+			// Left for a bound, refused by the policy or not read here: what it
+			// names is not known to be wrong. One that does not verify is.
+			case err != nil && !errors.Is(err, errs.ErrTampered):
 				j.unread = true
 			case err == nil:
 				for _, d := range named {
@@ -464,13 +477,43 @@ func (j *judge) designations() []designation {
 	return out
 }
 
-// givenIssuer is the key among the revokers given that s names as its issuer.
-func (j *judge) givenIssuer(s *packet.Signature) *Key {
+// givenKeys indexes the keys of the revokers given by fingerprint and by key
+// ID. It is built once: the numbers of signatures and of keys given are both
+// the sender's choice, so that neither may be searched for each of the other.
+func (j *judge) givenKeys() map[string]*Key {
+	if j.given != nil {
+		return j.given
+	}
+	j.given = map[string]*Key{}
 	for _, c := range j.revokers {
 		for _, k := range c.Keys() {
-			if issuedBy(s, k.Fingerprint()) {
-				return k
+			fp := k.Fingerprint()
+			// RFC 9580 5.5.4: the key ID starts a version 6 fingerprint and ends
+			// a version 4 one.
+			id := fp[len(fp)-8:]
+			if len(fp) == 32 {
+				id = fp[:8]
 			}
+			for _, name := range []string{string(fp), string(id)} {
+				if j.given[name] == nil {
+					j.given[name] = k
+				}
+			}
+		}
+	}
+	return j.given
+}
+
+// givenIssuer is the key among the revokers given that s names as its issuer.
+func (j *judge) givenIssuer(s *packet.Signature) *Key {
+	fps, ids := s.Issuers()
+	// A key ID counts only where no fingerprint is named.
+	if len(fps) > 0 {
+		ids = fps
+	}
+	for _, id := range ids {
+		if k := j.givenKeys()[string(id)]; k != nil {
+			return k
 		}
 	}
 	return nil
@@ -478,12 +521,8 @@ func (j *judge) givenIssuer(s *packet.Signature) *Key {
 
 // revokerKey is the key a designation names, if its certificate was given.
 func (j *judge) revokerKey(d designation) *Key {
-	for _, c := range j.revokers {
-		for _, k := range c.Keys() {
-			if k.Public.Algorithm == d.algorithm && bytes.Equal(k.Fingerprint(), d.fingerprint) {
-				return k
-			}
-		}
+	if k := j.givenKeys()[string(d.fingerprint)]; k != nil && k.Public.Algorithm == d.algorithm {
+		return k
 	}
 	return nil
 }
@@ -503,11 +542,12 @@ func issuedBy(s *packet.Signature, fingerprint []byte) bool {
 	return len(fps) == 0 && slices.ContainsFunc(ids, func(i []byte) bool { return bytes.Equal(i, id) })
 }
 
-// revokedByDesignee reports whether a designated revoker's revocation among
-// sigs is in force at j.at, whether a bound ended the search before that could
+// revokedByDesignee returns, as the reason it gives, a revocation in force at
+// j.at among sigs by a designated revoker, or by one that may be, and ""
+// otherwise. It reports whether a bound ended the search before that could
 // be told, and whether there is one that could not be checked for want of the
 // revoker's certificate.
-func (j *judge) revokedByDesignee(sigs []*packet.Signature, sub *Key, typ packet.SignatureType) (revoked, limited, unchecked bool) {
+func (j *judge) revokedByDesignee(sigs []*packet.Signature, sub *Key, typ packet.SignatureType) (revoked string, limited, unchecked bool) {
 	checks := 0
 	for _, s := range sigs {
 		if s.Type != typ || !softInForce(s, j.at) {
@@ -516,7 +556,7 @@ func (j *judge) revokedByDesignee(sigs []*packet.Signature, sub *Key, typ packet
 		named := j.designations()
 		// A designation may have gone unread, or the revocation untried.
 		if j.spent() {
-			return false, true, unchecked
+			return "", true, unchecked
 		}
 		matched := false
 		for _, d := range named {
@@ -530,11 +570,11 @@ func (j *judge) revokedByDesignee(sigs []*packet.Signature, sub *Key, typ packet
 				continue
 			}
 			if checks++; checks > maxSelfChecks || j.spent() {
-				return false, true, unchecked
+				return "", true, unchecked
 			}
 			err := j.check(k, s, sub, nil)
 			if err == nil {
-				return true, false, unchecked
+				return byDesignatedRevoker, false, unchecked
 			}
 			// A key too large, of a kind not read here or refused by the
 			// policy says nothing either way.
@@ -548,16 +588,16 @@ func (j *judge) revokedByDesignee(sigs []*packet.Signature, sub *Key, typ packet
 		if !matched && j.unread && !j.selfSignature(s) {
 			if k := j.givenIssuer(s); k != nil {
 				if checks++; checks > maxSelfChecks || j.spent() {
-					return false, true, unchecked
+					return "", true, unchecked
 				}
 				if j.check(k, s, sub, nil) == nil {
-					return true, false, unchecked
+					return byGivenRevoker, false, unchecked
 				}
 			}
 			unchecked = true
 		}
 	}
-	return false, false, unchecked
+	return "", false, unchecked
 }
 
 // softInForce reports whether a revocation counts at the instant at: a hard
@@ -706,8 +746,8 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 	}
 	byDesignee, cut, unchecked := j.revokedByDesignee(k.Signatures, nil, packet.SigKeyRevocation)
 	switch {
-	case byDesignee:
-		state, _ := invalid("revoked by a designated revoker")
+	case byDesignee != "":
+		state, _ := invalid(byDesignee)
 		state.Revoked = true
 		return state, b
 	case cut:
@@ -810,8 +850,8 @@ func (j *judge) subkey(k *Key, primary KeyState) KeyState {
 		return KeyState{Reason: "revoked", Revoked: true}
 	}
 	byDesignee, cut, unchecked := j.revokedByDesignee(k.Signatures, k, packet.SigSubkeyRevocation)
-	if byDesignee {
-		return KeyState{Reason: "revoked by a designated revoker", Revoked: true}
+	if byDesignee != "" {
+		return KeyState{Reason: byDesignee, Revoked: true}
 	}
 	if cut {
 		return limited(tooManyRevocations)
