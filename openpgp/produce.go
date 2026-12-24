@@ -198,16 +198,28 @@ func signingKey(s Signer, at time.Time, p *policy.Policy, revokers Keyring) (*si
 	if s.Certificate == nil {
 		return nil, malformed("signer: no certificate")
 	}
+	if s.Subkey != nil && s.Subkey.cert != s.Certificate {
+		return nil, malformed("signer: the key is not of the certificate")
+	}
+	// Copies of the certificate among the others given count with it.
+	full, err := together(s.Certificate, revokers)
+	if err != nil {
+		return nil, err
+	}
+	if full != s.Certificate {
+		if s.Subkey != nil {
+			if s.Subkey = full.same(s.Subkey); s.Subkey == nil {
+				return nil, malformed("signer: the key is not of the certificate")
+			}
+		}
+		s.Certificate = full
+	}
 	k := s.Subkey
 	if k == nil {
-		var err error
-		if k, err = s.Certificate.SigningKey(at, p, revokers...); err != nil {
+		if k, err = s.Certificate.signingKey(at, p, revokers); err != nil {
 			return nil, err
 		}
 	} else {
-		if k.cert != s.Certificate {
-			return nil, malformed("signer: the key is not of the certificate")
-		}
 		j := s.Certificate.judge(at, at, p)
 		j.revokers = revokers
 		if state := j.state(k); !state.Valid || state.Usage&UsageSign == 0 {
@@ -337,9 +349,19 @@ func resolveSigners(signers []Signer, o *SignOptions, needKeys bool) ([]*signing
 		return nil, limited("signer count")
 	}
 	u := newUnlocker(o.Passphrase, &budget{})
+	// The certificate of one signer may be a copy of another's.
+	revokers := o.Revokers
+	if len(signers) > 1 {
+		revokers = slices.Clip(revokers)
+		for _, s := range signers {
+			if s.Certificate != nil {
+				revokers = append(revokers, s.Certificate)
+			}
+		}
+	}
 	var out []*signing
 	for _, signer := range signers {
-		s, err := signingKey(signer, o.Time, o.Policy, o.Revokers)
+		s, err := signingKey(signer, o.Time, o.Policy, revokers)
 		if err != nil {
 			return nil, err
 		}

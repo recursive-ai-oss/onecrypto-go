@@ -64,9 +64,9 @@ func TestSubkeyCopies(t *testing.T) {
 		if err != nil || len(again[0].Subkeys) != 1 || !again[0].Subkeys[0].State(at, nil).Revoked {
 			t.Error(name, "written and read again:", err)
 		}
-		// Each certificate of a keyring is joined by itself.
+		// A second copy of the certificate in a keyring is joined to the first.
 		ring, err := ParseCertificates(packetOctets(t, packets, clean.packets), policy.Limits{})
-		if err != nil || len(ring) != 2 || len(ring[1].Subkeys) != 1 || !ring[1].Subkeys[0].State(at, nil).Valid {
+		if err != nil || len(ring) != 1 || len(ring[0].Subkeys) != 1 || !ring[0].Subkeys[0].State(at, nil).Revoked {
 			t.Error(name, "keyring:", err)
 		}
 	}

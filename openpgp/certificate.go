@@ -137,4 +137,8 @@ type KeyState struct {
 }
 
 // Keyring is a set of certificates.
+//
+// A call that is given several certificates of one primary key, in one keyring
+// or in several, puts them together as [ReadCertificates] does, so that a
+// revocation in any of them holds. The certificates given are not changed.
 type Keyring []*Certificate

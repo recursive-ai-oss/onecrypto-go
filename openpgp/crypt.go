@@ -34,10 +34,19 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 	if len(to)+len(o.Hidden) > maxRecipients || len(o.Passwords) > maxPasswords {
 		return limited("recipient count")
 	}
+	// Each primary key is a recipient once, judged by all the copies of its
+	// certificate, and hidden if any of them was to be.
+	hidden, err := oneEach(o.Hidden, o.Revokers, o.ClassicalOnly, to)
+	if err != nil {
+		return err
+	}
+	if to, err = oneEach(without(to, o.Hidden), o.Revokers, o.ClassicalOnly); err != nil {
+		return err
+	}
 	// The other recipients may be the designated revokers of one.
-	o.Revokers = slices.Concat(o.Revokers, to, o.Hidden)
+	o.Revokers = slices.Concat(o.Revokers, to, hidden)
 	var list []*recipient
-	for i, c := range append(slices.Clip(to), o.Hidden...) {
+	for i, c := range append(slices.Clip(to), hidden...) {
 		r, err := newRecipient(c, o.HideRecipients || i >= len(to), &o)
 		if err != nil {
 			return err
@@ -62,6 +71,8 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 	var signers []*signing
 	signOpts := o.Sign
 	if len(o.Signers) > 0 {
+		// A copy of a signer's certificate may be among these.
+		signOpts.Revokers = slices.Concat(signOpts.Revokers, o.Revokers)
 		if signers, err = resolveSigners(o.Signers, &signOpts, true); err != nil {
 			return err
 		}

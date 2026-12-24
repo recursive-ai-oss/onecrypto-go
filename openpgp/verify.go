@@ -94,7 +94,7 @@ func (v *verifier) start(ds *digests, p *pending) {
 		s = *p.sig
 		// A version 6 salt makes a hash of its own: none is spent on a key
 		// that was not given.
-		if s.Version == 6 && len(v.candidates(p.sig)) == 0 {
+		if k, err := v.candidates(p.sig); s.Version == 6 && err == nil && len(k) == 0 {
 			return
 		}
 	} else {
@@ -187,6 +187,8 @@ type verifier struct {
 	encryptedTo [][]byte
 	// compressed counts the input of the outermost compressed packet.
 	compressed *countedReader
+	// joined are the certificates of which several copies were given, as one.
+	joined map[string]*Certificate
 }
 
 func newVerifier(opts *VerifyOptions) *verifier {
@@ -656,22 +658,53 @@ func (v *verifier) conclude(result *Result, list []*pending, literal []byte) err
 
 // candidates returns the given keys that a signature names, or all of them
 // when it names none.
-func (v *verifier) candidates(s *packet.Signature) []*Key {
+func (v *verifier) candidates(s *packet.Signature) ([]*Key, error) {
 	fps, ids := s.Issuers()
 	all := append(slices.Clip(fps), ids...)
+	named := func(k *Key) bool {
+		if len(all) == 0 {
+			return k.Public.Algorithm == s.Algorithm
+		}
+		return slices.ContainsFunc(all, func(id []byte) bool { return matches(k, id) })
+	}
 	var out []*Key
 	for _, c := range v.opts.Signers {
-		for _, k := range c.Keys() {
+		if !slices.ContainsFunc(c.Keys(), named) ||
+			slices.ContainsFunc(out, func(k *Key) bool { return bytes.Equal(k.cert.Primary.fingerprint, c.Primary.fingerprint) }) {
+			continue
+		}
+		// A key is taken from whichever copy has it and judged by all of them,
+		// those among the revokers included.
+		full, err := v.together(c)
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range full.Keys() {
 			if len(out) >= maxKeyTries {
-				return out
+				return out, nil
 			}
-			named := slices.ContainsFunc(all, func(id []byte) bool { return matches(k, id) })
-			if named || len(all) == 0 && k.Public.Algorithm == s.Algorithm {
+			if named(k) {
 				out = append(out, k)
 			}
 		}
 	}
-	return out
+	return out, nil
+}
+
+// together is together over the certificates given, made once for each.
+func (v *verifier) together(c *Certificate) (*Certificate, error) {
+	if full := v.joined[string(c.Primary.fingerprint)]; full != nil {
+		return full, nil
+	}
+	full, err := together(c, v.opts.Signers, v.opts.Revokers)
+	if err != nil || full == c {
+		return full, err
+	}
+	if v.joined == nil {
+		v.joined = map[string]*Certificate{}
+	}
+	v.joined[string(c.Primary.fingerprint)] = full
+	return full, nil
 }
 
 // intended reports whether the signature names its intended recipients (RFC
@@ -728,7 +761,10 @@ func (v *verifier) judge(p *pending, literal []byte, tried *int) *Signature {
 	if s.Type != packet.SigBinary && s.Type != packet.SigText {
 		return set(StatusInvalid, errs.ErrTampered, "not a signature of data")
 	}
-	candidates := v.candidates(s)
+	candidates, err := v.candidates(s)
+	if err != nil {
+		return fail(err)
+	}
 	if len(candidates) == 0 {
 		return set(StatusNoKey, errs.ErrWrongKey, "no certificate given has the signing key")
 	}

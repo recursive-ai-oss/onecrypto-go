@@ -213,6 +213,7 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 		}
 	}
 	operations, skipped := 0, false
+	secret := secretKeys(d.keys)
 	for _, p := range s.public {
 		// RFC 9580 5.1: version 3 packets go with version 1 data, version 6
 		// with version 2.
@@ -270,21 +271,16 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 				return nil, err
 			}
 		}
-		for _, cert := range d.keys {
-			for _, k := range cert.Keys() {
-				if k.Secret == nil {
-					continue
-				}
-				err := try(k, func() (privateOps, error) {
-					priv, err := d.unlock.private(k)
-					if err != nil {
-						return privateOps{}, err
-					}
-					return opsFor(priv)
-				})
+		for _, k := range secret {
+			err := try(k, func() (privateOps, error) {
+				priv, err := d.unlock.private(k)
 				if err != nil {
-					return nil, err
+					return privateOps{}, err
 				}
+				return opsFor(priv)
+			})
+			if err != nil {
+				return nil, err
 			}
 		}
 	}

@@ -9,6 +9,7 @@ import (
 
 	"recursiveai.org/go/onecrypto/openpgp"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
+	"recursiveai.org/go/onecrypto/policy"
 )
 
 // BlobType says what a keybox blob holds.
@@ -213,6 +214,8 @@ func (b *Blob) Certificates(l Limits) (openpgp.Keyring, error) {
 }
 
 // Certificates returns the certificates of every OpenPGP blob, in file order.
+// Certificates of one primary key in several blobs are returned as one, at the
+// place of the first, as [openpgp.ReadCertificates] reads them from one file.
 func (k *Keybox) Certificates(l Limits) (openpgp.Keyring, error) {
 	var out openpgp.Keyring
 	for _, b := range k.Blobs {
@@ -224,6 +227,47 @@ func (k *Keybox) Certificates(l Limits) (openpgp.Keyring, error) {
 			return nil, err
 		}
 		out = append(out, c...)
+	}
+	return joinCopies(out)
+}
+
+// joinCopies reads the certificates that share a primary key again, together.
+func joinCopies(ring openpgp.Keyring) (openpgp.Keyring, error) {
+	if len(ring) < 2 {
+		return ring, nil
+	}
+	at := make(map[string][]*openpgp.Certificate, len(ring))
+	for _, c := range ring {
+		fp := string(c.Fingerprint())
+		at[fp] = append(at[fp], c)
+	}
+	if len(at) == len(ring) {
+		return ring, nil
+	}
+	var out openpgp.Keyring
+	for _, c := range ring {
+		fp := string(c.Fingerprint())
+		copies := at[fp]
+		if copies == nil {
+			continue // joined at an earlier one
+		}
+		delete(at, fp)
+		if len(copies) > 1 {
+			var b bytes.Buffer
+			for _, one := range copies {
+				if _, err := one.WriteSecretTo(&b); err != nil {
+					return nil, err
+				}
+			}
+			// What was read once is not held to the reading limits again.
+			joined, err := openpgp.ParseCertificates(b.Bytes(), policy.Limits{MaxContentSize: int64(b.Len()),
+				MaxPacketSize: b.Len(), MaxPackets: 1 << 30, MaxMPIBits: 1 << 16, MaxSubpackets: 1 << 20})
+			if err != nil {
+				return nil, err
+			}
+			c = joined[0]
+		}
+		out = append(out, c)
 	}
 	return out, nil
 }

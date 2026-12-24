@@ -795,7 +795,14 @@ func (k *Key) State(at time.Time, p *policy.Policy, revokers ...*Certificate) Ke
 	if k.cert == nil {
 		return KeyState{Reason: "no certificate"}
 	}
-	j := k.cert.judge(at, at, p)
+	c, err := together(k.cert, revokers)
+	if err == nil && c != k.cert {
+		k = c.same(k)
+	}
+	if err != nil || k == nil {
+		return KeyState{Reason: "the copies of the certificate could not be joined"}
+	}
+	j := c.judge(at, at, p)
 	j.revokers = revokers
 	return j.state(k)
 }
@@ -807,6 +814,22 @@ func (k *Key) State(at time.Time, p *policy.Policy, revokers ...*Certificate) Ke
 // signature checks (see [Key.State]). An unjudged key is never used, so an
 // older key that was judged in full may be returned in place of a newer one.
 func (c *Certificate) SigningKey(at time.Time, p *policy.Policy, revokers ...*Certificate) (*Key, error) {
+	full, err := together(c, revokers)
+	if err != nil {
+		return nil, err
+	}
+	k, err := full.signingKey(at, p, revokers)
+	if err == nil && full != c {
+		// The key of c, unless only another copy has it.
+		if own := c.same(k); own != nil {
+			k = own
+		}
+	}
+	return k, err
+}
+
+// signingKey is SigningKey for a certificate without copies among revokers.
+func (c *Certificate) signingKey(at time.Time, p *policy.Policy, revokers []*Certificate) (*Key, error) {
 	j := c.judge(at, at, p)
 	j.revokers = revokers
 	primary, _ := j.primary()
@@ -833,7 +856,18 @@ func (c *Certificate) SigningKey(at time.Time, p *policy.Policy, revokers ...*Ce
 // signature checks are not returned, so the list may hold only older keys, or
 // none.
 func (c *Certificate) EncryptionKeys(at time.Time, p *policy.Policy, revokers ...*Certificate) []*Key {
-	keys, _ := c.encryptionKeys(at, p, revokers)
+	full, err := together(c, revokers)
+	if err != nil {
+		return nil
+	}
+	keys, _ := full.encryptionKeys(at, p, revokers)
+	if full != c {
+		for i, k := range keys {
+			if own := c.same(k); own != nil {
+				keys[i] = own
+			}
+		}
+	}
 	return keys
 }
 

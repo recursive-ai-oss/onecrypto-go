@@ -224,6 +224,11 @@ func ReadLookupResponse(response []byte, opts *LookupOptions) (Keyring, error) {
 			return nil, malformed("response: no public key")
 		}
 	}
+	// Blocks may repeat a certificate.
+	ring, err := oneEach(ring)
+	if err != nil {
+		return nil, err
+	}
 	var out Keyring
 	for _, c := range ring {
 		if c.HasSecret() {
