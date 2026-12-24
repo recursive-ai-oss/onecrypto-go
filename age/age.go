@@ -263,7 +263,9 @@ func DecryptBytes(data []byte, identities ...Identity) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := bytes.NewBuffer(make([]byte, 0, min(len(data), 1<<20)))
+	// The content is shorter than the file, which is in memory already, so one
+	// allocation holds it. ReadFrom wants MinRead octets free to see the end.
+	out := bytes.NewBuffer(make([]byte, 0, len(data)+bytes.MinRead))
 	if _, err := out.ReadFrom(r); err != nil {
 		return nil, err
 	}

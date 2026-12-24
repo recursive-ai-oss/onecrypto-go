@@ -924,28 +924,69 @@ func (e *encryption) stream(w io.Writer, content io.Reader) error {
 	return nil
 }
 
-// whole returns the message in DER.
+// whole returns the message in DER. The length of every element is known
+// before the content is encrypted, so the message is allocated once, at its
+// size, and the content is encrypted into it.
 func (e *encryption) whole(content []byte) ([]byte, error) {
-	var ciphertext bytes.Buffer
-	tag, err := e.encryptContent(&ciphertext, bytes.NewReader(content))
+	encryptedLen := len(content)
+	var placeholder []byte // of the length of the tag
+	if e.cipher.aead {
+		placeholder = make([]byte, 16)
+	} else {
+		encryptedLen += aes.BlockSize - encryptedLen%aes.BlockSize // RFC 5652 6.3
+	}
+	var outerType, head, algorithm, tail der.Builder
+	outerType.OID(e.outerType())
+	e.head(&head)
+	e.algorithm(&algorithm)
+	e.tail(&tail, placeholder)
+	var parts [4][]byte
+	for i, b := range []*der.Builder{&outerType, &head, &algorithm, &tail} {
+		var err error
+		if parts[i], err = b.Bytes(); err != nil {
+			return nil, err
+		}
+	}
+	// size is that of an element with a tag number under 31.
+	size := func(length int) int {
+		var header [16]byte
+		return len(der.AppendHeader(header[:0], der.ClassUniversal, der.TagSequence, true, length)) + length
+	}
+	infoLen := len(parts[2]) + size(encryptedLen)            // EncryptedContentInfo
+	bodyLen := len(parts[1]) + size(infoLen) + len(parts[3]) // the content type
+	outerLen := len(parts[0]) + size(size(bodyLen))          // ContentInfo
+	out := &appender{make([]byte, 0, size(outerLen))}
+
+	sequence := func(length int) {
+		out.b = der.AppendHeader(out.b, der.ClassUniversal, der.TagSequence, true, length)
+	}
+	sequence(outerLen)
+	out.b = append(out.b, parts[0]...)
+	out.b = der.AppendHeader(out.b, der.ClassContext, 0, true, size(bodyLen))
+	sequence(bodyLen)
+	out.b = append(out.b, parts[1]...)
+	sequence(infoLen)
+	out.b = append(out.b, parts[2]...)
+	out.b = der.AppendHeader(out.b, der.ClassContext, 0, false, encryptedLen)
+	tag, err := e.encryptContent(out, bytes.NewReader(content))
 	if err != nil {
 		return nil, err
 	}
 	var b der.Builder
-	b.Sequence(func(b *der.Builder) {
-		b.OID(e.outerType())
-		b.Explicit(0, func(b *der.Builder) {
-			b.Sequence(func(b *der.Builder) {
-				e.head(b)
-				b.Sequence(func(b *der.Builder) {
-					e.algorithm(b)
-					b.Primitive(der.ClassContext, 0, ciphertext.Bytes())
-				})
-				e.tail(b, tag)
-			})
-		})
-	})
-	return b.Bytes()
+	e.tail(&b, tag)
+	after, err := b.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return append(out.b, after...), nil
+}
+
+// appender is a writer onto the end of a slice.
+type appender struct{ b []byte }
+
+func (a *appender) Write(p []byte) (int, error) {
+	a.b = append(a.b, p...)
+	return len(p), nil
 }
 
 // Encrypt encrypts content to every recipient and writes an AuthEnvelopedData
