@@ -3,7 +3,7 @@ name: ci
 # Every supported Go release on Linux, Windows and macOS: for main, ci-check/** and release/** branches, pull
 # requests to main, manual runs and once a week. Other branches run quick.yml.
 # The race detector runs on Linux, except on the openpgp package. No PKCS#11 token is installed, so the hwkeys
-# tests that need one are skipped. The pdf module is not tested here yet, nor are interop and bench.
+# tests that need one are skipped. interop and bench are not tested here.
 on:
   push:
     branches: [main, 'ci-check/**', 'release/**']
@@ -76,6 +76,7 @@ jobs:
         run: |
           openssl version
           go vet ./...
+          go -C pdf vet ./...
           go -C cmd/onecrypto vet ./...
           go -C hwkeys vet ./...
       - name: test
@@ -90,7 +91,7 @@ jobs:
             macOS) race=; p=1; go test -p 1 -count=1 -timeout 20m ./... ;;
             *) race=; p=2; go test -p 2 -count=1 -timeout 20m ./... ;;
           esac
-          for m in cmd/onecrypto hwkeys; do
+          for m in pdf cmd/onecrypto hwkeys; do
             go -C $m test $race -p $p -count=1 -timeout 20m ./...
           done
 
@@ -133,6 +134,7 @@ jobs:
         run: |
           openssl version
           go vet ./...
+          go -C pdf vet ./...
           go -C cmd/onecrypto vet ./...
           go -C hwkeys vet ./...
       - name: test (Go 1.24)
@@ -147,7 +149,7 @@ jobs:
             macOS) race=; p=1; go test -p 1 -count=1 -timeout 20m ./... ;;
             *) race=; p=2; go test -p 2 -count=1 -timeout 20m ./... ;;
           esac
-          for m in cmd/onecrypto hwkeys; do
+          for m in pdf cmd/onecrypto hwkeys; do
             go -C $m test $race -p $p -count=1 -timeout 20m ./...
           done
       - name: set up Go 1.25
@@ -161,6 +163,7 @@ jobs:
         run: |
           openssl version
           go vet ./...
+          go -C pdf vet ./...
           go -C cmd/onecrypto vet ./...
           go -C hwkeys vet ./...
       - name: test (Go 1.25)
@@ -175,7 +178,7 @@ jobs:
             macOS) race=; p=1; go test -p 1 -count=1 -timeout 20m ./... ;;
             *) race=; p=2; go test -p 2 -count=1 -timeout 20m ./... ;;
           esac
-          for m in cmd/onecrypto hwkeys; do
+          for m in pdf cmd/onecrypto hwkeys; do
             go -C $m test $race -p $p -count=1 -timeout 20m ./...
           done
       - name: set up Go 1.26
@@ -189,6 +192,7 @@ jobs:
         run: |
           openssl version
           go vet ./...
+          go -C pdf vet ./...
           go -C cmd/onecrypto vet ./...
           go -C hwkeys vet ./...
       - name: test (Go 1.26)
@@ -203,7 +207,7 @@ jobs:
             macOS) race=; p=1; go test -p 1 -count=1 -timeout 20m ./... ;;
             *) race=; p=2; go test -p 2 -count=1 -timeout 20m ./... ;;
           esac
-          for m in cmd/onecrypto hwkeys; do
+          for m in pdf cmd/onecrypto hwkeys; do
             go -C $m test $race -p $p -count=1 -timeout 20m ./...
           done
       - name: set up Go 1.27
@@ -217,6 +221,7 @@ jobs:
         run: |
           openssl version
           go vet ./...
+          go -C pdf vet ./...
           go -C cmd/onecrypto vet ./...
           go -C hwkeys vet ./...
       - name: test (Go 1.27)
@@ -231,6 +236,6 @@ jobs:
             macOS) race=; p=1; go test -p 1 -count=1 -timeout 20m ./... ;;
             *) race=; p=2; go test -p 2 -count=1 -timeout 20m ./... ;;
           esac
-          for m in cmd/onecrypto hwkeys; do
+          for m in pdf cmd/onecrypto hwkeys; do
             go -C $m test $race -p $p -count=1 -timeout 20m ./...
           done
