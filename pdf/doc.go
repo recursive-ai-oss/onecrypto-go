@@ -45,6 +45,9 @@
 // either no appearance for what it shows or a form with NeedAppearances.
 //
 // A field whose /Parent is not the field it is listed under is not filled in.
+// Fields of one full name count as one: if one may not be filled in, none is,
+// and no field is where the form holds a name that is not a string of plain
+// text, or one too long to compare.
 //
 // [ChangeOptions.AllowFormFilling] adds values for form fields that were empty,
 // and [ChangeOptions.AllowAnnotations] links that show nothing on a document

@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"slices"
 	"strings"
+	"unicode"
 
 	"recursiveai.org/go/onepdf"
 )
@@ -91,7 +92,10 @@ type ChangeOptions struct {
 	// Viewers show the value of a field in every widget below it, over a value
 	// of their own too. So a value set on a field fills in all of them: if one
 	// may not be filled in, the change is refused, and if one showed a value,
-	// the field counts as having had one.
+	// the field counts as having had one. The same holds for all fields of one
+	// full name, which are one field (12.7.4.2), however the name is written.
+	// Where a field name is not a string of plain text, or is too long to
+	// compare, no field is filled in.
 	//
 	// What it does not accept by itself, because what the page then shows
 	// couldn't be checked: ticking a check box or choosing a radio button, and
@@ -205,9 +209,9 @@ const (
 // fieldState is what a field or widget of the signed revision is, with what it
 // inherits from its parents.
 type fieldState struct {
-	name string
-	// long is set when the name was cut short.
-	long              bool
+	// name is the full name by the fields it is listed under, and parentName
+	// by its /Parent, both as names are compared.
+	name, parentName  string
 	kind              onepdf.Name
 	flags             int64
 	signature, signed bool
@@ -257,10 +261,13 @@ type analysis struct {
 	// before holds the object numbers of s.
 	before []int
 	// typed is set when s has a field other than a signature field. names
-	// holds the full names of its fields, set for those of signed signature
-	// fields.
+	// holds the full names of its fields as they are compared, set for those
+	// of signed signature fields.
 	typed bool
 	names map[string]bool
+	// unsure is set when a field has a name that cannot be compared, so that
+	// any two fields of s may be one.
+	unsure bool
 	// left is what s leaves to the default resources, read when first asked.
 	left *leftNames
 }
@@ -590,13 +597,18 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 	// strays are fields that name a parent other than the one they are listed
 	// under; they inherit from it all the same.
 	var strays []*onepdf.Dict
-	// above keeps the names read under each parent, so that many fields naming
+	// above keeps what was read under each parent, so that many fields naming
 	// one parent do not read it again and again.
-	type named struct {
-		name string
-		long bool
+	above := map[onepdf.Ref]inherited{}
+	fromAbove := func(d *onepdf.Dict) inherited {
+		r, _ := d.Raw("Parent").(onepdf.Ref)
+		n, known := above[r]
+		if !known || r == (onepdf.Ref{}) {
+			n = a.readAbove(d)
+			above[r] = n
+		}
+		return n
 	}
-	above := map[onepdf.Ref]named{}
 	for len(stack) > 0 && a.step() {
 		it := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -621,35 +633,35 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		}
 		state := it.state
 		state.twice = state.twice || twice
+		// A viewer that follows /Parent knows a child that has none by its own
+		// name.
+		var parentName string
 		// A field inherits from the parent it names (12.7.4.1). Where that is not the field it is listed under, what
 		// it holds is not known here, and it may not be filled.
 		if d.Has("Parent") {
 			p, ok := d.Raw("Parent").(onepdf.Ref)
 			if it.parent < 0 {
-				r, _ := d.Raw("Parent").(onepdf.Ref)
-				n, known := above[r]
-				if !known || r == (onepdf.Ref{}) {
-					n.name, n.long = a.nameAbove(d)
-					above[r] = n
-				}
-				state.name, state.long = n.name, n.long
+				state.name = fromAbove(d).name
+				parentName = state.name
+			} else if ok && p.Number == tree[it.parent].number {
+				parentName = state.parentName
+			} else {
+				parentName = fromAbove(d).name
 			}
 			if it.parent < 0 || !ok || p.Number != tree[it.parent].number {
 				state.blocked = true
 				strays = append(strays, d)
 			}
 		}
-		if t, ok := d.Text("T"); ok {
-			if !a.charge(len(t)/64 + len(state.name)/64) {
-				return
-			}
-			if state.name != "" {
-				state.name += "."
-			}
-			state.name += t.Text()
-			if len(state.name) > maxName {
-				state.name, state.long = strings.Clone(state.name[:maxName]), true
-			}
+		partial := a.partialName(d)
+		if !a.charge(len(partial)/64 + len(state.name)/64 + len(parentName)/64) {
+			return
+		}
+		state.name, state.parentName = a.joinName(state.name, partial), a.joinName(parentName, partial)
+		// Without a name or a /Parent it is only a widget of the field it is
+		// listed under.
+		if partial == "" && !d.Has("Parent") {
+			state.parentName = state.name
 		}
 		if ft := nameOf(d, "FT"); ft != "" {
 			state.kind, state.signature = ft, ft == "Sig"
@@ -665,17 +677,19 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		if len(kids) == 0 && !state.signature {
 			a.typed = true
 		}
-		if state.name != "" {
-			a.names[state.name] = a.names[state.name] || state.signature && state.signed
+		for _, name := range []string{state.name, state.parentName} {
+			if name != "" {
+				a.names[name] = a.names[name] || state.signature && state.signed
+			}
 		}
 		if indirect {
 			a.assign(ref.Number, roleField)
 			// A value of its own, kept, is what a field shows, whatever
-			// has become of the one above it.
+			// has become of the one above it. An empty one shows nothing.
 			if now := dictOf(object(a.n, ref.Number)); now != nil {
 				if !a.equal(d.Raw("V"), now.Raw("V")) {
 					state.filled = true
-				} else if d.Has("V") {
+				} else if d.Has("V") && !emptyText(resolve(a.s, d.Raw("V"))) {
 					state.filled = false
 				}
 			}
@@ -703,18 +717,41 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 	// A widget is below the parent it names, listed among its kids or not, and
 	// so on up: the chain is followed to the first field of the tree. walked keeps each step from being taken twice, circles included.
 	walked := map[onepdf.Ref]bool{}
+	// unlisted holds the widgets of pages that the form does not list.
+	var unlisted []fieldState
+	taken := map[onepdf.Ref]bool{}
 	for _, o := range annots {
 		if !a.step() {
 			return
 		}
 		if ref, ok := o.(onepdf.Ref); ok {
-			if _, listed := a.fields[ref.Number]; listed {
+			if _, listed := a.fields[ref.Number]; listed || taken[ref] {
 				continue
 			}
+			taken[ref] = true
 		}
-		if d := dictOf(resolve(a.s, o)); d != nil {
-			strays = append(strays, d)
+		d := dictOf(resolve(a.s, o))
+		if d == nil {
+			continue
 		}
+		strays = append(strays, d)
+		if nameOf(d, "Subtype") != "Widget" {
+			continue
+		}
+		var up inherited
+		if d.Has("Parent") {
+			up = fromAbove(d)
+		}
+		partial := a.partialName(d)
+		if !a.charge(len(partial)/64 + len(up.name)/64) {
+			return
+		}
+		w := a.inherit(d, up)
+		name := a.joinName(up.name, partial)
+		if name != "" {
+			a.names[name] = a.names[name]
+		}
+		unlisted = append(unlisted, fieldState{name: name, parentName: name, kind: w.kind, flags: w.flags, held: w.held})
 	}
 	for _, d := range strays {
 		for next := d.Raw("Parent"); next != nil && a.step(); {
@@ -741,30 +778,183 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 	// show it there, over a value of their own too. So the field is filled in
 	// only if all of them may be, and a value set there takes the place of any
 	// they show.
-	for i := len(tree) - 1; i >= 0 && a.step(); i-- {
-		e := tree[i]
-		if e.number != 0 {
-			e.state.twice = a.fields[e.number].twice
-		}
-		if e.parent >= 0 {
-			up := &tree[e.parent].state
-			// A button among text fields, or the reverse, is not one field.
-			if !a.mayFill(e.state) || (e.state.kind == "Btn") != (up.kind == "Btn") {
-				up.blocked = true
+	up := func() {
+		for i := len(tree) - 1; i >= 0 && a.step(); i-- {
+			e := &tree[i]
+			if e.number != 0 {
+				e.state.twice = a.fields[e.number].twice
 			}
-			up.over = up.over || e.state.held || e.state.over
+			if e.parent < 0 {
+				continue
+			}
+			above := &tree[e.parent].state
+			// A button among text fields, or the reverse, is not one field.
+			if !a.mayFill(e.state) || (e.state.kind == "Btn") != (above.kind == "Btn") {
+				above.blocked = true
+			}
+			above.over = above.over || e.state.held || e.state.over
 		}
+	}
+	up()
+	// Fields of one full name are one field (12.7.4.2), and viewers show the
+	// value of one in the widgets of the others, whether or not the form says
+	// they are related. So what holds of one holds of all. A field that has two
+	// names belongs to both.
+	type group struct {
+		count         int
+		blocked, over bool
+		// buttons and others say which types the fields have.
+		buttons, others bool
+	}
+	groups := map[string]*group{}
+	of := func(name string) *group {
+		if name == "" || !a.charge(1+len(name)/64) {
+			return &group{}
+		}
+		g := groups[name]
+		if g == nil {
+			g = &group{}
+			groups[name] = g
+		}
+		return g
+	}
+	join := func(name string, f fieldState, first bool) {
+		g := of(name)
+		if first {
+			g.count++
+		}
+		g.blocked = g.blocked || !a.mayFill(f)
+		g.over = g.over || f.held || f.over
+		g.buttons = g.buttons || f.kind == "Btn"
+		g.others = g.others || f.kind == "Tx" || f.kind == "Ch"
+	}
+	for _, f := range unlisted {
+		join(f.name, f, true)
+	}
+	// What a group adds to one field reaches the fields above it, which may
+	// have names of their own, so this is repeated until nothing changes.
+	for round := 0; !a.unsure; round++ {
+		for i := range tree {
+			if !a.step() {
+				return
+			}
+			f := tree[i].state
+			join(f.name, f, round == 0)
+			if f.parentName != f.name {
+				join(f.parentName, f, round == 0)
+			}
+		}
+		changed := false
+		for i := range tree {
+			if !a.step() {
+				return
+			}
+			f := &tree[i].state
+			for _, name := range []string{f.name, f.parentName} {
+				g := of(name)
+				if g.count < 2 {
+					continue
+				}
+				if g.blocked && !f.blocked {
+					f.blocked, changed = true, true
+				}
+				// A value of one type is none for a field of another.
+				if (g.over || g.buttons && g.others) && !f.over {
+					f.over, changed = true, true
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+		// Names that lead into one another this far are not sorted out.
+		a.unsure = round == 4
+		up()
+	}
+	for _, e := range tree {
 		if f, ok := a.fields[e.number]; ok {
 			f.blocked = f.blocked || e.state.blocked
 			f.over = f.over || e.state.over
 			a.fields[e.number] = f
 		}
 	}
+	if a.unsure {
+		for n, f := range a.fields {
+			f.blocked = true
+			a.fields[n] = f
+		}
+	}
 }
 
-// nameAbove returns the name that the parents of a field give it, following
-// /Parent (ISO 32000-2 12.7.4.2), cut to maxName and reported long then.
-func (a *analysis) nameAbove(d *onepdf.Dict) (name string, long bool) {
+// joinName puts a partial name after a full name. The periods of a partial name
+// separate names as well, and empty parts are passed over, so that names are
+// equal where viewers may take them for one. A name too long to be compared
+// sets unsure.
+func (a *analysis) joinName(name, partial string) string {
+	for partial != "" {
+		var part string
+		if part, partial, _ = strings.Cut(partial, "."); part == "" {
+			continue
+		}
+		if name != "" {
+			part = "." + part
+		}
+		if len(name)+len(part) > maxName {
+			a.unsure = true
+			return name
+		}
+		name += part
+	}
+	return name
+}
+
+// partialName returns the text of the /T of a field, "" when it has none. One
+// that viewers may not all read alike, being no string or holding what is not
+// plain text, sets unsure.
+func (a *analysis) partialName(d *onepdf.Dict) string {
+	v := d.Get("T")
+	if v == nil {
+		return ""
+	}
+	s, ok := v.(onepdf.String)
+	if !ok || !a.charge(len(s)/64) {
+		a.unsure = true
+		return ""
+	}
+	text := s.Text()
+	if strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) || r == '\uFFFD' || r == '\uFEFF' }) {
+		a.unsure = true
+	}
+	return text
+}
+
+// inherited is what the fields above a dictionary give it.
+type inherited struct {
+	name  string
+	kind  onepdf.Name
+	flags int64
+	held  bool
+}
+
+// inherit adds to what is inherited from above what d says itself. The type is
+// the nearest one; a flag or a value anywhere counts.
+func (a *analysis) inherit(d *onepdf.Dict, up inherited) inherited {
+	if ft := nameOf(d, "FT"); ft != "" {
+		up.kind = ft
+	}
+	if d.Has("Ff") {
+		up.flags |= d.IntOr("Ff", 0)
+	}
+	if d.Has("V") {
+		up.held = up.held || !emptyText(resolve(a.s, d.Raw("V")))
+	}
+	return up
+}
+
+// readAbove reads the fields that d is below, following /Parent (ISO 32000-2
+// 12.7.4.1 and 12.7.4.2).
+func (a *analysis) readAbove(d *onepdf.Dict) inherited {
+	var chain []*onepdf.Dict
 	seen := map[onepdf.Ref]bool{}
 	for next := d.Raw("Parent"); next != nil && a.step(); {
 		if p, ok := next.(onepdf.Ref); ok {
@@ -779,18 +969,24 @@ func (a *analysis) nameAbove(d *onepdf.Dict) (name string, long bool) {
 		if up == nil {
 			break
 		}
-		if t, ok := up.Text("T"); ok && a.charge(len(t)/64+len(name)/64) {
-			if name != "" {
-				name = "." + name
-			}
-			name = t.Text() + name
-			if len(name) > maxName {
-				name, long = strings.Clone(name[:maxName]), true
-			}
+		// So long a chain is not put together.
+		if len(chain) == maxName {
+			a.unsure = true
+			break
 		}
+		chain = append(chain, up)
 		next = up.Raw("Parent")
 	}
-	return name, long
+	var out inherited
+	for i := len(chain) - 1; i >= 0; i-- {
+		partial := a.partialName(chain[i])
+		if !a.charge(1 + len(partial)/64 + len(out.name)/64) {
+			break
+		}
+		out = a.inherit(chain[i], out)
+		out.name = a.joinName(out.name, partial)
+	}
+	return out
 }
 
 const (
@@ -1023,7 +1219,7 @@ func (a *analysis) permissions(form *onepdf.AcroForm) {
 			names = map[string]bool{}
 			for _, x := range a.list(a.s, l.Raw("Fields")) {
 				if s, ok := x.(onepdf.String); ok && a.charge(len(s)/64) {
-					names[s.Text()] = true
+					names[a.joinName("", s.Text())] = true
 				}
 			}
 			if shared {
@@ -1064,33 +1260,31 @@ func (a *analysis) permissions(form *onepdf.AcroForm) {
 }
 
 // locked reports whether a field lock (ISO 32000-2 12.7.5.5) covers the field.
-// A name too long to be read whole counts as covered.
 func (a *analysis) locked(f fieldState) bool {
-	if f.long && len(a.locks) > 0 {
-		return true
-	}
 	for _, l := range a.locks {
 		if !a.step() {
 			return true
 		}
-		// A lock on a field covers its children.
-		listed := l.names[f.name]
-		for i := 0; !listed && i < len(f.name); i++ {
-			if f.name[i] == '.' {
-				listed = !a.charge(1+i/64) || l.names[f.name[:i]]
+		for _, name := range []string{f.name, f.parentName} {
+			// A lock on a field covers its children.
+			listed := l.names[name]
+			for i := 0; !listed && i < len(name); i++ {
+				if name[i] == '.' {
+					listed = !a.charge(1+i/64) || l.names[name[:i]]
+				}
 			}
-		}
-		switch l.action {
-		case "Include":
-			if listed {
+			switch l.action {
+			case "Include":
+				if listed {
+					return true
+				}
+			case "Exclude":
+				if !listed {
+					return true
+				}
+			default:
 				return true
 			}
-		case "Exclude":
-			if !listed {
-				return true
-			}
-		default:
-			return true
 		}
 	}
 	return false
@@ -1744,9 +1938,13 @@ func (a *analysis) newWidget(parent int, x onepdf.Object, field bool) {
 	widget := nameOf(d, "Subtype") == "Widget"
 	signature := nameOf(d, "FT") == "Sig"
 	// ISO 32000-2 12.7.4.2: fields of one full name are one field.
-	if t, ok := d.Text("T"); ok && widget && !d.Has("Parent") && a.charge(len(t)/64) {
-		name := t.Text()
-		if signed, taken := a.names[name]; taken || len(name) > maxName {
+	if d.Has("T") && widget && !d.Has("Parent") {
+		unsure := a.unsure
+		a.unsure = false
+		name := a.joinName("", a.partialName(d))
+		unread := a.unsure
+		a.unsure = unsure
+		if signed, taken := a.names[name]; taken || unread {
 			description := "a field with the name of another was added"
 			if signed {
 				description = "a field with the name of a signed one was added"
