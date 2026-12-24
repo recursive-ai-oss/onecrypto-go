@@ -226,8 +226,9 @@ type judge struct {
 	// over is set when a check did not fit in the budget while the current key
 	// was judged, which is then not valid: what was left unread may revoke it.
 	over bool
-	// userLimit is the bound, if any, that left a user ID unbound.
-	userLimit string
+	// unjudged is the self-certification of the user ID last asked about that
+	// would be in force, had a bound not ended the search for its revocation.
+	unjudged *packet.Signature
 	// given caches what givenKeys returns.
 	given map[string]*Key
 	// failed counts the signatures that did not check: see maxFailedChecks.
@@ -488,6 +489,9 @@ func (j *judge) givenKeys() map[string]*Key {
 	for _, c := range j.revokers {
 		for _, k := range c.Keys() {
 			fp := k.Fingerprint()
+			if len(fp) < 8 {
+				continue
+			}
 			// RFC 9580 5.5.4: the key ID starts a version 6 fingerprint and ends
 			// a version 4 one.
 			id := fp[len(fp)-8:]
@@ -529,6 +533,9 @@ func (j *judge) revokerKey(d designation) *Key {
 
 // issuedBy reports whether s names the designated key as its issuer.
 func issuedBy(s *packet.Signature, fingerprint []byte) bool {
+	if len(fingerprint) < 8 {
+		return false
+	}
 	fps, ids := s.Issuers()
 	if slices.ContainsFunc(fps, func(f []byte) bool { return bytes.Equal(f, fingerprint) }) {
 		return true
@@ -642,7 +649,7 @@ var certificationTypes = []packet.SignatureType{
 // userBinding returns the self-certification of a user ID that holds at j.at,
 // or nil when it has none, or it is expired or revoked.
 func (j *judge) userBinding(u *UserID) *packet.Signature {
-	j.checks = 0
+	j.checks, j.unjudged = 0, nil
 	s := j.inForce(u.Signatures, nil, u, certificationTypes...)
 	if s == nil || signatureExpired(s, j.at) {
 		return nil
@@ -660,7 +667,7 @@ func (j *judge) userBinding(u *UserID) *packet.Signature {
 	}
 	revoked := j.revocation(later, nil, u, packet.SigCertificationRevocation)
 	if revoked == tooManyRevocations {
-		j.userLimit = tooManyRevocations
+		j.unjudged = s
 	}
 	if revoked != "" || j.over {
 		return nil
@@ -684,7 +691,7 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 	if oversized(k.Public) {
 		return invalid("RSA key over 8192 bits")
 	}
-	j.checks, j.failed, j.exhausted, j.over, j.userLimit = 0, 0, false, false, ""
+	j.checks, j.failed, j.exhausted, j.over = 0, 0, false, false
 	// Revocations are read first, so that nothing else takes their share of the
 	// budget, and count whatever the self-signatures say.
 	revoked := j.revocation(k.Signatures, nil, nil, packet.SigKeyRevocation)
@@ -696,17 +703,22 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 	// The primary user ID: a marked one before others, then the newest.
 	var best *packet.Signature
 	var rank int64 = -1
+	// cut: the one that would be chosen was left unjudged. skipped: there are
+	// more user IDs than are looked at.
+	cut, skipped := false, false
 	for i, u := range j.cert.UserIDs {
 		if u.Attribute != nil {
 			continue
 		}
 		if i >= maxUserIDs {
-			if len(u.Signatures) > 0 {
-				j.userLimit = tooManyUserIDs
-			}
+			skipped = skipped || len(u.Signatures) > 0
 			continue
 		}
 		s := j.userBinding(u)
+		unjudged := s == nil && j.unjudged != nil
+		if unjudged {
+			s = j.unjudged
+		}
 		if s == nil {
 			continue
 		}
@@ -716,8 +728,13 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 			r += 1 << 33
 		}
 		if r > rank {
-			best, rank = s, r
+			best, rank, cut = s, r, unjudged
 		}
+	}
+	// An older user ID must not stand in for it: it may say less about when
+	// the key expires and what it may do.
+	if cut {
+		best = nil
 	}
 	b.user = best
 	switch {
@@ -729,6 +746,8 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 		return state, b
 	case j.over:
 		return limited(overBudget)
+	case cut:
+		return limited(tooManyRevocations)
 	}
 	// Without the newest self-signatures an expiry or a restriction may be
 	// lost, and an older one would bring the key back.
@@ -739,8 +758,8 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 	if (k.Public.Version >= 6 && b.direct == nil) || (b.direct == nil && b.user == nil) {
 		// A version 4 key is bound by a user ID as well, and one may have been
 		// left unjudged.
-		if k.Public.Version < 6 && j.userLimit != "" {
-			return limited(j.userLimit)
+		if k.Public.Version < 6 && skipped {
+			return limited(tooManyUserIDs)
 		}
 		return invalid("no self-signature in force")
 	}

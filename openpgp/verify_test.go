@@ -244,6 +244,32 @@ func FuzzVerify(f *testing.F) {
 	})
 }
 
+// The signer's certificate is as much a stranger's as the message.
+func FuzzVerifySigner(f *testing.F) {
+	hostile, signed := revokedWithLongKey(f)
+	f.Add(hostile, signed)
+	c := newCertificate(f, Curve25519)
+	msg, err := SignBytes([]byte("x"), []Signer{{Certificate: c}}, nil)
+	if err != nil {
+		f.Fatal(err)
+	}
+	public := publicOf(f, c)
+	f.Add(packetOctets(f, public.packets), msg)
+	p := policy.Standard()
+	p.Limits = policy.Limits{MaxPackets: 200, MaxContentSize: 1 << 16, MaxPacketSize: 1 << 17,
+		MaxDecompressedSize: 1 << 16, MaxMessageOverhead: 1 << 16}
+	f.Fuzz(func(t *testing.T, cert, msg []byte) {
+		ring, err := ParseCertificates(cert, p.Limits)
+		if err != nil {
+			return
+		}
+		ring = ring[:min(len(ring), 4)]
+		if out, _, err := VerifyBytes(msg, &VerifyOptions{Signers: ring, Policy: p}); err != nil && out != nil {
+			t.Fatal("content with an error")
+		}
+	})
+}
+
 func TestMD5Refused(t *testing.T) {
 	r, err := detached(read(t, "gpg-rsa3072-md5.binary.sig"), read(t, "binary"), options(t, "gpg-rsa3072.pub.asc"))
 	if !errors.Is(err, onecrypto.ErrPolicy) || r.Signatures[0].Status != StatusRejected {
