@@ -42,7 +42,10 @@ func (v *verifier) detachedSignatures(r io.Reader) (list []*pending, keys int, e
 			return nil, 0, err
 		}
 		if line == publicKeyHeader && blocks > 0 {
-			keys++ // senders append their key; it is no text that looks signed
+			if err := v.passKeys(armorAfter(publicKeyHeader, br)); err != nil {
+				return nil, 0, err
+			}
+			keys++
 			continue
 		}
 		if line != signatureHeader {
@@ -51,7 +54,7 @@ func (v *verifier) detachedSignatures(r io.Reader) (list []*pending, keys int, e
 			}
 			continue
 		}
-		armor, err := packet.NewArmorReader(io.MultiReader(strings.NewReader(signatureHeader+"\n"), lineReader{br}), nil)
+		armor, err := packet.NewArmorReader(armorAfter(signatureHeader, br), nil)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -67,6 +70,50 @@ func (v *verifier) detachedSignatures(r io.Reader) (list []*pending, keys int, e
 		}
 		blocks++
 	}
+}
+
+// passKeys reads the public key block that senders append to a signature. The
+// label alone proves nothing: other programs show the text of a message that
+// is labelled as a key, so a block that holds anything but keys is refused.
+func (v *verifier) passKeys(r io.Reader) error {
+	armor, err := packet.NewArmorReader(r, nil)
+	if err != nil {
+		return err
+	}
+	packets := packet.NewReader(armor)
+	for first := true; ; first = false {
+		h, body, err := packets.Next()
+		if err == io.EOF {
+			if first {
+				return malformed("signature: a public key block without a key")
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if v.packets++; v.packets > v.limits.MaxPackets {
+			return limited("packet count")
+		}
+		switch h.Tag {
+		case packet.TagPublicKey:
+		case packet.TagPublicSubkey, packet.TagUserID, packet.TagUserAttribute, packet.TagSignature,
+			packet.TagTrust, packet.TagMarker, packet.TagPadding:
+			if first {
+				return malformed("signature: a public key block that does not begin with a key")
+			}
+		default:
+			return malformed("signature: a public key block that holds more than keys")
+		}
+		if _, err := io.Copy(io.Discard, body); err != nil {
+			return err
+		}
+	}
+}
+
+// armorAfter gives a block again whose header line has been read from br.
+func armorAfter(header string, br *bufio.Reader) io.Reader {
+	return io.MultiReader(strings.NewReader(header+"\n"), lineReader{br})
 }
 
 // lineReader gives at most one line at each call. A buffered reader on top of

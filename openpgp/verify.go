@@ -487,9 +487,9 @@ func (v *verifier) message(dst io.Writer, r packetSource, requireSigned, digest 
 // must begin with an ASCII character, or the file is taken for binary. A block
 // that cannot be read fails the call. Public key blocks after a signature are
 // passed over: their keys are not trusted, and Result.IgnoredKeyBlocks counts
-// them. A block of any other kind, wherever it stands, and a cleartext signed
-// message, whose text would not be what is verified, give an error matching
-// onecrypto.ErrFormat.
+// them. A block with that label that holds anything but keys, a block of any
+// other kind, wherever it stands, and a cleartext signed message, whose text
+// would not be what is verified, give an error matching onecrypto.ErrFormat.
 func VerifyDetached(signature, content io.Reader, opts *VerifyOptions) (*Result, error) {
 	v := newVerifier(opts)
 	list, keys, err := v.detachedSignatures(signature)
