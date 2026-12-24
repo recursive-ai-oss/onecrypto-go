@@ -184,11 +184,15 @@ type WebPKI struct {
 // MaxSignatures, MaxSearchSteps, MaxSigners, MaxPaths and MaxRevocationData
 // are counted separately for work on the embedded revocation data, so that it
 // cannot spend what the caller's own data needs.
+//
+// MaxSignatures counts 1 for an ordinary check. A check by an RSA key over
+// 4096 bits, or with an exponent longer than that of 65537, counts for as much
+// more as it costs, and signed data counts once more for every 256 KiB.
 type Limits struct {
 	MaxPathLength     int // certificates in a path, anchor included. Default 16.
 	MaxCandidates     int // issuers tried for one certificate. Default 64.
 	MaxSearchSteps    int // steps of path building; each also allows 64 comparisons of revocation data with certificates. Default 20000.
-	MaxSignatures     int // signature checks; signed data counts once more for every 256 KiB. Default 1024.
+	MaxSignatures     int // signature checks, by cost: see above. Default 1024.
 	MaxSigners        int // validations of revocation signers. Default 256.
 	MaxPaths          int // complete paths validated. Default 32.
 	MaxPolicyNodes    int // nodes of the policy graph. Default 4000.
@@ -230,7 +234,8 @@ type Budget struct {
 	memo              *memo
 }
 
-// NewBudget returns a budget of this many signature checks and search steps.
+// NewBudget returns a budget of this many signature checks, counted as
+// [Limits].MaxSignatures counts them, and search steps.
 // Zero or less means 2048 and 20000.
 func NewBudget(signatures, steps int) *Budget {
 	if signatures <= 0 {

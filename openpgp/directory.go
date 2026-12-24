@@ -171,12 +171,16 @@ type LookupOptions struct {
 	Limits policy.Limits
 }
 
-const armoredPublicKey = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
+const (
+	armoredPublicKey  = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
+	armoredPrivateKey = "-----BEGIN PGP PRIVATE KEY BLOCK-----"
+)
 
 // ReadLookupResponse takes from the answer of a Web Key Directory, a key
 // server or a web page the certificates that answer what was asked: binary
-// certificates, or armored public key blocks anywhere in text. A response with
-// secret key data is refused. None matching gives an empty keyring.
+// certificates, or armored public key blocks anywhere in text. Secret key data
+// in the response is left out, as no directory has a secret to give: the
+// public certificate is returned. None matching gives an empty keyring.
 //
 // Nothing here says that a certificate belongs to who it names: self-signatures
 // are checked when a key is judged, and a directory can hand out any key.
@@ -224,10 +228,17 @@ func ReadLookupResponse(response []byte, opts *LookupOptions) (Keyring, error) {
 			return nil, malformed("response: no public key")
 		}
 	}
+	// Blocks may repeat a certificate.
+	ring, err := oneEach(ring)
+	if err != nil {
+		return nil, err
+	}
 	var out Keyring
 	for _, c := range ring {
 		if c.HasSecret() {
-			return nil, malformed("response: it holds secret keys")
+			if c, err = c.WithoutSecrets(); err != nil {
+				return nil, err
+			}
 		}
 		if len(o.ID) > 0 && c.Key(o.ID) == nil {
 			continue

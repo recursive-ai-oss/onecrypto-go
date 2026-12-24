@@ -66,9 +66,19 @@ func defaultDigest(pub crypto.PublicKey) crypto.Hash {
 // MICAlg returns the micalg parameter of a PGP/MIME signature by these
 // signers, such as "pgp-sha256" (RFC 3156 5). opts may be nil.
 func MICAlg(opts *SignOptions, signers ...Signer) (string, error) {
+	// The certificate of one signer may be a copy of another's.
+	o := signOptions(opts)
+	o.Revokers = slices.Clip(o.Revokers)
+	if len(signers) > 1 {
+		for _, s := range signers {
+			if s.Certificate != nil {
+				o.Revokers = append(o.Revokers, s.Certificate)
+			}
+		}
+	}
 	var names []string
 	for _, s := range signers {
-		h, err := s.DigestAlgorithm(opts)
+		h, err := s.DigestAlgorithm(&o)
 		if err != nil {
 			return "", err
 		}

@@ -73,13 +73,15 @@ type node struct {
 	cert    *openpgp.Certificate
 	revoked bool
 	expired bool
+	// limited: a bound kept the key from being judged.
+	limited bool
 	// userIDs maps the text of each self-certified user ID to its state.
 	userIDs map[string]openpgp.UserIDState
 	users   []*openpgp.UserID
 	in, out []*Edge
 }
 
-func (n *node) valid() bool { return !n.revoked && !n.expired }
+func (n *node) valid() bool { return !n.revoked && !n.expired && !n.limited }
 
 func (n *node) bound(userID string) bool { return n.valid() && n.userIDs[userID].Signature != nil }
 
@@ -175,13 +177,13 @@ func NewNetwork(certs openpgp.Keyring, opts *NetworkOptions) (*Network, error) {
 	for _, fp := range n.order {
 		c := byFingerprint[fp]
 		state := c.Primary.State(o.Time, o.Policy, revokers(c, byFingerprint)...)
-		x := &node{cert: c, revoked: state.Revoked, userIDs: map[string]openpgp.UserIDState{}}
-		x.expired = !state.Valid && !state.Revoked
+		x := &node{cert: c, revoked: state.Revoked, limited: state.LimitReached, userIDs: map[string]openpgp.UserIDState{}}
+		x.expired = !state.Valid && !state.Revoked && !state.LimitReached
 		// A user ID that appears twice is one user ID, with the signatures of
 		// both: counted twice, one certifier would be two.
 		for _, u := range distinctUserIDs(c) {
 			s := c.UserIDState(u, o.Time, o.Policy)
-			if s.Signature != nil || s.Expired || s.Revoked {
+			if s.Signature != nil || s.Expired || s.Revoked || s.LimitReached {
 				x.userIDs[u.ID] = s
 				x.users = append(x.users, u)
 			}
@@ -484,21 +486,22 @@ func boundaries(c *openpgp.Certificate) []int64 {
 	return slices.Compact(out)
 }
 
-// maxRevokers bounds the designated revokers looked up for one certificate.
-const maxRevokers = 32
-
 // revokers returns the certificates among certs that hold a key c names as a
 // designated revoker (RFC 9580 5.2.3.23). Only primary keys are looked up, so
-// that the cost does not grow with the size of the set.
+// that the cost does not grow with the size of the set. The names are taken
+// from signatures not yet checked, so none is left out for their number: names
+// that someone else added would crowd out the real one.
 func revokers(c *openpgp.Certificate, certs map[string]*openpgp.Certificate) openpgp.Keyring {
 	var out openpgp.Keyring
+	found := map[*openpgp.Certificate]bool{}
 	collect := func(sigs []*packet.Signature) {
 		for _, s := range sigs {
 			for _, p := range s.Hashed {
-				if p.Type != packet.SubRevocationKey || len(p.Data) < 22 || len(out) >= maxRevokers {
+				if p.Type != packet.SubRevocationKey || len(p.Data) < 22 {
 					continue
 				}
-				if r := certs[string(p.Data[2:])]; r != nil && !slices.Contains(out, r) {
+				if r := certs[string(p.Data[2:])]; r != nil && !found[r] {
+					found[r] = true
 					out = append(out, r)
 				}
 			}

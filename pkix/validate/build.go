@@ -5,11 +5,13 @@ import (
 	"cmp"
 	"crypto"
 	"crypto/sha256"
+	"crypto/x509"
 	"errors"
 	"slices"
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/sigcheck"
 	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/pkix"
 	"recursiveai.org/go/onecrypto/policy"
@@ -241,8 +243,9 @@ func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIde
 			return r
 		}
 	}
-	// Signed data is hashed, so a long list costs more than one check.
-	cost := 1 + len(signed)>>18
+	// A large key costs more to check with, and signed data is hashed, so a
+	// long list costs more than one check.
+	cost := checkCost(key, signature) + len(signed)>>18
 	if e.work().signatures > e.limits.MaxSignatures-cost || budget != nil && budget.spent[e.source].signatures > budget.signatures-cost {
 		e.limit()
 		return sigResult{err: errs.New(errs.ErrLimit, "validate: too many signatures to check")}
@@ -272,6 +275,20 @@ func (e *engine) verify(id string, key pkix.PublicKeyInfo, alg pkix.AlgorithmIde
 		budget.signatureCache[shared] = r
 	}
 	return r
+}
+
+// checkCost is sigcheck.Cost of a check under key, which may be in any of the
+// forms of an RSA key. A signature of another length than the modulus is
+// refused without the arithmetic, so a key that did not make it is cheap.
+func checkCost(key pkix.PublicKeyInfo, signature []byte) int {
+	switch key.KeyType() {
+	case pkix.KeyRSA, pkix.KeyRSAPSS:
+		// This reads all that the check itself accepts.
+		if k, err := x509.ParsePKCS1PublicKey(key.PublicKey); err == nil && len(signature) == k.Size() {
+			return sigcheck.Cost(k)
+		}
+	}
+	return 1
 }
 
 // sunset reports whether SHA-1 certificate signatures have ended at at under

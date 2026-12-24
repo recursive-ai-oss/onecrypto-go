@@ -61,7 +61,10 @@ func (f *fixer) rotatePGP(data []byte) error {
 	protected := slices.ContainsFunc(old.Keys(), func(k *openpgp.Key) bool {
 		return k.Secret != nil && k.Secret.Protection.Usage != 0
 	})
-	if state := old.Primary.State(f.q.Time, f.policy); !state.Valid {
+	switch state := old.Primary.State(f.q.Time, f.policy); {
+	case state.LimitReached:
+		return refuse(UnsupportedInput, "the key could not be judged, a limit was reached: "+state.Reason)
+	case !state.Valid:
 		return refuse(UnsupportedInput, "the key is not valid: "+state.Reason)
 	}
 	// Binary files stay binary.
@@ -159,9 +162,10 @@ func (f *fixer) newPGPKey(old *openpgp.Certificate, t openpgp.KeyType, protected
 		return nil
 	}
 	var users []string
-	omitted := false
+	omitted, limited := false, false
 	for _, u := range old.UserIDs {
 		state := old.UserIDState(u, f.q.Time, f.policy)
+		limited = limited || state.LimitReached
 		switch {
 		case u.ID == "" || state.Signature == nil || state.Revoked || state.Expired:
 			omitted = true
@@ -175,6 +179,9 @@ func (f *fixer) newPGPKey(old *openpgp.Certificate, t openpgp.KeyType, protected
 		}
 	}
 	if len(users) == 0 {
+		if limited {
+			return refuse(UnsupportedInput, "the key has a user ID that could not be judged, a limit was reached, and no valid one")
+		}
 		return refuse(UnsupportedInput, "the key has no valid user ID to carry over")
 	}
 	passphrase, err := f.passphrase(protected)

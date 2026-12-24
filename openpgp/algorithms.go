@@ -222,8 +222,8 @@ func leftPad(b []byte, n int) []byte {
 }
 
 // checkValueOnce checks the signature value of s over digest under key. The
-// arithmetic is not repeated for a signature m has seen verify; every other
-// check is made again. m may be nil.
+// arithmetic is not repeated for a signature m has seen, whether it verified or
+// not; every other check is made again. m may be nil.
 func checkValueOnce(m *keyMemo, key *packet.PublicKey, s *packet.Signature, digest []byte, p *policy.Policy, now time.Time) error {
 	pub, h, err := checkUse(key, s, p, now)
 	if err != nil {
@@ -233,14 +233,12 @@ func checkValueOnce(m *keyMemo, key *packet.PublicKey, s *packet.Signature, dige
 		return signatureHolds(pub, key, s, h, digest)
 	}
 	id := signatureID(key, s, digest)
-	if m.verified(id) {
-		return nil
+	if known, failure := m.recall(id); known {
+		return failure
 	}
-	if err := signatureHolds(pub, key, s, h, digest); err != nil {
-		return err
-	}
-	m.remember(id)
-	return nil
+	err = signatureHolds(pub, key, s, h, digest)
+	m.remember(id, err)
+	return err
 }
 
 // checkUse judges everything about a signature but its value: whether the key

@@ -126,8 +126,15 @@ type KeyState struct {
 	// Revoked reports a revocation in force at that instant. A hard
 	// revocation (a compromised key, or no reason given) holds at any time.
 	Revoked bool
+	// LimitReached reports that judging the key stopped at a bound on the work
+	// (see [Key.State]), and that Valid is false for that reason. The key was
+	// found neither sound nor revoked: Revoked is false. Verifying, encrypting
+	// and signing that fail for such a key give an error matching
+	// onecrypto.ErrLimit.
+	LimitReached bool
 	// UncheckedRevocation reports a revocation in the name of a designated
-	// revoker whose certificate was not given, so that it could be neither
+	// revoker whose certificate was not given, or who may be named by a
+	// signature left unread for a bound, so that it could be neither
 	// honoured nor dismissed. Obtain that certificate and judge again.
 	UncheckedRevocation bool
 	// Reason says why the key is not valid.
@@ -137,4 +144,8 @@ type KeyState struct {
 }
 
 // Keyring is a set of certificates.
+//
+// A call that is given several certificates of one primary key, in one keyring
+// or in several, puts them together as [ReadCertificates] does, so that a
+// revocation in any of them holds. The certificates given are not changed.
 type Keyring []*Certificate

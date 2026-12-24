@@ -73,6 +73,7 @@ func TestDesignatedRevoker(t *testing.T) {
 		{"forged", revokeBy(revoker, true), []*Certificate{revoker}, true, false},
 		{"stranger", revokeBy(stranger, false), []*Certificate{stranger, revoker}, true, false},
 	} {
+		sweep(t, x.c, x.c.Primary, e.o.Time, x.given...)
 		s := x.c.Primary.State(e.o.Time, nil, x.given...)
 		if s.Valid != x.valid || s.UncheckedRevocation != x.unverified || s.Revoked == x.valid {
 			t.Errorf("%s: %+v", x.name, s)

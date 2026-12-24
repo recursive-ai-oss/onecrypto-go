@@ -207,6 +207,9 @@ func FuzzReadCertificates(f *testing.F) {
 		"pq/a1.pub.asc", "pq/a7.sec.asc", "pq/ky1024_bp384.sec.asc"} {
 		f.Add(read(f, n))
 	}
+	// Subkeys with bindings that do not check.
+	c := publicOf(f, newCertificate(f, Curve25519))
+	f.Add(packetOctets(f, c.packets, flood(c, c.Subkeys[0], 3)))
 	p := policy.Standard()
 	p.Limits = policy.Limits{MaxPackets: 200, MaxContentSize: 1 << 16, MaxPacketSize: 1 << 16}
 	f.Fuzz(func(t *testing.T, data []byte) {

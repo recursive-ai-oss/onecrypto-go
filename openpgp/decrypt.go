@@ -47,10 +47,37 @@ func newDecryption(keys Keyring, opts *DecryptOptions) *decryption {
 	if verify.Policy == nil {
 		verify.Policy = d.policy
 	}
+	// A revocation in a certificate given to decrypt with counts against a
+	// signature inside, though not against decrypting. The copies of a signer's
+	// certificate are joined into the one the result names, so these go without
+	// their secret keys.
+	revokers := slices.Clone(verify.Revokers)
+	for _, c := range keys {
+		revokers = append(revokers, withoutSecretKeys(c))
+	}
+	for _, x := range d.opts.External {
+		if x.Subkey != nil && x.Subkey.cert != nil {
+			revokers = append(revokers, withoutSecretKeys(x.Subkey.cert))
+		}
+	}
+	verify.Revokers = revokers
 	d.v = newVerifier(&verify)
 	d.v.limits = d.policy.Limits.WithDefaults()
 	d.unlock = newUnlocker(d.opts.Passphrase, &budget{limits: d.opts.Argon2})
 	return d
+}
+
+// withoutSecretKeys is c with no secret key, for judging revocations by. A
+// certificate that cannot be copied is kept, so that no revocation is lost.
+func withoutSecretKeys(c *Certificate) *Certificate {
+	if c == nil || !c.HasSecret() {
+		return c
+	}
+	public, err := c.WithoutSecretsWithLocal()
+	if err != nil {
+		return c
+	}
+	return public
 }
 
 // sessionPackets are the packets ahead of the encrypted data.
@@ -213,6 +240,7 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 		}
 	}
 	operations, skipped := 0, false
+	secret := secretKeys(d.keys)
 	for _, p := range s.public {
 		// RFC 9580 5.1: version 3 packets go with version 1 data, version 6
 		// with version 2.
@@ -270,21 +298,16 @@ func (d *decryption) sessionKeys(s *sessionPackets, h *dataHeader) ([]candidate,
 				return nil, err
 			}
 		}
-		for _, cert := range d.keys {
-			for _, k := range cert.Keys() {
-				if k.Secret == nil {
-					continue
-				}
-				err := try(k, func() (privateOps, error) {
-					priv, err := d.unlock.private(k)
-					if err != nil {
-						return privateOps{}, err
-					}
-					return opsFor(priv)
-				})
+		for _, k := range secret {
+			err := try(k, func() (privateOps, error) {
+				priv, err := d.unlock.private(k)
 				if err != nil {
-					return nil, err
+					return privateOps{}, err
 				}
+				return opsFor(priv)
+			})
+			if err != nil {
+				return nil, err
 			}
 		}
 	}

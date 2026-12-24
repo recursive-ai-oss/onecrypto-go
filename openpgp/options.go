@@ -151,7 +151,9 @@ type Signature struct {
 	// signature is valid.
 	Packet *packet.Signature
 	// Signer and Key are the certificate and the key that the signature
-	// checks against. Both are nil when no given key made it.
+	// checks against. Both are nil when no given key made it. When several
+	// certificates of that primary key were given, Signer is a new one holding
+	// what all of them hold.
 	Signer *Certificate
 	Key    *Key
 	// Created is the creation time the signature states.

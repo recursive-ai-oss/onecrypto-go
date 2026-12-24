@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"compress/zlib"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"slices"
 	"time"
@@ -34,12 +35,29 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 	if len(to)+len(o.Hidden) > maxRecipients || len(o.Passwords) > maxPasswords {
 		return limited("recipient count")
 	}
+	// Each primary key is a recipient once, judged by all the copies of its
+	// certificate, and hidden if any of them was to be.
+	// So do the copies given to sign with.
+	own := slices.Clone(o.Sign.Revokers)
+	for _, s := range o.Signers {
+		own = append(own, s.Certificate)
+	}
+	hidden, err := oneEach(o.Hidden, o.Revokers, o.ClassicalOnly, to, own)
+	if err != nil {
+		return err
+	}
+	if to, err = oneEach(without(to, o.Hidden), o.Revokers, o.ClassicalOnly, own); err != nil {
+		return err
+	}
 	// The other recipients may be the designated revokers of one.
-	o.Revokers = slices.Concat(o.Revokers, to, o.Hidden)
+	o.Revokers = slices.Concat(o.Revokers, to, hidden)
 	var list []*recipient
-	for i, c := range append(slices.Clip(to), o.Hidden...) {
+	for i, c := range append(slices.Clip(to), hidden...) {
 		r, err := newRecipient(c, o.HideRecipients || i >= len(to), &o)
 		if err != nil {
+			if c != nil {
+				err = fmt.Errorf("openpgp: recipient %X: %w", c.Fingerprint(), err)
+			}
 			return err
 		}
 		list = append(list, r)
@@ -62,6 +80,8 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 	var signers []*signing
 	signOpts := o.Sign
 	if len(o.Signers) > 0 {
+		// A copy of a signer's certificate may be among these.
+		signOpts.Revokers = slices.Concat(signOpts.Revokers, o.Revokers)
 		if signers, err = resolveSigners(o.Signers, &signOpts, true); err != nil {
 			return err
 		}
@@ -283,7 +303,9 @@ func EncryptBytes(data []byte, to Keyring, opts *EncryptOptions) ([]byte, error)
 // matching onecrypto.ErrPassphrase.
 //
 // The result is returned with the error when the message decrypted and only
-// the signatures asked for by DecryptOptions.Verify failed.
+// the signatures asked for by DecryptOptions.Verify failed. With several signers
+// those succeed if one signature holds, as in [Verify]: a caller who needs all
+// of them looks at each one, or sets AllSignatures.
 func Decrypt(dst io.Writer, msg io.Reader, keys Keyring, opts *DecryptOptions) (*DecryptResult, error) {
 	return newDecryption(keys, opts).run(dst, msg)
 }

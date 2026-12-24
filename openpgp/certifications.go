@@ -16,6 +16,10 @@ type UserIDState struct {
 	Signature *packet.Signature
 	// Expired and Revoked say why a self-certified user ID is not bound.
 	Expired, Revoked bool
+	// LimitReached reports that judging the user ID stopped at a bound on the
+	// work (see [Key.State]), and that it is not bound for that reason. Expired
+	// and Revoked are then false.
+	LimitReached bool
 }
 
 // UserIDState judges a user ID of the certificate at the instant at (zero
@@ -26,8 +30,15 @@ func (c *Certificate) UserIDState(u *UserID, at time.Time, p *policy.Policy) Use
 	if s := j.userBinding(u); s != nil {
 		return UserIDState{Signature: s}
 	}
+	if j.userLimit != "" {
+		return UserIDState{LimitReached: true}
+	}
 	j.checks = 0
-	switch s := j.inForce(u.Signatures, nil, u, certificationTypes...); {
+	s := j.inForce(u.Signatures, nil, u, certificationTypes...)
+	switch {
+	// What was left unchecked may say anything.
+	case j.over || s == nil && j.exhausted:
+		return UserIDState{LimitReached: true}
 	case s == nil:
 		return UserIDState{}
 	case signatureExpired(s, j.at):
