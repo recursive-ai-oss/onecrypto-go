@@ -485,12 +485,14 @@ func (v *verifier) message(dst io.Writer, r packetSource, requireSigned, digest 
 // signatures counting as one list against the MaxSigners limit. Plain text
 // before, between and after the blocks is ignored; text before the first block
 // must begin with an ASCII character, or the file is taken for binary. A block
-// that cannot be read fails the call. A block of any other kind, wherever it
-// stands, and a cleartext signed message, whose text would not be what is
-// verified, give an error matching onecrypto.ErrFormat.
+// that cannot be read fails the call. Public key blocks after a signature are
+// passed over: their keys are not trusted, and Result.IgnoredKeyBlocks counts
+// them. A block of any other kind, wherever it stands, and a cleartext signed
+// message, whose text would not be what is verified, give an error matching
+// onecrypto.ErrFormat.
 func VerifyDetached(signature, content io.Reader, opts *VerifyOptions) (*Result, error) {
 	v := newVerifier(opts)
-	list, err := v.detachedSignatures(signature)
+	list, keys, err := v.detachedSignatures(signature)
 	if err != nil {
 		return nil, err
 	}
@@ -501,7 +503,7 @@ func VerifyDetached(signature, content io.Reader, opts *VerifyOptions) (*Result,
 	if _, err := io.Copy(io.MultiWriter(ds.writers...), content); err != nil {
 		return nil, err
 	}
-	result := &Result{}
+	result := &Result{IgnoredKeyBlocks: keys}
 	return result, v.conclude(result, list, nil)
 }
 

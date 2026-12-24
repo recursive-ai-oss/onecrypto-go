@@ -9,18 +9,23 @@ import (
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 )
 
-const signatureHeader = "-----BEGIN " + packet.ArmorSignature + "-----"
+const (
+	signatureHeader = "-----BEGIN " + packet.ArmorSignature + "-----"
+	publicKeyHeader = "-----BEGIN " + packet.ArmorPublicKey + "-----"
+)
 
 // detachedSignatures reads a detached signature: binary signature packets, or
-// PGP SIGNATURE armored blocks, whose signatures make one list.
-func (v *verifier) detachedSignatures(r io.Reader) ([]*pending, error) {
+// PGP SIGNATURE armored blocks, whose signatures make one list. keys counts the
+// public key blocks after a signature, which are passed over.
+func (v *verifier) detachedSignatures(r io.Reader) (list []*pending, keys int, err error) {
 	br := bufio.NewReader(r)
 	first, err := br.Peek(1)
 	if err != nil && err != io.EOF {
-		return nil, err
+		return nil, 0, err
 	}
 	if err == io.EOF || first[0]&0x80 != 0 {
-		return v.signatures(br)
+		list, err = v.signatures(br)
+		return list, 0, err
 	}
 	// The armor reader passes over what precedes a block, the header of a
 	// cleartext signed message included, so the header lines are judged here.
@@ -29,32 +34,36 @@ func (v *verifier) detachedSignatures(r io.Reader) ([]*pending, error) {
 		line, err := startOfLine(br)
 		if err == io.EOF {
 			if blocks == 0 {
-				return nil, malformed("signature: no armored block")
+				return nil, 0, malformed("signature: no armored block")
 			}
-			return set.list, nil
+			return set.list, keys, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
+		}
+		if line == publicKeyHeader && blocks > 0 {
+			keys++ // senders append their key; it is no text that looks signed
+			continue
 		}
 		if line != signatureHeader {
 			if blockHeader(line) {
-				return nil, malformed("signature: an armored block other than PGP SIGNATURE")
+				return nil, 0, malformed("signature: an armored block other than PGP SIGNATURE")
 			}
 			continue
 		}
 		armor, err := packet.NewArmorReader(io.MultiReader(strings.NewReader(signatureHeader+"\n"), lineReader{br}), nil)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		before := len(set.list)
 		if err := v.addSignatures(&set, armor); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if len(set.list) == before {
 			if blocks == 0 {
-				return nil, ErrNoSignatures
+				return nil, 0, ErrNoSignatures
 			}
-			return nil, malformed("signature: an armored block without a signature")
+			return nil, 0, malformed("signature: an armored block without a signature")
 		}
 		blocks++
 	}
