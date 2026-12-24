@@ -23,6 +23,9 @@ type zipEntry struct {
 	localSize  int    // added to the size in the local header
 	descriptor bool   // the checksum and sizes follow the data
 	zeroLocal  bool   // and are zero in the local header
+	unsigned   bool   // the data descriptor has no signature
+	localCRC   uint32 // checksum in the local header ahead of a descriptor
+	attributes uint32 // external attributes in the directory
 }
 
 func zipFile(comment string, entries ...zipEntry) []byte {
@@ -35,12 +38,15 @@ func zipFile(comment string, entries ...zipEntry) []byte {
 		if local == "" {
 			local = e.name
 		}
-		fields := func(b []byte, size int, name string) []byte {
+		fields := func(b []byte, size int, name string, crc uint32) []byte {
 			b = le.AppendUint16(b, 20)
 			b = le.AppendUint16(b, e.flags)
 			b = le.AppendUint16(b, zip.Store)
 			b = le.AppendUint32(b, 0)
-			b = le.AppendUint32(b, crc32.ChecksumIEEE([]byte(e.data)))
+			if crc == 0 {
+				crc = crc32.ChecksumIEEE([]byte(e.data))
+			}
+			b = le.AppendUint32(b, crc)
 			b = le.AppendUint32(b, uint32(size))
 			b = le.AppendUint32(b, uint32(size))
 			b = le.AppendUint16(b, uint16(len(name)))
@@ -53,14 +59,19 @@ func zipFile(comment string, entries ...zipEntry) []byte {
 		if e.zeroLocal {
 			size = 0
 		}
-		out = fields(le.AppendUint32(out, 0x04034b50), size, local)
+		out = fields(le.AppendUint32(out, 0x04034b50), size, local, e.localCRC)
 		out = append(append(append(out, local...), e.extra...), e.data...)
 		if e.descriptor {
-			out = le.AppendUint32(le.AppendUint32(out, 0x08074b50), crc32.ChecksumIEEE([]byte(e.data)))
+			if !e.unsigned {
+				out = le.AppendUint32(out, 0x08074b50)
+			}
+			out = le.AppendUint32(out, crc32.ChecksumIEEE([]byte(e.data)))
 			out = le.AppendUint32(le.AppendUint32(out, uint32(len(e.data))), uint32(len(e.data)))
 		}
-		directory = fields(le.AppendUint16(le.AppendUint32(directory, 0x02014b50), 20), len(e.data), e.name)
-		directory = append(directory, make([]byte, 10)...)
+		directory = fields(le.AppendUint16(le.AppendUint32(directory, 0x02014b50), 20), len(e.data), e.name, 0)
+		// Comment length, disk and internal attributes, then the external ones.
+		directory = append(directory, make([]byte, 6)...)
+		directory = le.AppendUint32(directory, e.attributes)
 		directory = le.AppendUint32(directory, uint32(at))
 		directory = append(append(directory, e.name...), e.extra...)
 	}
@@ -187,6 +198,12 @@ func TestReadASiCOverlapAndZIP64(t *testing.T) {
 	if c, err := ades.ReadASiC(z, ades.ASiCLimits{}); err != nil || len(c.Files) != 2 {
 		t.Error("ZIP64:", err)
 	}
+	// There is one disk, so the count on it is that of the whole.
+	one := bytes.Clone(z)
+	le.PutUint64(one[end+24:], 1)
+	if _, err := ades.ReadASiC(one, ades.ASiCLimits{}); !errors.Is(err, onecrypto.ErrFormat) {
+		t.Error("ZIP64 count on this disk:", err)
+	}
 	// The two forms of the record must agree.
 	le.PutUint16(z[len(z)-12:], 1)
 	if _, err := ades.ReadASiC(z, ades.ASiCLimits{}); !errors.Is(err, onecrypto.ErrFormat) {
@@ -203,6 +220,34 @@ func TestReadASiCDescriptorSizes(t *testing.T) {
 	}{"zero": {true, 0, true}, "equal": {false, 0, true}, "other": {false, 1, false}} {
 		e := zipEntry{name: "a.txt", data: "one", descriptor: true, zeroLocal: c.zero, localSize: c.off}
 		_, err := ades.ReadASiC(zipFile("", mimetype, e), ades.ASiCLimits{})
+		if (err == nil) != c.ok || err != nil && !errors.Is(err, onecrypto.ErrFormat) {
+			t.Error(name, err)
+		}
+	}
+}
+
+// What another program would take for something else than this package lists.
+func TestReadASiCOtherReadings(t *testing.T) {
+	hidden := string(zipFile("", zipEntry{name: "hidden.txt", data: "x"}))
+	for name, c := range map[string]struct {
+		entry zipEntry
+		ok    bool
+	}{
+		"plain file":                {zipEntry{name: "a", attributes: 0o100644 << 16}, true},
+		"folder":                    {zipEntry{name: "d/", attributes: 0o040755<<16 | 0x10}, true},
+		"symbolic link":             {zipEntry{name: "a", data: "b", attributes: 0o120777 << 16}, false},
+		"named pipe":                {zipEntry{name: "a", attributes: 0o010644 << 16}, false},
+		"Unix folder mode":          {zipEntry{name: "a", data: "b", attributes: 0o040755 << 16}, false},
+		"DOS folder attribute":      {zipEntry{name: "a", data: "b", attributes: 0x10}, false},
+		"UTF-8 marked":              {zipEntry{name: "\u00e9", flags: 1 << 11}, true},
+		"UTF-8 not marked":          {zipEntry{name: "\u00e9"}, false},
+		"checksum before the data":  {zipEntry{name: "a", data: "b", descriptor: true, zeroLocal: true, localCRC: 1}, false},
+		"stored, with a descriptor": {zipEntry{name: "a", data: "b", descriptor: true}, true},
+		"descriptor not signed":     {zipEntry{name: "a", data: "b", descriptor: true, unsigned: true}, false},
+		"descriptor in the content": {zipEntry{name: "a", data: "PK\x07\x08" + hidden, descriptor: true}, false},
+		"the same, sizes ahead":     {zipEntry{name: "a", data: "PK\x07\x08" + hidden}, true},
+	} {
+		_, err := ades.ReadASiC(zipFile("", mimetype, c.entry), ades.ASiCLimits{})
 		if (err == nil) != c.ok || err != nil && !errors.Is(err, onecrypto.ErrFormat) {
 			t.Error(name, err)
 		}

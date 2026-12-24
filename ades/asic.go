@@ -276,7 +276,7 @@ var le = binary.LittleEndian
 type zipRecord struct {
 	name                string
 	flags, method       uint16
-	crc                 uint32
+	crc, attributes     uint32
 	size, packed, start uint64
 }
 
@@ -336,6 +336,10 @@ func centralDirectory(data []byte, limits ASiCLimits) (records []zipRecord, star
 			return bad()
 		}
 		r := data[at:]
+		// One disk, so the count on it is the count in all.
+		if le.Uint64(r[16:]) != 0 || le.Uint64(r[24:]) != le.Uint64(r[32:]) {
+			return bad()
+		}
 		c, s, o := le.Uint64(r[32:]), le.Uint64(r[40:]), le.Uint64(r[48:])
 		if count != 0xffff && count != c || size != 0xffffffff && size != s || offset != 0xffffffff && offset != o {
 			return bad()
@@ -358,7 +362,7 @@ func centralDirectory(data []byte, limits ASiCLimits) (records []zipRecord, star
 			return bad()
 		}
 		r := zipRecord{
-			name: string(rest[46 : 46+n]), flags: le.Uint16(rest[8:]), method: le.Uint16(rest[10:]), crc: le.Uint32(rest[16:]),
+			name: string(rest[46 : 46+n]), flags: le.Uint16(rest[8:]), method: le.Uint16(rest[10:]), crc: le.Uint32(rest[16:]), attributes: le.Uint32(rest[38:]),
 			packed: uint64(le.Uint32(rest[20:])), size: uint64(le.Uint32(rest[24:])), start: uint64(le.Uint32(rest[42:])),
 		}
 		if err := zip64Values(rest[46+n:46+n+m], &r.size, &r.packed, &r.start); err != nil {
@@ -371,6 +375,23 @@ func centralDirectory(data []byte, limits ASiCLimits) (records []zipRecord, star
 		return bad()
 	}
 	return records, offset, comment, nil
+}
+
+// checkKind refuses an entry that some program would unpack as something other
+// than the file or folder it is listed as here. The high half of the external
+// attributes is the Unix file mode, the low octet the DOS attributes (PKWARE
+// APPNOTE 4.4.15). The mode is judged whatever system the entry says it was made
+// on, because not every reader asks.
+func (r *zipRecord) checkKind() error {
+	const dosFolder, typeMask, unixFolder, regular = 0x10, 0o170000, 0o040000, 0o100000
+	mode := r.attributes >> 16 & typeMask
+	if mode != 0 && mode != regular && mode != unixFolder {
+		return formatError("an entry is a link or a special file")
+	}
+	if (mode == unixFolder || r.attributes&dosFolder != 0) && !strings.HasSuffix(r.name, "/") {
+		return formatError("a file is marked as a folder")
+	}
+	return nil
 }
 
 // local checks the local header of an entry against the directory and returns
@@ -396,6 +417,9 @@ func (r *zipRecord) local(data []byte, limit uint64) (packed []byte, end uint64,
 	if descriptor && (packedSize != 0 && packedSize != r.packed || size != 0 && size != r.size) {
 		return nil, 0, 0, disagree
 	}
+	if descriptor && le.Uint32(h[14:]) != 0 && le.Uint32(h[14:]) != r.crc {
+		return nil, 0, 0, disagree
+	}
 	if !descriptor && (le.Uint32(h[14:]) != r.crc || packedSize != r.packed || size != r.size) {
 		return nil, 0, 0, disagree
 	}
@@ -411,6 +435,13 @@ func (r *zipRecord) local(data []byte, limit uint64) (packed []byte, end uint64,
 			signed = 4
 		}
 		d = d[signed:]
+		// A program that goes through the file from the front finds the end of
+		// a stored entry only by looking for the signature of the descriptor.
+		// One inside the content would end the entry early, and what follows
+		// would be read as further entries.
+		if r.method == zip.Store && (signed == 0 || bytes.Contains(packed, []byte("PK\x07\x08"))) {
+			return nil, 0, 0, formatError("the end of a stored entry is ambiguous")
+		}
 		switch {
 		case len(d) >= 12 && le.Uint32(d) == r.crc && uint64(le.Uint32(d[4:])) == r.packed && uint64(le.Uint32(d[8:])) == r.size:
 			end += uint64(signed) + 12
@@ -425,9 +456,11 @@ func (r *zipRecord) local(data []byte, limit uint64) (packed []byte, end uint64,
 
 // ReadASiC reads a container. A ZIP file that readers could disagree about is
 // refused: a duplicate name, also one differing only in case, a name that
-// leaves the container, an encrypted entry, a local header that differs from
-// the central directory, or data outside the entries. Reading verifies
-// nothing.
+// leaves the container, a name outside ASCII that is not marked as UTF-8 or a
+// second name for an entry, an encrypted entry, a link, a special file or a file
+// marked as a folder, a local header that differs from the central directory,
+// end records that differ, a stored entry whose end is ambiguous, or data
+// outside the entries. Reading verifies nothing.
 func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 	limits = limits.withDefaults()
 	records, directory, comment, err := centralDirectory(data, limits)
@@ -441,6 +474,14 @@ func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 	var total, metadata int64
 	for i, r := range records {
 		if err := checkName(r.name, limits.NameLength); err != nil {
+			return nil, err
+		}
+		// Without bit 11 many programs read a name as code page 437 (APPNOTE
+		// appendix D), and so as another name than the one that is signed.
+		if r.flags&(1<<11) == 0 && strings.ContainsFunc(r.name, func(c rune) bool { return c >= utf8.RuneSelf }) {
+			return nil, formatError("a name outside ASCII is not marked as UTF-8")
+		}
+		if err := r.checkKind(); err != nil {
 			return nil, err
 		}
 		folded := strings.ToLower(strings.ToUpper(strings.TrimSuffix(r.name, "/")))
