@@ -170,8 +170,8 @@ func (c *Certificate) encode(secret, local bool) ([]byte, error) {
 		switch f.Packet.Tag() {
 		case packet.TagPublicSubkey, packet.TagUserID, packet.TagUserAttribute:
 			leftOut = false
-		case packet.TagSecretSubkey:
-			// A subkey of an unknown version: the public part cannot be told
+		case packet.TagSecretKey, packet.TagSecretSubkey:
+			// A key of an unknown version: the public part cannot be told
 			// apart. Its signatures go with it, or they would follow, and so
 			// belong to, the component before it (RFC 9580 10.1.5).
 			_, known := f.Packet.(*packet.SecretKey)
