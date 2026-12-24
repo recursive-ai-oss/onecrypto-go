@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/maphash"
+	"maps"
 	"math/big"
 	"slices"
 	"time"
@@ -63,15 +64,62 @@ func serialKey(n *big.Int) string {
 	return sign + string(n.Bytes())
 }
 
+// keptIndex is the index of a list as validations that share a Budget keep it.
+type keptIndex struct {
+	index *crlIndex
+	// wanted are the serial numbers whose entries the index holds.
+	wanted map[string]bool
+	// serials are the seeded hashes of every serial number the list has,
+	// sorted.
+	serials []uint64
+	seed    maphash.Seed
+	// overfull is set when a wanted serial number is listed too often, which
+	// makes the list unusable for whoever asks about it.
+	overfull bool
+}
+
+// answers reports whether the index is the one that reading the list for wanted
+// would give, as far as anyone asking about those can tell.
+func (k *keptIndex) answers(wanted map[string]bool) bool {
+	if k.overfull {
+		return maps.Equal(wanted, k.wanted)
+	}
+	for key := range wanted {
+		if !k.wanted[key] {
+			if _, listed := slices.BinarySearch(k.serials, maphash.String(k.seed, key)); listed {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (e *engine) index(c *pkix.CRL) *crlIndex {
 	if x, ok := e.crls[c]; ok {
 		return x
 	}
-	x := &crlIndex{entries: map[string][]pkix.RevokedEntry{}}
 	if e.crls == nil {
 		e.crls = map[*pkix.CRL]*crlIndex{}
 	}
+	// Under a Budget the list is read again only for a serial number that it
+	// lists and that nobody has asked about before.
+	share, wanted := e.o.Budget != nil, e.wanted
+	if share {
+		if k := e.memo.lists[c]; k != nil {
+			if k.answers(wanted) {
+				e.crls[c] = k.index
+				return k.index
+			}
+			if !k.overfull {
+				wanted = map[string]bool{}
+				maps.Copy(wanted, k.wanted)
+				maps.Copy(wanted, e.wanted)
+			}
+		}
+	}
+	x := &crlIndex{entries: map[string][]pkix.RevokedEntry{}}
 	e.crls[c] = x
+	kept := &keptIndex{index: x, wanted: maps.Clone(wanted), seed: maphash.MakeSeed()}
 	critical := func(list pkix.Extensions, known ...asn1.ObjectIdentifier) {
 		for _, ext := range list {
 			if ext.Critical && !slices.ContainsFunc(known, ext.ID.Equal) {
@@ -132,7 +180,10 @@ func (e *engine) index(c *pkix.CRL) *crlIndex {
 		hash.WriteString(issuer)
 		listed = append(listed, hash.Sum64())
 		// The same octets as serialKey.
-		if !e.wanted[string(buffer[4:])] {
+		if share {
+			kept.serials = append(kept.serials, maphash.Bytes(kept.seed, buffer[4:]))
+		}
+		if !wanted[string(buffer[4:])] {
 			continue
 		}
 		key := string(buffer[4:])
@@ -141,10 +192,18 @@ func (e *engine) index(c *pkix.CRL) *crlIndex {
 			x.entries[key] = append(x.entries[key], entry)
 		} else {
 			x.unusable = "it lists one serial number too often"
+			kept.overfull = true
 		}
 	}
 	slices.Sort(listed)
 	x.duplicate = len(slices.Compact(listed)) != len(listed)
+	if share {
+		slices.Sort(kept.serials)
+		if e.memo.lists == nil {
+			e.memo.lists = map[*pkix.CRL]*keptIndex{}
+		}
+		e.memo.lists[c] = kept
+	}
 	return x
 }
 

@@ -290,7 +290,7 @@ Only the anchors you give confer trust. For the operating system's roots, call `
 
 ### Revocation
 
-By default every certificate below the anchor needs a known status. Supply `CRLs` and `OCSP`, or let `validate.ValidateContext` ask an `&online.Source{}` to fetch them.
+By default every certificate below the anchor needs a known status. Supply `CRLs` and `OCSP`, or let `validate.ValidateContext` ask an `&online.Source{}` to fetch them. A slow server can hold such a call for many minutes, so give the context a deadline.
 
 A status is **good**, **revoked** or **unknown**. Unknown means nothing shows either way: there was no current data, or data could not be read. It is never "good", and the certificate may well have been revoked.
 
