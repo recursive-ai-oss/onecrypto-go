@@ -11,6 +11,7 @@ import (
 	"recursiveai.org/go/onecrypto/brainpool"
 	"recursiveai.org/go/onecrypto/camellia"
 	"recursiveai.org/go/onecrypto/ccm"
+	"recursiveai.org/go/onecrypto/chacha20"
 	"recursiveai.org/go/onecrypto/chacha20poly1305"
 	"recursiveai.org/go/onecrypto/composite"
 	"recursiveai.org/go/onecrypto/eax"
@@ -34,7 +35,12 @@ import (
 // Key generation for ML-DSA and ML-KEM from a secret seed samples a public
 // matrix by rejection, so its time varies with a public value that differs from
 // seed to seed; fixed against random seeds would report that, and it is left
-// out.
+// out. Reading an expanded key, and a composite key, samples the same matrix.
+//
+// Making a new key for Ed448, X448, Brainpool or finite-field Diffie-Hellman is
+// not measured apart from the constructor that takes the secret: it draws the
+// secret, draws again if it is out of range, which tells only about a value that
+// is thrown away, and then does what the constructor does.
 
 func must[T any](v T, err error) T {
 	if err != nil {
@@ -263,6 +269,49 @@ func blockTargets() []target {
 				return nil
 			})
 		}},
+		legacyKey("camellia", 32, func(k []byte) (decrypter, error) {
+			c, err := camellia.NewCipher(k)
+			return decryptOnly{c}, err
+		}),
+		// The bulk modes run eight blocks at a time in code of their own.
+		camelliaBulk("camellia/ctr-key", func(b cipher.Block, iv, out, in []byte) {
+			cipher.NewCTR(b, iv).XORKeyStream(out, in)
+		}),
+		camelliaBulk("camellia/cbc-decrypt-key", func(b cipher.Block, iv, out, in []byte) {
+			cipher.NewCBCDecrypter(b, iv).CryptBlocks(out, in)
+		}),
+		{name: "chacha20/xor-key", classes: "fixed key / random key", build: func() func(int) sample {
+			nonce, in, out := random(chacha20.NonceSize), random(1350), make([]byte, 1350)
+			return onInput(random(chacha20.KeySize), func(key []byte) error {
+				c, err := chacha20.NewCipher(key, nonce)
+				if err != nil {
+					return err
+				}
+				c.XORKeyStream(out, in)
+				return nil
+			})
+		}},
+		{name: "ripemd160/input", classes: "zero input / random input", build: func() func(int) sample {
+			h, out := legacy.NewRIPEMD160(), make([]byte, 0, 20)
+			return onInput(make([]byte, 256), func(in []byte) error {
+				h.Reset()
+				h.Write(in)
+				h.Sum(out)
+				return nil
+			})
+		}},
+		unpadTarget("legacy/unpad-check", "first padding octet wrong / last padding octet wrong", fails, func(class int) []byte {
+			b := padded(16)
+			if class == 0 {
+				b[16] ^= 1
+			} else {
+				b[30] ^= 1
+			}
+			return b
+		}),
+		unpadTarget("legacy/unpad-length", "one octet of padding / a block of padding", succeeds, func(class int) []byte {
+			return padded(1 + 15*class)
+		}),
 		legacyKey("twofish", 32, func(k []byte) (decrypter, error) { return legacy.NewTwofish(k) }),
 		legacyKey("idea", 16, func(k []byte) (decrypter, error) { return legacy.NewIDEA(k) }),
 		// Argon2i reads memory in an order that does not depend on the password.
@@ -275,6 +324,38 @@ func blockTargets() []target {
 			})
 		}},
 	}
+}
+
+// decryptOnly makes a cipher.Block a decrypter.
+type decryptOnly struct{ cipher.Block }
+
+func camelliaBulk(name string, crypt func(b cipher.Block, iv, out, in []byte)) target {
+	return target{name: name, classes: "fixed key / random key", build: func() func(int) sample {
+		iv, in, out := random(16), random(1024), make([]byte, 1024)
+		return onInput(random(32), func(key []byte) error {
+			c, err := camellia.NewCipher(key)
+			if err != nil {
+				return err
+			}
+			crypt(c, iv, out, in)
+			return nil
+		})
+	}}
+}
+
+// padded is two blocks of 16 octets that end in n octets of PKCS #7 padding.
+func padded(n int) []byte {
+	b := random(32)
+	for i := 32 - n; i < 32; i++ {
+		b[i] = byte(n)
+	}
+	return b
+}
+
+func unpadTarget(name, classes string, want outcome, input func(class int) []byte) target {
+	return target{name: name, classes: classes, want: want, build: func() func(int) sample {
+		return eitherInput(32, input, func(in []byte) error { _, err := legacy.UnpadPKCS7(in, 16); return err })
+	}}
 }
 
 func curveTargets() []target {
@@ -324,6 +405,16 @@ func curveTargets() []target {
 			}
 		}
 		all = append(all,
+			target{name: c.name + "/newkey", classes: "fixed key / random key", build: func() func(int) sample {
+				scalar := func() []byte { return must(brainpool.GenerateKey(c.curve, rand.Reader)).Bytes() }
+				fixed := scalar()
+				return eitherInput(len(fixed), func(class int) []byte {
+					if class == 0 {
+						return append([]byte(nil), fixed...)
+					}
+					return scalar()
+				}, func(b []byte) error { _, err := brainpool.NewPrivateKey(c.curve, b); return err })
+			}},
 			target{name: c.name + "/ecdh", classes: "fixed key / random key", build: func() func(int) sample {
 				key, peer := keys(), must(brainpool.GenerateKey(c.curve, rand.Reader)).PublicKey()
 				return func(class int) sample {
@@ -400,12 +491,21 @@ func latticeTargets() []target {
 	all = append(all, mlkemTargets("mlkem512", func() *mlkem.DecapsulationKey {
 		return must(mlkem.GenerateKey(mlkem.MLKEM512()))
 	})...)
+	// The standard library encapsulates at the other sizes. FIPS 203 6.2: the
+	// message is the secret input.
+	all = append(all, target{name: "mlkem512/encapsulate", classes: "zero message / random message", build: func() func(int) sample {
+		ek := must(mlkem.GenerateKey(mlkem.MLKEM512())).EncapsulationKey()
+		return onInput(make([]byte, mlkem.MessageSize), func(m []byte) error { _, _, err := ek.EncapsulateDerandomized(m); return err })
+	}})
 	// A key imported in expanded form is used by our own code at every size.
 	all = append(all, mlkemTargets("mlkem768-expanded", func() *mlkem.DecapsulationKey {
 		key := must(mlkem.GenerateKey(mlkem.MLKEM768()))
 		return must(mlkem.NewDecapsulationKeyFromExpanded(mlkem.MLKEM768(), key.Expanded()))
 	})...)
 	for _, set := range []slhdsa.ParameterSet{slhdsa.SHA2_128f, slhdsa.SHAKE_128f, slhdsa.SHA2_256f} {
+		all = append(all, target{name: set.String() + "/newkey", classes: "fixed seed / random seed", pool: 32, build: func() func(int) sample {
+			return onInput(random(set.SeedSize()), func(seed []byte) error { _, err := slhdsa.NewPrivateKey(set, seed); return err })
+		}})
 		all = append(all, target{name: set.String() + "/sign", classes: "fixed key / random key", pool: 32, build: func() func(int) sample {
 			fixed := random(set.SeedSize())
 			return func(class int) sample {
@@ -491,5 +591,8 @@ func targets() []target {
 	all = append(all, curveTargets()...)
 	all = append(all, latticeTargets()...)
 	all = append(all, compositeTargets()...)
+	all = append(all, sntrup761Targets()...)
+	all = append(all, ffdhTargets()...)
+	all = append(all, macTargets()...)
 	return append(all, messageTargets()...)
 }
