@@ -34,11 +34,12 @@ type TrustLimits struct {
 	Work int
 	// RegexLength is the longest regular expression. Default 1024.
 	RegexLength int
-	// Checks is the most signature checks made to build a network, those of
-	// the keys' own signatures counted from above. Default 4000000.
+	// Checks is the most signature checks made to build a network. A key's own
+	// signatures are all counted each time it is judged, more than are
+	// verified. Default 4000000.
 	Checks int
-	// FailedChecks is the most certifications and their revocations that may
-	// fail to check. Default 8192.
+	// FailedChecks is the most failed checks of certifications and their
+	// revocations, counted as Checks counts them. Default 8192.
 	FailedChecks int
 }
 
@@ -468,7 +469,8 @@ func (s *scopes) covers(e *Edge, userID string) (bool, error) {
 	}
 	k := scoped{re, userID}
 	if ok, known := s.matched[k]; known {
-		return ok, s.step(1)
+		// Finding it reads the whole user ID.
+		return ok, s.step(1 + len(userID)/64)
 	}
 	// Matching may visit every instruction of the compiled expression at every
 	// octet of the text. The division keeps the product from overflowing.

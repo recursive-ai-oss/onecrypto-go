@@ -30,7 +30,7 @@ func (c *Certificate) UserIDState(u *UserID, at time.Time, p *policy.Policy) Use
 	if s := j.userBinding(u); s != nil {
 		return UserIDState{Signature: s}
 	}
-	if j.userLimit != "" {
+	if j.unjudged != nil {
 		return UserIDState{LimitReached: true}
 	}
 	j.checks = 0

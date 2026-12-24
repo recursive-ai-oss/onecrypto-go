@@ -173,11 +173,11 @@ func userValidity(x *node, u openpgp.UserIDState, computed Validity) Validity {
 	switch {
 	case x.revoked || u.Revoked:
 		return ValidityRevoked
+	case x.expired || u.Expired:
+		return ValidityExpired
 	// What could not be judged is neither valid nor ended.
 	case x.limited || u.LimitReached:
 		return ValidityUnknown
-	case x.expired || u.Expired:
-		return ValidityExpired
 	}
 	return computed
 }

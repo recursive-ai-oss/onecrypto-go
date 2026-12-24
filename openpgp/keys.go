@@ -36,6 +36,9 @@ func binaryInput(r io.Reader) (io.Reader, error) {
 // MaxContentSize, nor armored input twice that and 1 MiB. Self-signatures are
 // not checked until a key is judged.
 //
+// A key of an unknown version is left out with what follows it, and so is one
+// that has no fingerprint, being too long for its version to have one.
+//
 // Certificates of one primary key are read as one, at the place of the first,
 // and so are copies of one subkey, user ID or user attribute in a certificate:
 // with the signatures of all of them, so that a revocation in any copy holds,
@@ -171,6 +174,14 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 			key.memo = &keyMemo{}
 		}
 		switch {
+		// RFC 9580 5.5.4: a key is named by its fingerprint. Without one it
+		// could be taken for any other that has none.
+		case key != nil && len(key.fingerprint) == 0:
+			if !key.Public.Subkey {
+				skipping, cert = true, nil
+			}
+			sigs = nil
+			continue
 		case key != nil && !key.Public.Subkey:
 			skipping = false
 			cert = &Certificate{Primary: key, junk: &junkMarks{}}
@@ -220,7 +231,7 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 	}
 	if len(out) == 0 {
 		if skipping {
-			return nil, unsupported("a primary key of this version")
+			return nil, unsupported("a primary key of this version or size")
 		}
 		return nil, malformed("certificate: no key")
 	}
