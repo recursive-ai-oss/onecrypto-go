@@ -3,6 +3,8 @@ package ades_test
 import (
 	"bytes"
 	"context"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,6 +62,15 @@ func FuzzReadASiC(f *testing.F) {
 		f.Add(data)
 	}
 	f.Add(zipFile("", mimetype, zipEntry{name: "a", data: "b"}))
+	f.Add(zipFile("note", mimetype, zipEntry{name: "d/", attributes: 0x10},
+		zipEntry{name: "\u00e9", data: "PK\x07\x08", flags: 1 << 11, descriptor: true, zeroLocal: true}))
+	f.Add(zipFile("", mimetype, zipEntry{name: "a", data: "b", gap: string(zipFile("", zipEntry{name: "hidden"})), attributes: 0o120777 << 16}))
+	refused, read := asicOddities(f)
+	for _, seeds := range []map[string][]byte{refused, read} {
+		for _, name := range slices.Sorted(maps.Keys(seeds)) {
+			f.Add(seeds[name])
+		}
+	}
 	o := p.trust()
 	o.Container = ades.ASiCLimits{EntryBytes: 1 << 20, TotalBytes: 4 << 20}
 	f.Fuzz(func(t *testing.T, data []byte) {
