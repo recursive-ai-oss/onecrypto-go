@@ -26,6 +26,8 @@ type zipEntry struct {
 	unsigned   bool   // the data descriptor has no signature
 	localCRC   uint32 // checksum in the local header ahead of a descriptor
 	attributes uint32 // external attributes in the directory
+	onlyLocal  bool   // the extra field is in the local header only
+	onlyDir    bool   // or in the directory only
 }
 
 func zipFile(comment string, entries ...zipEntry) []byte {
@@ -50,7 +52,14 @@ func zipFile(comment string, entries ...zipEntry) []byte {
 			b = le.AppendUint32(b, uint32(size))
 			b = le.AppendUint32(b, uint32(size))
 			b = le.AppendUint16(b, uint16(len(name)))
-			return le.AppendUint16(b, uint16(len(e.extra)))
+			return b
+		}
+		localExtra, directoryExtra := e.extra, e.extra
+		if e.onlyDir {
+			localExtra = nil
+		}
+		if e.onlyLocal {
+			directoryExtra = nil
 		}
 		if e.descriptor {
 			e.flags |= 8
@@ -60,7 +69,8 @@ func zipFile(comment string, entries ...zipEntry) []byte {
 			size = 0
 		}
 		out = fields(le.AppendUint32(out, 0x04034b50), size, local, e.localCRC)
-		out = append(append(append(out, local...), e.extra...), e.data...)
+		out = le.AppendUint16(out, uint16(len(localExtra)))
+		out = append(append(append(out, local...), localExtra...), e.data...)
 		if e.descriptor {
 			if !e.unsigned {
 				out = le.AppendUint32(out, 0x08074b50)
@@ -69,11 +79,12 @@ func zipFile(comment string, entries ...zipEntry) []byte {
 			out = le.AppendUint32(le.AppendUint32(out, uint32(len(e.data))), uint32(len(e.data)))
 		}
 		directory = fields(le.AppendUint16(le.AppendUint32(directory, 0x02014b50), 20), len(e.data), e.name, 0)
+		directory = le.AppendUint16(directory, uint16(len(directoryExtra)))
 		// Comment length, disk and internal attributes, then the external ones.
 		directory = append(directory, make([]byte, 6)...)
 		directory = le.AppendUint32(directory, e.attributes)
 		directory = le.AppendUint32(directory, uint32(at))
-		directory = append(append(directory, e.name...), e.extra...)
+		directory = append(append(directory, e.name...), directoryExtra...)
 	}
 	at := len(out)
 	out = append(out, directory...)

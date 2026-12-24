@@ -253,8 +253,10 @@ func (a *ASiC) Evidence() []ASiCEvidence {
 	return out
 }
 
-// checkName refuses a name that leaves the container, or that some system
-// would take for another.
+// checkName refuses a name that is not a plain relative path, or that has a part
+// which a program may write under a shorter name: one ending in a dot or a
+// space, or in a semicolon with or without digits behind it, which Info-ZIP
+// drops as a version number.
 func checkName(name string, max int) error {
 	if len(name) > max {
 		return limited("entry name length")
@@ -262,7 +264,8 @@ func checkName(name string, max int) error {
 	bad := name == "" || !utf8.ValidString(name) || strings.ContainsAny(name, `\:`) ||
 		strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) })
 	for _, part := range strings.Split(strings.TrimSuffix(name, "/"), "/") {
-		bad = bad || part == "" || part == "." || part == ".." || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ")
+		bad = bad || part == "" || part == "." || part == ".." || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") ||
+			strings.HasSuffix(strings.TrimRight(part, "0123456789"), ";")
 	}
 	if bad {
 		return formatError("an entry name is not a plain relative path")
@@ -280,10 +283,10 @@ type zipRecord struct {
 	size, packed, start uint64
 }
 
-// zip64Values replaces the fields that are all ones by those of the ZIP64
-// extra field, in the order given, and refuses the extra field that renames an
-// entry for some readers.
-func zip64Values(extra []byte, fields ...*uint64) error {
+// readExtra replaces the fields that are all ones by those of the ZIP64 extra
+// field, in the order given, and refuses the extra fields with which a header
+// can give an entry another name, or make it a link or a folder.
+func readExtra(extra []byte, fields ...*uint64) error {
 	for len(extra) >= 4 {
 		id, n := le.Uint16(extra), int(le.Uint16(extra[2:]))
 		if n > len(extra)-4 {
@@ -292,8 +295,11 @@ func zip64Values(extra []byte, fields ...*uint64) error {
 		body := extra[4 : 4+n]
 		extra = extra[4+n:]
 		switch id {
-		case 0x7075:
+		case 0x7075: // Info-ZIP Unicode path
 			return formatError("an entry has a second name")
+		// libarchive's external attributes, ASi Unix and PKWARE Unix.
+		case 0x6c78, 0x756e, 0x000d:
+			return formatError("an extra field can change what an entry is")
 		case 1:
 			for _, f := range fields {
 				if *f == 0xffffffff {
@@ -309,21 +315,29 @@ func zip64Values(extra []byte, fields ...*uint64) error {
 	return nil
 }
 
-// centralDirectory reads the directory at the end of a ZIP file. Only a file
-// that every reader sees the same way is accepted: one disk, nothing ahead of
-// the first entry and nothing between the parts.
+// blockSize is the block that libarchive, writing a ZIP file to a pipe, fills
+// with zeros behind the end record.
+const blockSize = 10240
+
+// centralDirectory reads the directory at the end of a ZIP file. It accepts one
+// disk, and behind the end record and its comment nothing but the zeros that
+// fill up a last block.
 func centralDirectory(data []byte, limits ASiCLimits) (records []zipRecord, start uint64, comment string, err error) {
 	bad := func() ([]zipRecord, uint64, string, error) {
 		return nil, 0, "", formatError("not a ZIP file, or a damaged one")
 	}
 	// Readers look for the last signature of an end record: it must be the
 	// record, and so the comment holds none.
-	window := max(len(data)-22-0xffff, 0)
+	window := max(len(data)-22-0xffff-(blockSize-1), 0)
 	end := bytes.LastIndex(data[window:], []byte("PK\x05\x06")) + window
-	if end < window || len(data)-end < 22 || int(le.Uint16(data[end+20:])) != len(data)-end-22 {
+	if end < window || len(data)-end < 22 {
 		return bad()
 	}
-	eocd := data[end:]
+	length := 22 + int(le.Uint16(data[end+20:]))
+	if length > len(data)-end || !isPadding(data, end+length) {
+		return bad()
+	}
+	eocd := data[end : end+length]
 	if le.Uint16(eocd[4:]) != 0 || le.Uint16(eocd[6:]) != 0 || le.Uint16(eocd[8:]) != le.Uint16(eocd[10:]) {
 		return bad()
 	}
@@ -365,7 +379,7 @@ func centralDirectory(data []byte, limits ASiCLimits) (records []zipRecord, star
 			name: string(rest[46 : 46+n]), flags: le.Uint16(rest[8:]), method: le.Uint16(rest[10:]), crc: le.Uint32(rest[16:]), attributes: le.Uint32(rest[38:]),
 			packed: uint64(le.Uint32(rest[20:])), size: uint64(le.Uint32(rest[24:])), start: uint64(le.Uint32(rest[42:])),
 		}
-		if err := zip64Values(rest[46+n:46+n+m], &r.size, &r.packed, &r.start); err != nil {
+		if err := readExtra(rest[46+n:46+n+m], &r.size, &r.packed, &r.start); err != nil {
 			return nil, 0, "", err
 		}
 		records = append(records, r)
@@ -377,13 +391,82 @@ func centralDirectory(data []byte, limits ASiCLimits) (records []zipRecord, star
 	return records, offset, comment, nil
 }
 
-// checkKind refuses an entry that some program would unpack as something other
-// than the file or folder it is listed as here. The high half of the external
+// isPadding reports whether what follows the first used octets of a file is
+// nothing, or fewer than blockSize zeros that end on a multiple of it.
+func isPadding(data []byte, used int) bool {
+	rest := data[used:]
+	if len(rest) == 0 {
+		return true
+	}
+	return len(rest) < blockSize && len(data)%blockSize == 0 && len(bytes.TrimLeft(rest, "\x00")) == 0
+}
+
+// checkOtherFormats refuses a file that is also an archive or a disk image of
+// another format, told by marks away from its first octet, where a ZIP file has
+// its own. Some programs prefer the other format and unpack what it holds.
+func checkOtherFormats(data []byte) error {
+	if len(data) >= 512 && isTarHeader(data[:512]) {
+		return formatError("the file is a tar archive too")
+	}
+	// The first volume descriptor of an ISO 9660 image (CD001) or of a UDF
+	// volume (BEA01, ECMA-167 2/9.2) follows 32 KiB that the format leaves free.
+	if len(data) >= 32774 {
+		if mark := string(data[32769:32774]); mark == "CD001" || mark == "BEA01" {
+			return formatError("the file is a disk image too")
+		}
+	}
+	return nil
+}
+
+// isTarHeader reports whether the 512 octets carry their own tar checksum, with
+// the magic of POSIX or without it. The checksum is the sum of the octets, taken
+// as unsigned or as signed, with the field that holds it read as spaces.
+func isTarHeader(h []byte) bool {
+	var unsigned, signed int64
+	for i, c := range h {
+		if i >= 148 && i < 156 {
+			c = ' '
+		}
+		unsigned += int64(c)
+		signed += int64(int8(c))
+	}
+	sum := tarNumber(h[148:156])
+	return sum == unsigned || sum == signed
+}
+
+// tarNumber reads a numeric field of a tar header as leniently as any program
+// does: base 256, or octal behind white space, zero octets, a sign or the
+// prefix 0o, with underscores between the digits, up to the first other octet.
+func tarNumber(field []byte) int64 {
+	switch field[0] {
+	case 0x80:
+		return int64(binary.BigEndian.Uint64(field) &^ (1 << 63))
+	case 0xff:
+		return int64(binary.BigEndian.Uint64(field))
+	}
+	var n int64
+	for _, c := range bytes.TrimLeft(field, " \t\n\v\f\r\x00+_0o") {
+		switch {
+		case c >= '0' && c <= '7':
+			n = n<<3 | int64(c-'0')
+		case c != '_':
+			return n
+		}
+	}
+	return n
+}
+
+// checkKind refuses an entry whose attributes make a program unpack something
+// other than the file or folder it is listed as here, or nothing. The high half of the external
 // attributes is the Unix file mode, the low octet the DOS attributes (PKWARE
 // APPNOTE 4.4.15). The mode is judged whatever system the entry says it was made
 // on, because not every reader asks.
 func (r *zipRecord) checkKind() error {
-	const dosFolder, typeMask, unixFolder, regular = 0x10, 0o170000, 0o040000, 0o100000
+	const volumeLabel, dosFolder, typeMask, unixFolder, regular = 0x08, 0x10, 0o170000, 0o040000, 0o100000
+	// Info-ZIP unpacks nothing for a volume label.
+	if r.attributes&volumeLabel != 0 {
+		return formatError("an entry is marked as a volume label")
+	}
 	mode := r.attributes >> 16 & typeMask
 	if mode != 0 && mode != regular && mode != unixFolder {
 		return formatError("an entry is a link or a special file")
@@ -409,7 +492,7 @@ func (r *zipRecord) local(data []byte, limit uint64) (packed []byte, end uint64,
 	}
 	descriptor := r.flags&8 != 0
 	packedSize, size := uint64(le.Uint32(h[18:])), uint64(le.Uint32(h[22:]))
-	if err := zip64Values(h[30+n:30+n+m], &size, &packedSize); err != nil {
+	if err := readExtra(h[30+n:30+n+m], &size, &packedSize); err != nil {
 		return nil, 0, 0, err
 	}
 	// Ahead of a data descriptor the sizes are zero; a reader that goes by
@@ -454,22 +537,51 @@ func (r *zipRecord) local(data []byte, limit uint64) (packed []byte, end uint64,
 	return packed, end, int(m), nil
 }
 
-// ReadASiC reads a container. A ZIP file that readers could disagree about is
-// refused: a duplicate name, also one differing only in case, a name that
-// leaves the container, a name outside ASCII that is not marked as UTF-8 or a
-// second name for an entry, an encrypted entry, a link, a special file or a file
-// marked as a folder, a local header that differs from the central directory,
-// end records that differ, a stored entry whose end is ambiguous, or data
-// outside the entries. Reading verifies nothing.
+// checkPaths refuses a name whose path goes through the name of a file: no file
+// system holds both, and some programs keep the folder and lose the file. The
+// names are folded and without a trailing slash; files are among them.
+func checkPaths(names, files []string) error {
+	slices.Sort(names)
+	for _, f := range files {
+		below := f + "/"
+		if i, _ := slices.BinarySearch(names, below); i < len(names) && strings.HasPrefix(names[i], below) {
+			return formatError("an entry is below a file")
+		}
+	}
+	return nil
+}
+
+// ReadASiC reads a container. It refuses a duplicate name, also one differing
+// only in case; a name below the name of a file; a name that is not a plain
+// relative path, or has a part ending in a dot, a space, or a semicolon and
+// digits; a second name for an entry; an encrypted entry; a link, a special
+// file, a volume label or a file marked as a folder, and the extra fields that
+// can make an entry one; a local header that differs from the central directory;
+// end records that differ; a stored entry whose end is ambiguous; data outside
+// the entries, but for zeros that fill up a last block of 10240 octets; and a
+// file that is also a tar archive or has the mark of an ISO 9660 or UDF image.
+//
+// It also refuses a name outside ASCII that is not marked as UTF-8. This is a
+// choice: the ZIP specification lets such a name be read as code page 437, and
+// so as another name than the one signed, though some honest programs write
+// UTF-8 without the mark.
+//
+// These checks are against known ways in which programs disagree about a ZIP
+// file. They are no promise that every program unpacks what is read here.
+// Reading verifies nothing.
 func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 	limits = limits.withDefaults()
 	records, directory, comment, err := centralDirectory(data, limits)
 	if err != nil {
 		return nil, err
 	}
+	if err := checkOtherFormats(data); err != nil {
+		return nil, err
+	}
 	a := &ASiC{limits: limits, comment: comment}
 	slices.SortStableFunc(records, func(x, y zipRecord) int { return cmp.Compare(x.start, y.start) })
 	seen := map[string]bool{}
+	var names, files []string
 	var next uint64
 	var total, metadata int64
 	for i, r := range records {
@@ -489,6 +601,10 @@ func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 			return nil, formatError("two entries have the same name")
 		}
 		seen[folded] = true
+		names = append(names, folded)
+		if !strings.HasSuffix(r.name, "/") {
+			files = append(files, folded)
+		}
 		if r.flags&(1|1<<6|1<<13) != 0 {
 			return nil, unsupported("an encrypted entry")
 		}
@@ -550,6 +666,9 @@ func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 	}
 	if next != directory {
 		return nil, formatError("data outside the entries, or entries over each other")
+	}
+	if err := checkPaths(names, files); err != nil {
+		return nil, err
 	}
 	switch a.MimeType {
 	case mimeASiCS:
