@@ -292,9 +292,17 @@ func FuzzDecrypt(f *testing.F) {
 	p := policy.Standard()
 	p.Limits = policy.Limits{MaxContentSize: 1 << 20, MaxMessageOverhead: 1 << 20, MaxElements: 4096, MaxPBKDF2Iterations: 4096}
 	o := &cms.DecryptOptions{AllowUnauthenticated: true, Policy: p, AllowLegacyCiphers: true}
+	alone := []cms.RecipientKey{{Key: keys[0].Key}}
+	every := *o
+	every.TryEveryPKCS1v15Recipient = true
 	f.Fuzz(func(t *testing.T, data []byte) {
 		got, _, err := cms.DecryptBytes(data, keys, o)
 		if err != nil && got != nil {
+			t.Fatal("content with an error")
+		}
+		// The same message with an RSA key and no certificate, every
+		// recipient tried.
+		if got, _, err := cms.DecryptBytes(data, alone, &every); err != nil && got != nil {
 			t.Fatal("content with an error")
 		}
 	})
