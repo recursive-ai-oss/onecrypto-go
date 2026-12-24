@@ -287,8 +287,10 @@ func knownVersion(v uint8) bool { return v >= 3 && v <= 6 }
 // message is an error.
 //
 // The error is nil when at least one signature is valid and none is invalid
-// (every one valid with VerifyOptions.AllSignatures). The result is returned with
-// the error whenever the message itself could be read.
+// (every one valid with VerifyOptions.AllSignatures). With several signers the
+// call therefore succeeds if one signature holds: a caller who needs all of them
+// looks at each one in the result, or sets AllSignatures. The result is returned
+// with the error whenever the message itself could be read.
 //
 // Each version 6 signature needs a pass of its own hash over the content, and
 // at most 16 of them are checked, the first in the message whose key is given
@@ -833,7 +835,7 @@ func (v *verifier) judge(p *pending, literal []byte, tried *int) *Signature {
 	out.UncheckedRevocation = state.UncheckedRevocation
 	if !state.Valid {
 		category := errs.ErrPolicy
-		if j.refused {
+		if state.LimitReached {
 			category = errs.Wrap(errs.ErrLimit, "openpgp: too many signatures to check", errs.ErrPolicy)
 		}
 		return set(StatusKeyNotValid, category, "signing key: "+state.Reason)

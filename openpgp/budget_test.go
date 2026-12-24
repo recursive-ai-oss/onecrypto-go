@@ -159,8 +159,8 @@ func sweep(t *testing.T, c *Certificate, k *Key, at time.Time, revokers ...*Cert
 		j := c.judge(at, at, nil)
 		j.revokers, j.cost = revokers, maxJudgementCost-left
 		s := j.state(k)
-		limited = limited || j.refused
-		if s.Valid && (!full.Valid || s.Usage != full.Usage) || s.Revoked && !full.Revoked {
+		limited = limited || s.LimitReached
+		if s.LimitReached && (s.Valid || s.Revoked) || s.Valid && (!full.Valid || s.Usage != full.Usage) || s.Revoked && !full.Revoked {
 			t.Errorf("%d checks left: %+v, in full %+v", left, s, full)
 		}
 	}
@@ -200,7 +200,7 @@ func TestCheckBudgetLargeKey(t *testing.T) {
 	for j.charge(key) {
 		fits++
 	}
-	if fits != maxJudgementCost/57 || !j.over || !j.refused {
+	if fits != maxJudgementCost/57 || !j.over {
 		t.Error(fits, "checks fit")
 	}
 }

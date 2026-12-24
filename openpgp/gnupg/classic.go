@@ -168,11 +168,14 @@ func (n *Network) Classic(ownerTrust map[string]OwnerTrust, opts *ClassicOptions
 }
 
 // userValidity overrides the computed validity of a key or user ID that has
-// ended.
+// ended, or could not be judged.
 func userValidity(x *node, u openpgp.UserIDState, computed Validity) Validity {
 	switch {
 	case x.revoked || u.Revoked:
 		return ValidityRevoked
+	// What could not be judged is neither valid nor ended.
+	case x.limited || u.LimitReached:
+		return ValidityUnknown
 	case x.expired || u.Expired:
 		return ValidityExpired
 	}

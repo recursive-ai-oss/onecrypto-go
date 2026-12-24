@@ -79,6 +79,11 @@ func encrypt(in *invocation) error {
 	}
 	for _, c := range recipients {
 		if len(c.EncryptionKeys(time.Now(), nil)) == 0 {
+			// Encrypting to it alone tells a limit from a lack of keys.
+			err := openpgp.Encrypt(io.Discard, bytes.NewReader(nil), []*openpgp.Certificate{c}, nil)
+			if errors.Is(err, onecrypto.ErrLimit) {
+				return fail(exitCertCannotEncrypt, "%X could not be judged, a limit was reached", c.Fingerprint())
+			}
 			return fail(exitCertCannotEncrypt, "%X has no key to encrypt to", c.Fingerprint())
 		}
 	}

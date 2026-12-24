@@ -57,7 +57,7 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 		}
 		return 0
 	}
-	keys, unjudged := c.encryptionKeys(o.Time, o.Policy, o.Revokers)
+	keys, unjudged, limited := c.encryptionKeys(o.Time, o.Policy, o.Revokers)
 	for _, k := range keys {
 		if classical && rank(k) != 0 {
 			continue
@@ -85,6 +85,9 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 		return nil, errs.Wrap(errs.ErrLimit, "openpgp: too many signatures to check", errNoEncryptionKey)
 	}
 	if best == nil {
+		if limited {
+			return nil, errs.Wrap(errs.ErrLimit, "openpgp: too many signatures to check", errNoEncryptionKey)
+		}
 		if refused != nil {
 			return nil, refused
 		}

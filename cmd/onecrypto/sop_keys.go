@@ -288,8 +288,11 @@ func updateKey(in *invocation) error {
 				}
 			}
 		}
-		if k.Primary.State(time.Time{}, nil).Revoked {
+		switch state := k.Primary.State(time.Time{}, nil); {
+		case state.Revoked:
 			return fail(exitPrimaryKeyBad, "the key is revoked")
+		case state.LimitReached:
+			return fail(exitPrimaryKeyBad, "the key could not be judged, a limit was reached: %s", state.Reason)
 		}
 		err := withPasswords(passwords, func(p openpgp.PassphraseFunc) error {
 			return k.Refresh(&openpgp.EditOptions{Passphrase: p, NoNewSubkey: in.has("signing-only")})
@@ -421,7 +424,10 @@ func certifyUserID(in *invocation) error {
 		return err
 	}
 	for _, k := range keys {
-		if !k.Primary.State(time.Time{}, nil).Valid {
+		switch state := k.Primary.State(time.Time{}, nil); {
+		case state.LimitReached:
+			return fail(exitKeyCannotCertify, "a key could not be judged, a limit was reached: %s", state.Reason)
+		case !state.Valid:
 			return fail(exitKeyCannotCertify, "a key is not valid")
 		}
 	}
@@ -446,9 +452,18 @@ func certifyUserID(in *invocation) error {
 	for i := range certs {
 		for _, id := range ids {
 			if !in.has("no-require-self-sig") {
+				limited := false
 				bound := slices.ContainsFunc(certs[i].UserIDs, func(u *openpgp.UserID) bool {
-					return u.Attribute == nil && u.ID == id && certs[i].UserIDState(u, time.Time{}, nil).Signature != nil
+					if u.Attribute != nil || u.ID != id {
+						return false
+					}
+					state := certs[i].UserIDState(u, time.Time{}, nil)
+					limited = limited || state.LimitReached
+					return state.Signature != nil
 				})
+				if !bound && limited {
+					return fail(exitNoUserID, "a user ID could not be judged, a limit was reached")
+				}
 				if !bound {
 					return fail(exitNoUserID, "a certificate does not certify the user ID itself")
 				}

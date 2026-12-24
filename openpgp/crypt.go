@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"compress/zlib"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"slices"
 	"time"
@@ -54,6 +55,9 @@ func Encrypt(dst io.Writer, src io.Reader, to Keyring, opts *EncryptOptions) err
 	for i, c := range append(slices.Clip(to), hidden...) {
 		r, err := newRecipient(c, o.HideRecipients || i >= len(to), &o)
 		if err != nil {
+			if c != nil {
+				err = fmt.Errorf("openpgp: recipient %X: %w", c.Fingerprint(), err)
+			}
 			return err
 		}
 		list = append(list, r)
@@ -299,7 +303,9 @@ func EncryptBytes(data []byte, to Keyring, opts *EncryptOptions) ([]byte, error)
 // matching onecrypto.ErrPassphrase.
 //
 // The result is returned with the error when the message decrypted and only
-// the signatures asked for by DecryptOptions.Verify failed.
+// the signatures asked for by DecryptOptions.Verify failed. With several signers
+// those succeed if one signature holds, as in [Verify]: a caller who needs all
+// of them looks at each one, or sets AllSignatures.
 func Decrypt(dst io.Writer, msg io.Reader, keys Keyring, opts *DecryptOptions) (*DecryptResult, error) {
 	return newDecryption(keys, opts).run(dst, msg)
 }

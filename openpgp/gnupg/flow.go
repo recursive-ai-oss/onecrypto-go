@@ -64,8 +64,12 @@ func (n *Network) Authenticate(roots [][]byte, target []byte, userID string, req
 		return answer(0, "the certificate is not among those given")
 	case to.revoked:
 		return answer(0, "the certificate is revoked")
+	case to.limited:
+		return answer(0, "the certificate could not be judged: a limit was reached")
 	case to.expired:
 		return answer(0, "the certificate is expired or not valid at this time")
+	case to.userIDs[userID].LimitReached:
+		return answer(0, "the user ID could not be judged: a limit was reached")
 	case !to.bound(userID):
 		return answer(0, "the certificate does not bind this user ID itself")
 	}

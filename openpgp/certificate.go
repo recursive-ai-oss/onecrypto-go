@@ -126,6 +126,12 @@ type KeyState struct {
 	// Revoked reports a revocation in force at that instant. A hard
 	// revocation (a compromised key, or no reason given) holds at any time.
 	Revoked bool
+	// LimitReached reports that judging the key stopped at a bound on the work
+	// (see [Key.State]), and that Valid is false for that reason. The key was
+	// found neither sound nor revoked: Revoked is false. Verifying, encrypting
+	// and signing that fail for such a key give an error matching
+	// onecrypto.ErrLimit.
+	LimitReached bool
 	// UncheckedRevocation reports a revocation in the name of a designated
 	// revoker whose certificate was not given, or who may be named by a
 	// signature left unread for a bound, so that it could be neither

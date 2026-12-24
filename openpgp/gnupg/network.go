@@ -73,13 +73,15 @@ type node struct {
 	cert    *openpgp.Certificate
 	revoked bool
 	expired bool
+	// limited: a bound kept the key from being judged.
+	limited bool
 	// userIDs maps the text of each self-certified user ID to its state.
 	userIDs map[string]openpgp.UserIDState
 	users   []*openpgp.UserID
 	in, out []*Edge
 }
 
-func (n *node) valid() bool { return !n.revoked && !n.expired }
+func (n *node) valid() bool { return !n.revoked && !n.expired && !n.limited }
 
 func (n *node) bound(userID string) bool { return n.valid() && n.userIDs[userID].Signature != nil }
 
@@ -175,13 +177,13 @@ func NewNetwork(certs openpgp.Keyring, opts *NetworkOptions) (*Network, error) {
 	for _, fp := range n.order {
 		c := byFingerprint[fp]
 		state := c.Primary.State(o.Time, o.Policy, revokers(c, byFingerprint)...)
-		x := &node{cert: c, revoked: state.Revoked, userIDs: map[string]openpgp.UserIDState{}}
-		x.expired = !state.Valid && !state.Revoked
+		x := &node{cert: c, revoked: state.Revoked, limited: state.LimitReached, userIDs: map[string]openpgp.UserIDState{}}
+		x.expired = !state.Valid && !state.Revoked && !state.LimitReached
 		// A user ID that appears twice is one user ID, with the signatures of
 		// both: counted twice, one certifier would be two.
 		for _, u := range distinctUserIDs(c) {
 			s := c.UserIDState(u, o.Time, o.Policy)
-			if s.Signature != nil || s.Expired || s.Revoked {
+			if s.Signature != nil || s.Expired || s.Revoked || s.LimitReached {
 				x.userIDs[u.ID] = s
 				x.users = append(x.users, u)
 			}
