@@ -99,7 +99,7 @@ func TestReadOnlyChildKeepsItsValue(t *testing.T) {
 	}
 	// A widget that only names its parent inherits from it all the same.
 	refused(t, p, filled(form("/T (total) /Ff 1", ""), ""), "may not be filled", fill)
-	// So does one two parents down, and parents that go round in circles end.
+	// So does one two parents down.
 	deep := func(mid string) []byte {
 		return p.sign(t, objects("",
 			"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
@@ -110,9 +110,14 @@ func TestReadOnlyChildKeepsItsValue(t *testing.T) {
 			mid), ades.LevelB, nil)
 	}
 	refused(t, p, filled(deep("<< /T (mid) /Parent 4 0 R >>"), ""), "may not be filled", fill)
-	if res, err := p.verifyUnder(filled(deep("<< /T (mid) /Parent 5 0 R >>"), ""), fill); err != nil {
+	// Parents that go round in circles have no top (12.7.4.1), so the field has no
+	// full name and may be any field (12.7.4.2): nothing is filled in beside it.
+	// Unchanged, the file verifies.
+	circle := deep("<< /T (mid) /Parent 5 0 R >>")
+	if res, err := p.verifyUnder(circle, fill); err != nil {
 		t.Fatal("circle:", err, describeChanges(res))
 	}
+	refused(t, p, filled(circle, ""), "cannot be followed to an end", fill)
 	// A widget listed without the field above it has that field's value and
 	// flags all the same, and is not filled in.
 	for _, parent := range []string{"/V (100)", "/Ff 1"} {
@@ -428,4 +433,74 @@ func TestParentChainCost(t *testing.T) {
 			t.Errorf("%s: %d MB allocated, %v", name, n>>20, err)
 		}
 	}
+}
+
+// ISO 32000-2 7.3.7: a dictionary is pairs. One that is not, in the signed
+// revision, is read differently by different programs, so what a later update
+// supplies under a name one of them reads there cannot be judged.
+func TestReadTwoWays(t *testing.T) {
+	p := newParty(t)
+	const widget = "/Type /Annot /Subtype /Widget /Rect [72 600 400 640] /P 3 0 R /F 4 /FT /Tx /Ff 1 /T (total)"
+	spellings := map[string]func(key, value string) string{
+		"junk value":          func(k, v string) string { return "/Q x " + k + " " + v },
+		"junk value, brace":   func(k, v string) string { return "/Q { " + k + " " + v },
+		"value in braces":     func(k, v string) string { return "/X { " + k + " " + v + " }" },
+		"endobj as a value":   func(k, v string) string { return "/X endobj " + k + " " + v },
+		"stray endobj":        func(k, v string) string { return "endobj " + k + " " + v },
+		"real in a reference": func(k, v string) string { return k + " " + strings.Replace(v, "90 0 R", "90.0 0 R", 1) },
+	}
+	file := func(place, entry string) (objects []string, holder int) {
+		objects = []string{
+			"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+			"<< " + widget + " >>",
+			"<< /T (all) >>",
+		}
+		switch place {
+		case "field":
+			objects[3], holder = "<< "+widget+" "+entry+" >>", 4
+		case "parent":
+			objects[3], objects[4], holder = "<< "+widget+" /Parent 5 0 R >>", "<< /T (all) "+entry+" >>", 5
+		case "page":
+			// A second page: signing writes the first one anew.
+			objects[0] = "<< /Type /Catalog /Pages 2 0 R >>"
+			objects[1] = "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>"
+			objects[2] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>"
+			objects, holder = append(objects, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "+entry+" >>"), 6
+		}
+		return objects, holder
+	}
+	check := func(t *testing.T, signed []byte, place string) {
+		// What is refused below is the later object, not the file itself.
+		if res, err := p.verifyUnder(signed, pdf.ChangeOptions{}); err != nil {
+			t.Fatal(place, ": as signed: ", err, describeChanges(res))
+		}
+		supplied := widget
+		if place == "page" {
+			supplied = strings.Replace(widget, "/P 3 0 R", "/P 6 0 R", 1)
+		}
+		later := update(signed, "", map[int]string{90: "<< " + supplied + " /V (999) >>"})
+		if res, err := p.verifyUnder(later, pdf.ChangeOptions{}); err == nil {
+			t.Fatal(place, ": let through: ", describeChanges(res))
+		}
+	}
+	for place, link := range map[string][2]string{"field": {"/Parent", "90 0 R"}, "parent": {"/Parent", "90 0 R"}, "page": {"/Annots", "[90 0 R]"}} {
+		for name, spell := range spellings {
+			t.Run(place+" in an object stream, "+name, func(t *testing.T) {
+				bodies, holder := file(place, spell(link[0], link[1]))
+				check(t, p.sign(t, objectsPacked(holder, bodies...), ades.LevelB, nil), place)
+			})
+		}
+	}
+	// Sound, the same file may have an unused object added.
+	bodies, _ := file("field", "")
+	sound := update(p.sign(t, objectsPacked(4, bodies...), ades.LevelB, nil), "", map[int]string{90: "<< >>"})
+	if res, err := p.verifyUnder(sound, pdf.ChangeOptions{}); err != nil {
+		t.Fatal("sound: ", err, describeChanges(res))
+	}
+	t.Run("page, real in a reference", func(t *testing.T) {
+		bodies, _ := file("page", "/Annots [90.0 0 R]")
+		check(t, p.sign(t, objects("", bodies...), ades.LevelB, nil), "page")
+	})
 }
