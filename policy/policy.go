@@ -656,7 +656,8 @@ type Limits struct {
 	// MaxRecipients is the most recipients of one message. Default 1024.
 	MaxRecipients int
 	// MaxPBKDF2Iterations is the most PBKDF2 work one call accepts from a
-	// message. Default 10,000,000.
+	// message or key file. Default 10,000,000, which can take over ten
+	// seconds; the file chooses the count, so lower this for files from others.
 	MaxPBKDF2Iterations int
 	// MaxDecompressedSize is the most output decompression produces. Default
 	// 1 GiB.
@@ -681,13 +682,13 @@ type Limits struct {
 	// bytes. Default 1024.
 	MaxSaltSize int
 	// MaxKDFMemory is the most working memory of one password-based key
-	// derivation, in bytes. Default 2 GiB.
+	// derivation, in bytes. Default 2 GiB, which a file may ask for.
 	MaxKDFMemory int64
 	// MaxScryptWork is the most scrypt work, N*r*p summed over one call.
-	// Default 1<<26.
+	// Default 1<<26, about 50 seconds; the file chooses up to it.
 	MaxScryptWork int64
 	// MaxBcryptRounds is the most bcrypt rounds of an OpenSSH key. Default
-	// 4096.
+	// 4096, about 50 seconds; the file chooses up to it.
 	MaxBcryptRounds int
 	// MaxBags is the most bags of a PKCS #12 file. Default 4096.
 	MaxBags int

@@ -572,6 +572,22 @@ func strictOptions(roots []*x509.Certificate) (*cms.VerifyOptions, error) {
 }
 ```
 
+### Password-protected files
+
+A protected file says how much work and memory opening it takes, and your program does that work before it can tell whether the passphrase is right. At the defaults, one file can cost about 50 seconds of CPU and up to 2 GiB of memory (a PKCS #12 file, which can use two kinds of derivation, about a minute). The file decides, up to the limit. Honest files cost far less: most keys from common tools a fraction of a second, age and minisign passphrase files a few seconds at most. For files from others, lower the limit:
+
+| Reading | Option that lowers the cost |
+|---|---|
+| `onecrypto.Load`, `pkcs8`, `pkcs12`, minisign keys | `policy.Limits`: `MaxPBKDF2Iterations`, `MaxScryptWork`, `MaxKDFMemory` |
+| OpenSSH and signify keys | `policy.Limits`: `MaxBcryptRounds` |
+| CMS password recipients | `Policy.Limits.MaxPBKDF2Iterations` |
+| age passphrase files | `age.Passphrase.MaxWorkFactor` |
+| OpenPGP decryption with Argon2 | `openpgp.DecryptOptions.Argon2` |
+
+Limits that are too low refuse honest files with `ErrLimit`: this library writes PKCS #8 keys with 600,000 PBKDF2 iterations, for example.
+
+These limits are per file or per call, and `Load` applies them to each protected item. `inventory.Scan`, which may try a password on many files, also has one total for the whole scan, `Options.MaxPasswordWork`: by default about one file's worst case, enough for 64 keys made with common tools. What no longer fits is not opened; the report still lists it, with an issue of kind `LimitExceeded`.
+
 ### FIPS mode
 
 ```go

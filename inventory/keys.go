@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"recursiveai.org/go/onecrypto"
+	"recursiveai.org/go/onecrypto/internal/pbe"
 	"recursiveai.org/go/onecrypto/pkcs12"
 	"recursiveai.org/go/onecrypto/pkcs8"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -71,7 +72,39 @@ func (s *scanner) unlock(location string) bool {
 		return false
 	}
 	s.unlocks++
+	s.work.Refused = false
 	return true
+}
+
+// overWork lists an item that was not opened because its key derivation did
+// not fit in what the scan had left.
+func (s *scanner) overWork(location string) bool {
+	if !s.work.Refused {
+		return false
+	}
+	s.issue(location, LimitExceeded, "not opened: the scan's limit on password work is reached")
+	return true
+}
+
+// decryptKey is pkcs8.Decrypt under the scan's limit on password work.
+func (s *scanner) decryptKey(data []byte) (*pkcs8.PrivateKeyInfo, error) {
+	l := s.o.Limits.WithDefaults()
+	alg, ciphertext, err := pbe.EncryptedKey(data, l)
+	if err != nil {
+		return nil, err
+	}
+	meter := pbe.NewMeter(l)
+	meter.Total = &s.work
+	var info *pkcs8.PrivateKeyInfo
+	plain, err := pbe.Decrypt(meter, alg, ciphertext, pbe.Password{UTF8: s.o.Password}, func(p []byte) bool {
+		info, err = pkcs8.Parse(p, l)
+		return err == nil
+	})
+	clear(plain)
+	if err != nil {
+		return nil, err
+	}
+	return info, nil
 }
 
 var oidPBES2 = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 13}
@@ -108,8 +141,11 @@ func (s *scanner) encryptedKey(it *Item, data []byte) error {
 	}
 	a := Asset{Kind: PrivateKey}
 	if s.unlock(it.Location) {
-		if info, err := pkcs8.Decrypt(data, s.o.Password, s.o.Limits); err == nil {
+		if info, err := s.decryptKey(data); err == nil {
 			a = keyAsset(info)
+		} else if s.overWork(it.Location) {
+		} else if errors.Is(err, onecrypto.ErrLimit) {
+			s.problem(it.Location, err)
 		} else {
 			s.issue(it.Location, Encrypted, "the password does not open this key")
 		}
@@ -170,7 +206,11 @@ func (s *scanner) pkcs12(it *Item, data []byte) bool {
 	if !s.unlock(it.Location) {
 		return true
 	}
-	file, err := pkcs12.Parse(data, s.o.Password, &pkcs12.ParseOptions{Limits: s.o.Limits})
+	parsed, err := pbe.PKCS12(data, s.o.Password, s.o.Limits, &s.work)
+	// A store that was read only in part for want of work counts as not read.
+	if s.overWork(it.Location) {
+		return true
+	}
 	if err != nil {
 		if errors.Is(err, onecrypto.ErrPassphrase) {
 			s.issue(it.Location, Encrypted, "the password does not open this file")
@@ -179,6 +219,7 @@ func (s *scanner) pkcs12(it *Item, data []byte) bool {
 		}
 		return true
 	}
+	file := parsed.(*pkcs12.File)
 	for _, k := range file.Keys {
 		if !s.count(it.Location) {
 			return true

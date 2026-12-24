@@ -42,7 +42,11 @@ type LoadOptions struct {
 	// most once for each encrypted item that no earlier passphrase opens, with
 	// a short description of it, and returns nil when it has none.
 	PassphraseFunc func(item string) ([]byte, error)
-	Limits         policy.Limits
+	// Limits bounds parsing and key derivation. A protected item chooses its
+	// own derivation cost, by default up to about 50 seconds and 2 GiB; lower
+	// MaxPBKDF2Iterations, MaxScryptWork, MaxKDFMemory and MaxBcryptRounds for
+	// files from others. The bounds hold for each item separately.
+	Limits policy.Limits
 }
 
 // String does not show the passphrase, so that printing or logging does not leak it.
