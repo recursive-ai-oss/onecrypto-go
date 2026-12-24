@@ -20,12 +20,40 @@ type Meter struct {
 	Limits     policy.Limits
 	iterations int64
 	work       int64
+	// Total, when set, is a further bound shared with other calls.
+	Total *Total
 	// Warnings collects what was weak or legacy in the protection met so far.
 	Warnings []policy.Decision
 }
 
 // NewMeter returns a meter for l, with defaults filled in.
 func NewMeter(l policy.Limits) *Meter { return &Meter{Limits: l.WithDefaults()} }
+
+// Total is derivation work that several calls share, so that many files are
+// bounded like one. One PBKDF2 or PKCS #12 iteration costs one unit, and so
+// does one unit of scrypt's N*r*p: the two take about as long.
+type Total struct {
+	Left int64
+	// Refused is set when a derivation did not fit in what was left.
+	Refused bool
+}
+
+// PKCS12 is pkcs12.Parse under a shared total; the result is a *pkcs12.File.
+// Package pkcs12 sets it, so that it need not be part of that package's API.
+var PKCS12 func(data, password []byte, l policy.Limits, total *Total) (any, error)
+
+// spend takes n units from the shared total, before they are worked.
+func (m *Meter) spend(n int64) error {
+	if m.Total == nil {
+		return nil
+	}
+	if n > m.Total.Left {
+		m.Total.Refused = true
+		return limit("total key derivation work")
+	}
+	m.Total.Left -= n
+	return nil
+}
 
 func limit(what string) error {
 	return errs.New(errs.ErrLimit, "onecrypto: "+what+" limit exceeded")
@@ -47,6 +75,9 @@ func (m *Meter) Iterations(n int64) error {
 	}
 	if n > int64(m.Limits.MaxPBKDF2Iterations)-m.iterations {
 		return limit("key derivation iteration")
+	}
+	if err := m.spend(n); err != nil {
+		return err
 	}
 	m.iterations += n
 	// Only low counts are judged: the policy's own ceiling would otherwise
@@ -84,6 +115,9 @@ func (m *Meter) scryptWork(n, r, p int64) error {
 	}
 	if w > m.Limits.MaxScryptWork-m.work {
 		return limit("scrypt work")
+	}
+	if err := m.spend(w); err != nil {
+		return err
 	}
 	m.work += w
 	return nil

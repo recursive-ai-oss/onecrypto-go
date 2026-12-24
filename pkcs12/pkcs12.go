@@ -240,10 +240,16 @@ func New(key crypto.PrivateKey, cert *x509.Certificate, chain []*x509.Certificat
 // ParseOptions bounds the work done on a file and says what is accepted. The zero
 // value, and a nil pointer, have the default limits and require a MAC.
 type ParseOptions struct {
+	// Limits bounds parsing and key derivation. The file chooses its
+	// derivation cost, by default up to about a minute and 2 GiB; lower
+	// MaxPBKDF2Iterations, MaxScryptWork and MaxKDFMemory for files from
+	// others.
 	Limits policy.Limits
 	// AllowNoMAC accepts a file without integrity protection, whose content
 	// anyone could have altered.
 	AllowNoMAC bool
+
+	total *pbe.Total // see pbe.PKCS12
 }
 
 func (o ParseOptions) decode(limits policy.Limits, data []byte) (der.Element, error) {
@@ -510,8 +516,15 @@ func Parse(data, password []byte, opts *ParseOptions) (*File, error) {
 	return o.parse(data, password)
 }
 
+func init() {
+	pbe.PKCS12 = func(data, password []byte, l policy.Limits, total *pbe.Total) (any, error) {
+		return ParseOptions{Limits: l, total: total}.parse(data, password)
+	}
+}
+
 func (o ParseOptions) parse(data, password []byte) (*File, error) {
 	meter := pbe.NewMeter(o.Limits)
+	meter.Total = o.total
 	limits := meter.Limits
 	if int64(len(data)) > limits.MaxContentSize {
 		return nil, errs.New(errs.ErrLimit, "pkcs12: file too large")

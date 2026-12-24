@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto"
+	"recursiveai.org/go/onecrypto/internal/pbe"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -37,9 +38,16 @@ type Options struct {
 	// MaxMembers is the most members of one container. Default 200,000.
 	MaxMembers int
 	// MaxUnlocks is the most password-protected items the password is tried
-	// on, which bounds the key derivation hostile files can ask for. Default
-	// 64.
+	// on. Default 64.
 	MaxUnlocks int
+	// MaxPasswordWork is the most key derivation the password costs in one
+	// scan, over all items together: one PBKDF2 or PKCS #12 iteration counts
+	// as one, and so does one unit of scrypt's N*r*p. An item that does not
+	// fit in what is left is not opened, and is listed as an issue of kind
+	// LimitExceeded; cheaper items after it still are. The files choose the
+	// cost, up to the per-item bounds of Limits. Default 1<<26, which can take
+	// about a minute and, for scrypt, 1 to 2 GiB at a time.
+	MaxPasswordWork int64
 	// FollowSymlinks follows symbolic links found in a directory, wherever
 	// they lead. A path the caller names is followed in any case.
 	FollowSymlinks bool
@@ -53,7 +61,8 @@ type Options struct {
 	Detectors []Detector
 	// Classify replaces policy.Classify.
 	Classify func(policy.AlgorithmInfo) policy.Class
-	// Limits bounds the parsing of each structure.
+	// Limits bounds the parsing of each structure and the key derivation of
+	// each protected item; MaxPasswordWork bounds all items together.
 	Limits policy.Limits
 }
 
@@ -87,6 +96,7 @@ func (o *Options) withDefaults() Options {
 	def(&v.MaxMembers, 200_000)
 	def(&v.MaxUnlocks, 64)
 	def64(&v.MaxRead, 32<<20)
+	def64(&v.MaxPasswordWork, 1<<26)
 	def64(&v.MaxMember, 32<<20)
 	def64(&v.MaxExpanded, 2<<30)
 	if v.ExpiryWarning == 0 {
@@ -142,13 +152,15 @@ type scanner struct {
 
 	items, unlocks int
 	expanded       int64
+	// work is what is left of MaxPasswordWork.
+	work pbe.Total
 	// stopped is set once a limit of the whole scan is reached.
 	stopped bool
 }
 
 func newScanner(ctx context.Context, opts *Options) *scanner {
 	o := opts.withDefaults()
-	return &scanner{ctx: ctx, o: o, report: &Report{Time: o.Time, expiryWarning: o.ExpiryWarning, classify: o.Classify}}
+	return &scanner{ctx: ctx, o: o, work: pbe.Total{Left: o.MaxPasswordWork}, report: &Report{Time: o.Time, expiryWarning: o.ExpiryWarning, classify: o.Classify}}
 }
 
 func (s *scanner) issue(location string, kind IssueKind, detail string) {
