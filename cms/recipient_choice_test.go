@@ -120,6 +120,29 @@ func TestRecipientNamedByKeyWithoutCertificate(t *testing.T) {
 	}
 }
 
+// Two recipients that name one key open with its certificate and without.
+func TestRecipientNamedTwice(t *testing.T) {
+	key, certificate := rsaRecipient(t, 1)
+	_, other := rsaRecipient(t, 2)
+	for _, v15 := range []bool{true, false} {
+		to := cms.Recipient{Certificate: certificate, PKCS1v15: v15, SubjectKeyID: true}
+		msg, err := cms.EncryptBytes([]byte("content"), []cms.Recipient{to, to, {Certificate: other}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []cms.RecipientKey{{Key: key}, {Key: key, Certificate: certificate}} {
+			if got, _, err := cms.DecryptBytes(msg, []cms.RecipientKey{k}, nil); err != nil || string(got) != "content" {
+				t.Error(v15, k.Certificate != nil, err)
+			}
+		}
+		negative := -1
+		_, _, err = cms.DecryptBytes(msg, []cms.RecipientKey{{Key: key}, {Key: key, RecipientIndex: &negative}}, nil)
+		if !errors.Is(err, onecrypto.ErrFormat) {
+			t.Error("negative position on a later key:", err)
+		}
+	}
+}
+
 func ExampleRecipientKey_recipientIndex() {
 	// A message to several RSA keys, read with one of them and no
 	// certificate: the caller says which recipient is theirs.
