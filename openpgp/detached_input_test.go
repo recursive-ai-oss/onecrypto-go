@@ -162,8 +162,11 @@ func TestDetachedSignatureWithKey(t *testing.T) {
 	}
 	for name, signature := range map[string]string{
 		"key before": annKey + s, "message after a key": s + annKey + message.String(),
-		"message inside a key block": s + strings.Replace(annKey, "\n\n", "\n\n"+message.String(), 1),
-		"private key":                s + strings.ReplaceAll(annKey, "PUBLIC", "PRIVATE"),
+		"message inside a key block":  s + strings.Replace(annKey, "\n\n", "\n\n"+message.String(), 1),
+		"message labelled as a key":   s + strings.ReplaceAll(message.String(), "PGP MESSAGE", "PGP PUBLIC KEY BLOCK"),
+		"signature labelled as a key": s + strings.ReplaceAll(s, "PGP SIGNATURE", "PGP PUBLIC KEY BLOCK"),
+		"key cut short":               s + annKey[:len(annKey)/2],
+		"private key":                 s + strings.ReplaceAll(annKey, "PUBLIC", "PRIVATE"),
 	} {
 		if _, err := verify(signature); !errors.Is(err, onecrypto.ErrFormat) {
 			t.Error(name, err)
