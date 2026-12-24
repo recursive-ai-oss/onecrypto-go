@@ -480,25 +480,19 @@ func (v *verifier) message(dst io.Writer, r packetSource, requireSigned, digest 
 // VerifyDetached verifies the signatures, binary or armored, over content.
 // The error is as for Verify. Nothing of the content is kept in memory.
 //
-// signature holds signature packets and nothing else: binary, or in PGP
-// SIGNATURE armor, of which the first block is read, with any plain text around
-// it. Any other block, before it or after it, and a cleartext signed message,
-// whose text would not be what is verified, give an error matching
-// onecrypto.ErrFormat.
+// signature holds signatures and nothing else: binary signature packets, or
+// one or more PGP SIGNATURE armored blocks, all of which are read, their
+// signatures counting as one list against the MaxSigners limit. Plain text
+// before, between and after the blocks is ignored; text before the first block
+// must begin with an ASCII character, or the file is taken for binary. A block
+// that cannot be read fails the call. A block of any other kind, wherever it
+// stands, and a cleartext signed message, whose text would not be what is
+// verified, give an error matching onecrypto.ErrFormat.
 func VerifyDetached(signature, content io.Reader, opts *VerifyOptions) (*Result, error) {
 	v := newVerifier(opts)
-	in, rest, err := signatureInput(signature)
+	list, err := v.detachedSignatures(signature)
 	if err != nil {
 		return nil, err
-	}
-	list, err := v.signatures(in)
-	if err != nil {
-		return nil, err
-	}
-	if rest != nil {
-		if err := noOtherBlock(rest); err != nil {
-			return nil, err
-		}
 	}
 	var ds digests
 	for _, p := range list {
@@ -511,35 +505,48 @@ func VerifyDetached(signature, content io.Reader, opts *VerifyOptions) (*Result,
 	return result, v.conclude(result, list, nil)
 }
 
+// signatureSet gathers the signatures of one or more packet sequences, which
+// share their limits.
+type signatureSet struct {
+	list            []*pending
+	budget, skipped int
+}
+
 // signatures reads a sequence of nothing but signature packets.
 func (v *verifier) signatures(in io.Reader) ([]*pending, error) {
-	r := packet.NewReader(in)
-	budget, skipped := v.limits.MaxMessageOverhead, 0
-	var list []*pending
-	for {
-		h, body, err := v.next(r, &skipped)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if h.Tag != packet.TagSignature {
-			return nil, malformed("signature: another packet among the signatures")
-		}
-		p, err := v.small(h.Tag, body, &budget)
-		if err != nil {
-			return nil, err
-		}
-		if len(list) >= v.limits.MaxSigners {
-			return nil, limited("signature count")
-		}
-		list = append(list, &pending{sig: signaturePacket(p)})
+	set := signatureSet{budget: v.limits.MaxMessageOverhead}
+	if err := v.addSignatures(&set, in); err != nil {
+		return nil, err
 	}
-	if len(list) == 0 {
+	if len(set.list) == 0 {
 		return nil, ErrNoSignatures
 	}
-	return list, nil
+	return set.list, nil
+}
+
+// addSignatures adds to set the signature packets of in.
+func (v *verifier) addSignatures(set *signatureSet, in io.Reader) error {
+	r := packet.NewReader(in)
+	for {
+		h, body, err := v.next(r, &set.skipped)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if h.Tag != packet.TagSignature {
+			return malformed("signature: another packet among the signatures")
+		}
+		p, err := v.small(h.Tag, body, &set.budget)
+		if err != nil {
+			return err
+		}
+		if len(set.list) >= v.limits.MaxSigners {
+			return limited("signature count")
+		}
+		set.list = append(set.list, &pending{sig: signaturePacket(p)})
+	}
 }
 
 type boundedReader struct {

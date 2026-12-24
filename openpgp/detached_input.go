@@ -11,58 +11,74 @@ import (
 
 const signatureHeader = "-----BEGIN " + packet.ArmorSignature + "-----"
 
-// signatureInput returns the packets of a detached signature, binary or in PGP
-// SIGNATURE armor. After armor, rest is what follows the block once in has been
-// read to its end.
-func signatureInput(r io.Reader) (in io.Reader, rest *bufio.Reader, err error) {
+// detachedSignatures reads a detached signature: binary signature packets, or
+// PGP SIGNATURE armored blocks, whose signatures make one list.
+func (v *verifier) detachedSignatures(r io.Reader) ([]*pending, error) {
 	br := bufio.NewReader(r)
 	first, err := br.Peek(1)
 	if err != nil && err != io.EOF {
-		return nil, nil, err
+		return nil, err
 	}
 	if err == io.EOF || first[0]&0x80 != 0 {
-		return br, nil, nil
+		return v.signatures(br)
 	}
 	// The armor reader passes over what precedes a block, the header of a
 	// cleartext signed message included, so the header lines are judged here.
-	for {
+	set := signatureSet{budget: v.limits.MaxMessageOverhead}
+	for blocks := 0; ; {
 		line, err := startOfLine(br)
 		if err == io.EOF {
-			return nil, nil, malformed("signature: no armored block")
+			if blocks == 0 {
+				return nil, malformed("signature: no armored block")
+			}
+			return set.list, nil
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if line == signatureHeader {
-			break
+		if line != signatureHeader {
+			if blockHeader(line) {
+				return nil, malformed("signature: an armored block other than PGP SIGNATURE")
+			}
+			continue
 		}
-		if blockHeader(line) {
-			return nil, nil, malformed("signature: not a PGP SIGNATURE block")
+		armor, err := packet.NewArmorReader(io.MultiReader(strings.NewReader(signatureHeader+"\n"), lineReader{br}), nil)
+		if err != nil {
+			return nil, err
 		}
+		before := len(set.list)
+		if err := v.addSignatures(&set, armor); err != nil {
+			return nil, err
+		}
+		if len(set.list) == before {
+			if blocks == 0 {
+				return nil, ErrNoSignatures
+			}
+			return nil, malformed("signature: an armored block without a signature")
+		}
+		blocks++
 	}
-	rest = bufio.NewReader(io.MultiReader(strings.NewReader(signatureHeader+"\n"), br))
-	armor, err := packet.NewArmorReader(rest, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	return armor, rest, nil
 }
 
-// noOtherBlock reads what follows a signature block and refuses a block of
-// another kind, which would be taken for something that was verified.
-func noOtherBlock(r *bufio.Reader) error {
-	for {
-		line, err := startOfLine(r)
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if line != signatureHeader && blockHeader(line) {
-			return malformed("signature: another armored block beside the signature")
-		}
+// lineReader gives at most one line at each call. A buffered reader on top of
+// it takes nothing beyond the line it is reading, so what follows an armored
+// block stays in br.
+type lineReader struct{ br *bufio.Reader }
+
+func (l lineReader) Read(p []byte) (int, error) {
+	if _, err := l.br.Peek(1); err != nil {
+		return 0, err
 	}
+	b, err := l.br.Peek(min(len(p), l.br.Buffered()))
+	if err != nil {
+		return 0, err
+	}
+	if i := bytes.IndexByte(b, '\n'); i >= 0 {
+		b = b[:i+1]
+	}
+	n := copy(p, b)
+	_, err = l.br.Discard(n)
+	return n, err
 }
 
 func blockHeader(line string) bool {
@@ -70,19 +86,24 @@ func blockHeader(line string) bool {
 		strings.TrimSpace(strings.TrimPrefix(line, "\ufeff")) == clearHeader
 }
 
-// startOfLine reads one line of any length and returns its beginning, without
-// trailing white space: enough to tell a header line, which is short.
+// startOfLine reads one line of any length and returns it without trailing
+// white space, enough to tell a header line, however far it is padded. A line
+// that goes on with more than white space past the buffer is returned empty:
+// header lines are short.
 func startOfLine(r *bufio.Reader) (string, error) {
 	part, err := r.ReadSlice('\n')
 	line := string(bytes.TrimRight(part, " \t\r\n"))
-	long := err == bufio.ErrBufferFull
+	read := len(part) > 0
 	for err == bufio.ErrBufferFull {
-		_, err = r.ReadSlice('\n')
+		part, err = r.ReadSlice('\n')
+		if len(bytes.TrimLeft(part, " \t\r\n")) > 0 {
+			line = ""
+			for err == bufio.ErrBufferFull {
+				_, err = r.ReadSlice('\n')
+			}
+		}
 	}
-	if long {
-		line = ""
-	}
-	if err == io.EOF && (len(part) > 0 || long) {
+	if err == io.EOF && read {
 		err = nil
 	}
 	return line, err
