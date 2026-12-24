@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/binary"
+	mathrand "math/rand/v2"
 
 	"recursiveai.org/go/onecrypto/argon2"
 	"recursiveai.org/go/onecrypto/brainpool"
@@ -70,38 +72,83 @@ func onInput(value []byte, op func(input []byte) error) func(int) sample {
 	buffer := make([]byte, len(value))
 	run := func() error { return op(buffer) }
 	return func(class int) sample {
-		input := secrets(value, class)
-		return sample{load: func() { copy(buffer, input) }, run: run}
+		input := placed(secrets(value, class))
+		return sample{load: func() { copy(buffer, *input) }, run: run}
+	}
+}
+
+// inputs are those of the target being measured. shuffle moves them between the
+// places they lie in.
+var inputs []*[]byte
+
+// placed returns an input whose place in memory shuffle may change.
+func placed(input []byte) *[]byte {
+	input = bytes.Clone(input)
+	inputs = append(inputs, &input)
+	return &input
+}
+
+// shuffle gives every input the place of another of the same length, at random.
+// How long an operation takes depends a little on where its input was copied
+// from. An input that kept its place would add the same error to each of its
+// measurements, and a million of them would show it as a difference between
+// the classes. Each input keeps its contents, and only what was made with
+// placed moves: nothing else may hold on to such a slice.
+//
+// Keys that are built before the measurements are objects that cannot be moved
+// this way, and stay where they were made. That is so in x448/ecdh,
+// brainpool*/ecdh and /sign, mldsa*/sign, SLH-DSA-*/sign, the /sign targets of
+// the composites, ffdh2048/sharedsecret and sntrup761/decapsulate-key (which
+// copies the key itself to one place, but not what it points to). A small
+// difference reported by one of these may come from the places of its keys:
+// see whether it keeps its sign from run to run, each of which makes new ones.
+func shuffle() {
+	bySize := map[int][]*[]byte{}
+	for _, p := range inputs {
+		bySize[len(*p)] = append(bySize[len(*p)], p)
+	}
+	for _, group := range bySize {
+		places, contents := make([][]byte, len(group)), make([][]byte, len(group))
+		for i, p := range group {
+			places[i], contents[i] = *p, bytes.Clone(*p)
+		}
+		for i, from := range mathrand.Perm(len(group)) {
+			copy(places[from], contents[i])
+			*group[i] = places[from]
+		}
 	}
 }
 
 // eitherInput is onInput for two classes made by the caller.
-func eitherInput(size int, input func(class int) []byte, op func([]byte) error) func(int) sample {
-	buffer := make([]byte, size)
+func eitherInput(size int, make func(class int) []byte, op func([]byte) error) func(int) sample {
+	buffer := bytes.Repeat([]byte{0}, size)
 	run := func() error { return op(buffer) }
 	return func(class int) sample {
-		data := input(class)
+		data := make(class)
 		if len(data) != size {
 			panic("input of the wrong size")
 		}
-		return sample{load: func() { copy(buffer, data) }, run: run}
+		input := placed(data)
+		return sample{load: func() { copy(buffer, *input) }, run: run}
 	}
 }
+
+// message is where every message of freshMessage lies, so that no sample has a
+// place of its own for it.
+var message = make([]byte, 64)
 
 // freshMessage wraps op with a message that is new for every measurement in
 // both classes: it is public, and a fixed one would make a fixed key look
 // different from random ones.
 func freshMessage(op func(message []byte) error) sample {
-	message := make([]byte, 64)
 	return sample{
 		load: func() { rand.Read(message) },
 		run:  func() error { return op(message) },
 	}
 }
 
-type mismatch struct{}
-
-func (mismatch) Error() string { return "not equal" }
+// compared keeps the result of a control alive.
+var compared bool
 
 // leakyEqual stops at the first difference. It exists to be reported.
 //
@@ -119,13 +166,12 @@ func leakyEqual(a, b []byte) bool {
 // on the same inputs: equal to the reference in class 0, random in class 1.
 func controls() []target {
 	compare := func(name string, equal func(a, b []byte) bool) target {
-		return target{name: name, classes: "equal / random", want: either, build: func() func(int) sample {
+		return target{name: name, classes: "equal / random", build: func() func(int) sample {
 			reference := random(4096)
 			return onInput(reference, func(in []byte) error {
-				if equal(in, reference) {
-					return nil
-				}
-				return mismatch{}
+				// No branch on the result: it would be timed too.
+				compared = equal(in, reference)
+				return nil
 			})
 		}}
 	}
@@ -358,20 +404,51 @@ func unpadTarget(name, classes string, want outcome, input func(class int) []byt
 	}}
 }
 
+// Signing with Ed448 remembers the public keys of recent seeds, in ed448Places
+// places chosen by the first octet of the public key. A key that lost its place
+// to another has its public key computed again by its next signature, which
+// does more work and leaves the processor in another state for the one after.
+// With more keys than places, random keys lose theirs far more often than a
+// fixed one, and the difference shows as one of a few nanoseconds between the
+// classes although no secret causes it. The keys of the Ed448 targets therefore
+// each have a place of their own (ed448/recent.go).
+const ed448Places = 32
+
+// rememberedPlaces are those already taken by a key of the target.
+type rememberedPlaces map[int]bool
+
+// take claims the place of an Ed448 public key, and reports whether it was free.
+func (p rememberedPlaces) take(public []byte) bool {
+	place := int(public[0]) % ed448Places
+	free := !p[place]
+	p[place] = true
+	return free
+}
+
 func curveTargets() []target {
 	all := []target{
 		{name: "ed448/newkey", classes: "fixed seed / random seed", build: func() func(int) sample {
 			return onInput(random(ed448.SeedSize), func(seed []byte) error { ed448.NewKeyFromSeed(seed); return nil })
 		}},
-		{name: "ed448/sign", classes: "fixed key / random key", build: func() func(int) sample {
-			fixed := random(ed448.SeedSize)
+		{name: "ed448/sign", classes: "fixed key / random key", pool: ed448Places - 1, build: func() func(int) sample {
+			fixed := ed448.NewKeyFromSeed(random(ed448.SeedSize))
+			places := rememberedPlaces{}
+			places.take(fixed.Public().(ed448.PublicKey))
+			key := make(ed448.PrivateKey, ed448.PrivateKeySize)
 			return func(class int) sample {
-				key := ed448.NewKeyFromSeed(secrets(fixed, class))
+				own := fixed
+				for class == 1 {
+					own = ed448.NewKeyFromSeed(random(ed448.SeedSize))
+					if places.take(own.Public().(ed448.PublicKey)) {
+						break
+					}
+				}
+				input := placed(own)
 				s := freshMessage(func(m []byte) error { ed448.Sign(key, m); return nil })
-				// Signing remembers the public keys of a few seeds. Sign once
-				// untimed, so that both classes are timed with theirs known.
+				// Sign once untimed, so that the timed call finds its public
+				// key remembered and follows a signature with the same key.
 				fill := s.load
-				s.load = func() { ed448.Sign(key, nil); fill() }
+				s.load = func() { copy(key, *input); ed448.Sign(key, nil); fill() }
 				return s
 			}
 		}},
@@ -555,16 +632,35 @@ func compositeTargets() []target {
 		{"mldsa65-brainpoolP256r1", composite.MLDSA65_ECDSA_BrainpoolP256r1_SHA512},
 		{"mldsa87-ed448", composite.MLDSA87_Ed448_SHAKE256},
 	} {
-		all = append(all, target{name: c.name + "/sign", classes: "fixed key / random key", pool: 32, build: func() func(int) sample {
-			encoded := func() []byte { return must(composite.GenerateKey(c.alg)).Bytes() }
-			fixed := encoded()
-			return func(class int) sample {
-				b := append([]byte(nil), fixed...)
-				if class == 1 {
-					b = encoded()
+		// Only the composite with Ed448 has a traditional half that remembers
+		// anything about its keys; see ed448Places.
+		remembers := c.alg == composite.MLDSA87_Ed448_SHAKE256
+		all = append(all, target{name: c.name + "/sign", classes: "fixed key / random key", pool: ed448Places - 1, build: func() func(int) sample {
+			places := rememberedPlaces{}
+			newKey := func() *composite.PrivateKey {
+				for {
+					key := must(composite.GenerateKey(c.alg))
+					// The Ed448 public key ends that of the composite.
+					public := key.PublicKey().Bytes()
+					if !remembers || places.take(public[len(public)-ed448.PublicKeySize:]) {
+						return key
+					}
 				}
-				key := must(composite.NewPrivateKey(c.alg, b))
-				return freshMessage(func(m []byte) error { _, err := key.Sign(nil, m, nil); return err })
+			}
+			fixed := newKey().Bytes()
+			return func(class int) sample {
+				var key *composite.PrivateKey
+				if class == 0 {
+					key = must(composite.NewPrivateKey(c.alg, fixed))
+				} else {
+					// Built from its encoding, as the fixed key is.
+					key = must(composite.NewPrivateKey(c.alg, newKey().Bytes()))
+				}
+				s := freshMessage(func(m []byte) error { _, err := key.Sign(nil, m, nil); return err })
+				// As for Ed448 alone.
+				fill := s.load
+				s.load = func() { key.Sign(nil, nil, nil); fill() }
+				return s
 			}
 		}})
 	}
@@ -596,3 +692,7 @@ func targets() []target {
 	all = append(all, macTargets()...)
 	return append(all, messageTargets()...)
 }
+
+type mismatch struct{}
+
+func (mismatch) Error() string { return "not equal" }

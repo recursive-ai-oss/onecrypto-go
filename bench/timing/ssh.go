@@ -64,7 +64,8 @@ func onTape(size int, input func(class int) []byte, op func() error) func(int) s
 		if len(data) != size {
 			panic("tape of the wrong size")
 		}
-		return sample{load: func() { copy(source.data, data) }, run: run}
+		kept := placed(data)
+		return sample{load: func() { copy(source.data, *kept) }, run: run}
 	}
 }
 
@@ -133,8 +134,8 @@ func sntrup761Targets() []target {
 				if class == 1 {
 					own = newKey()
 				}
-				ct := encapsulate(own)
-				return sample{load: func() { *key = *own; copy(buffer, ct) }, run: run}
+				ct := placed(encapsulate(own))
+				return sample{load: func() { *key = *own; copy(buffer, *ct) }, run: run}
 			}
 		}},
 		// The public key and its hash are the same in both classes; f, 1/g and
