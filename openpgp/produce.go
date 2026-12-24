@@ -208,7 +208,12 @@ func signingKey(s Signer, at time.Time, p *policy.Policy, revokers Keyring) (*si
 		if k.cert != s.Certificate {
 			return nil, malformed("signer: the key is not of the certificate")
 		}
-		if state := k.State(at, p, revokers...); !state.Valid || state.Usage&UsageSign == 0 {
+		j := s.Certificate.judge(at, at, p)
+		j.revokers = revokers
+		if state := j.state(k); !state.Valid || state.Usage&UsageSign == 0 {
+			if j.refused {
+				return nil, errs.Wrap(errs.ErrLimit, "openpgp: too many signatures to check", errNoSigningKey)
+			}
 			return nil, errNoSigningKey
 		}
 	}

@@ -27,8 +27,10 @@ func (c *Certificate) UserIDState(u *UserID, at time.Time, p *policy.Policy) Use
 		return UserIDState{Signature: s}
 	}
 	j.checks = 0
-	switch s := j.inForce(u.Signatures, nil, u, certificationTypes...); {
-	case s == nil:
+	s := j.inForce(u.Signatures, nil, u, certificationTypes...)
+	switch {
+	// What was left unchecked may say anything.
+	case s == nil || j.over:
 		return UserIDState{}
 	case signatureExpired(s, j.at):
 		return UserIDState{Expired: true}

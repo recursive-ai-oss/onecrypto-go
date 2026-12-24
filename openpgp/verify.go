@@ -796,7 +796,11 @@ func (v *verifier) judge(p *pending, literal []byte, tried *int) *Signature {
 	state := j.state(key)
 	out.UncheckedRevocation = state.UncheckedRevocation
 	if !state.Valid {
-		return set(StatusKeyNotValid, errs.ErrPolicy, "signing key: "+state.Reason)
+		category := errs.ErrPolicy
+		if j.refused {
+			category = errs.Wrap(errs.ErrLimit, "openpgp: too many signatures to check", errs.ErrPolicy)
+		}
+		return set(StatusKeyNotValid, category, "signing key: "+state.Reason)
 	}
 	if state.Usage&UsageSign == 0 {
 		return set(StatusKeyNotValid, errs.ErrPolicy, "the key may not sign")

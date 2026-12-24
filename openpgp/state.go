@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onecrypto/internal/errs"
+	"recursiveai.org/go/onecrypto/internal/sigcheck"
 	"recursiveai.org/go/onecrypto/internal/stdpolicy"
 	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
@@ -25,6 +26,16 @@ const maxSelfChecks = 32
 // judgement of the primary key, over all its lists and user IDs together. An
 // honest certificate has next to none, however many user IDs it has.
 const maxFailedChecks = 256
+
+// maxJudgementCost bounds the signature checks of one judgement of a
+// certificate, the primary key, its user IDs, its subkeys and its designated
+// revokers together, counted as sigcheck.Cost counts them. The bounds above are
+// for each list and each key, and the number of keys is the sender's choice.
+const maxJudgementCost = 8192
+
+const overBudget = "the signature check limit was reached"
+
+var errOverBudget = errs.New(errs.ErrLimit, "openpgp: too many signatures to check")
 
 // maxUserIDs bounds the user IDs looked at for the primary one.
 const maxUserIDs = 128
@@ -92,16 +103,18 @@ func (c *Certificate) crowded() bool {
 	return total > maxFailedChecks
 }
 
-// findJunk fills c.junk. Past maxMergeChecks verifications the rest stay
+// findJunk fills c.junk. Past maxMergeChecks verifications, or twice as much
+// in cost for a large key, the rest stay
 // unmarked, and judging them fails closed. Those on keys are never marked.
 func (c *Certificate) findJunk() {
 	filter := newSelfFilter(c)
+	most := min(maxMergeChecks, 2*maxMergeChecks/sigcheck.Cost(filter.pub))
 	for _, u := range c.UserIDs {
 		for _, s := range u.Signatures {
 			if s.Type != packet.SigCertificationRevocation && !slices.Contains(certificationTypes, s.Type) || !filter.judge.selfSignature(s) {
 				continue
 			}
-			if filter.checks >= maxMergeChecks {
+			if filter.checks >= most {
 				return
 			}
 			filter.checks++
@@ -193,6 +206,13 @@ type judge struct {
 	now    time.Time
 	policy *policy.Policy
 	checks int
+	// cost is what the checks made so far count against maxJudgementCost, and
+	// primaryCost what one by the primary key counts, once known.
+	cost, primaryCost int
+	// over is set when a check did not fit in the budget while the current key
+	// was judged, which is then not valid: what was left unread may revoke it.
+	// refused stays set, for the error of a search over several keys.
+	over, refused bool
 	// failed counts the signatures that did not check: see maxFailedChecks.
 	failed int
 	// junk caches junkAmong, once looked is set.
@@ -209,11 +229,39 @@ type judge struct {
 	designated *[]designation
 }
 
+// charge counts one check by signer against the budget, and reports whether it
+// still fits. It is asked before the signature is verified, whether or not an
+// earlier result can answer, so that the outcome does not depend on what was
+// judged before.
+func (j *judge) charge(signer *Key) bool {
+	cost := 0
+	if signer == j.cert.Primary {
+		cost = j.primaryCost
+	}
+	if cost == 0 {
+		// A key that cannot be read verifies nothing.
+		pub, _ := publicKey(signer.Public)
+		cost = sigcheck.Cost(pub)
+		if signer == j.cert.Primary {
+			j.primaryCost = cost
+		}
+	}
+	if cost > maxJudgementCost-j.cost {
+		j.over, j.refused = true, true
+		return false
+	}
+	j.cost += cost
+	return true
+}
+
 // check is verifyKeySignature within the bounds of the judgement. The caller
 // asks spent first, and fails closed when it says so.
 func (j *judge) check(signer *Key, s *packet.Signature, sub *Key, user *UserID) error {
 	if oversized(signer.Public) {
 		return unsupported("an RSA key of this size")
+	}
+	if !j.charge(signer) {
+		return errOverBudget
 	}
 	err := verifyKeySignature(signer, j.cert.Primary, s, sub, user, j.policy, j.now)
 	// Only these may have cost a public-key operation.
@@ -503,7 +551,7 @@ func (j *judge) userBinding(u *UserID) *packet.Signature {
 			later = append(later, r)
 		}
 	}
-	if j.revocation(later, nil, u, packet.SigCertificationRevocation) != "" {
+	if j.revocation(later, nil, u, packet.SigCertificationRevocation) != "" || j.over {
 		return nil
 	}
 	return s
@@ -522,7 +570,11 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 	if oversized(k.Public) {
 		return invalid("RSA key over 8192 bits")
 	}
-	j.checks, j.failed, j.exhausted = 0, 0, false
+	j.checks, j.failed, j.exhausted, j.over = 0, 0, false, false
+	// Revocations are read first, so that nothing else takes their share of the
+	// budget, and count whatever the self-signatures say.
+	revoked := j.revocation(k.Signatures, nil, nil, packet.SigKeyRevocation)
+	j.checks = 0
 	b.direct = j.inForce(k.Signatures, nil, nil, packet.SigDirectKey)
 	if b.direct != nil && signatureExpired(b.direct, j.at) {
 		b.direct = nil
@@ -548,6 +600,14 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 		}
 	}
 	b.user = best
+	if revoked != "" {
+		state, _ := invalid(revoked)
+		state.Revoked = true
+		return state, b
+	}
+	if j.over {
+		return invalid(overBudget)
+	}
 	// Without the newest self-signatures an expiry or a restriction may be
 	// lost, and an older one would bring the key back.
 	if j.exhausted {
@@ -557,17 +617,14 @@ func (j *judge) primary() (KeyState, primaryBinding) {
 	if (k.Public.Version >= 6 && b.direct == nil) || (b.direct == nil && b.user == nil) {
 		return invalid("no self-signature in force")
 	}
-	j.checks = 0
-	if r := j.revocation(k.Signatures, nil, nil, packet.SigKeyRevocation); r != "" {
-		state, _ := invalid(r)
-		state.Revoked = true
-		return state, b
-	}
 	byDesignee, unchecked := j.revokedByDesignee(k.Signatures, nil, packet.SigKeyRevocation)
 	if byDesignee {
 		state, _ := invalid("revoked by a designated revoker")
 		state.Revoked = true
 		return state, b
+	}
+	if j.over {
+		return invalid(overBudget)
 	}
 	state := KeyState{Valid: true, Signature: b.direct, UncheckedRevocation: unchecked}
 	if state.Signature == nil || (k.Public.Version < 6 && b.user != nil) {
@@ -636,7 +693,7 @@ func (j *judge) backSignature(binding *packet.Signature, sub *Key) bool {
 			checked++
 			v, err := packet.Decode(packet.TagSignature, p.Data, j.policy.Limits)
 			s, ok := v.(*packet.Signature)
-			if err != nil || !ok || s.Type != packet.SigPrimaryKeyBinding || signatureExpired(s, j.at) {
+			if err != nil || !ok || s.Type != packet.SigPrimaryKeyBinding || signatureExpired(s, j.at) || !j.charge(sub) {
 				continue
 			}
 			if verifyKeySignature(sub, j.cert.Primary, s, sub, nil, j.policy, j.now) == nil {
@@ -655,7 +712,7 @@ func (j *judge) subkey(k *Key, primary KeyState) KeyState {
 	if j.at.Unix() < int64(k.Public.Created) {
 		return invalid("not yet created")
 	}
-	j.checks, j.failed = 0, 0
+	j.checks, j.failed, j.over = 0, 0, false
 	if j.revocation(k.Signatures, k, nil, packet.SigSubkeyRevocation) != "" {
 		return KeyState{Reason: "revoked", Revoked: true}
 	}
@@ -665,6 +722,9 @@ func (j *judge) subkey(k *Key, primary KeyState) KeyState {
 	}
 	j.checks = 0
 	s := j.inForce(k.Signatures, k, nil, packet.SigSubkeyBinding)
+	if j.over {
+		return invalid(overBudget)
+	}
 	if s == nil || signatureExpired(s, j.at) {
 		return invalid("no binding in force")
 	}
@@ -683,6 +743,9 @@ func (j *judge) subkey(k *Key, primary KeyState) KeyState {
 		// Without the subkey's consent it may not sign; what else it may do
 		// stands.
 		state.Usage &^= UsageSign
+	}
+	if j.over {
+		return invalid(overBudget)
 	}
 	return state
 }
@@ -712,8 +775,10 @@ func (j *judge) state(k *Key) KeyState {
 // (nil means policy.Standard), checking the signatures that bind it.
 //
 // The work is bounded, and the key is not valid when a bound is reached: 32
-// signatures tried in one list, and 256 that do not check over the primary key
-// and all its user IDs. No signature is verified with an RSA key of more than
+// signatures tried in one list, 256 that do not check over the primary key and
+// all its user IDs, and 8192 checks in all. In the last count a check by an RSA
+// key over 4096 bits, or with an exponent longer than that of 65537, counts for
+// as much more as it costs. No signature is verified with an RSA key of more than
 // 8192 bits, whatever the policy allows, so a certificate with such a primary
 // key is never valid.
 //
@@ -746,6 +811,9 @@ func (c *Certificate) SigningKey(at time.Time, p *policy.Policy, revokers ...*Ce
 		best = c.Primary
 	}
 	if best == nil {
+		if j.refused {
+			return nil, errs.Wrap(errs.ErrLimit, "openpgp: too many signatures to check", errNoSigningKey)
+		}
 		return nil, errNoSigningKey
 	}
 	return best, nil
@@ -754,18 +822,30 @@ func (c *Certificate) SigningKey(at time.Time, p *policy.Policy, revokers ...*Ce
 // EncryptionKeys returns the valid encryption keys at the instant at.
 // revokers are as for [Key.State].
 func (c *Certificate) EncryptionKeys(at time.Time, p *policy.Policy, revokers ...*Certificate) []*Key {
+	keys, _ := c.encryptionKeys(at, p, revokers)
+	return keys
+}
+
+// encryptionKeys is EncryptionKeys, also returning the keys that could encrypt
+// and were left unjudged for the budget.
+func (c *Certificate) encryptionKeys(at time.Time, p *policy.Policy, revokers []*Certificate) (out, unjudged []*Key) {
 	j := c.judge(at, at, p)
 	j.revokers = revokers
 	primary, _ := j.primary()
-	var out []*Key
 	for _, k := range c.Keys() {
 		s := primary
 		if k != c.Primary {
+			// A primary key left unjudged leaves its subkeys so too.
+			if primary.Valid {
+				j.over = false
+			}
 			s = j.subkey(k, primary)
 		}
 		if s.Usage&(UsageEncryptCommunications|UsageEncryptStorage) != 0 {
 			out = append(out, k)
+		} else if j.over && usage(k, nil)&(UsageEncryptCommunications|UsageEncryptStorage) != 0 {
+			unjudged = append(unjudged, k)
 		}
 	}
-	return out
+	return out, unjudged
 }

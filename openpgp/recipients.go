@@ -57,7 +57,8 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 		}
 		return 0
 	}
-	for _, k := range c.EncryptionKeys(o.Time, o.Policy, o.Revokers...) {
+	keys, unjudged := c.encryptionKeys(o.Time, o.Policy, o.Revokers)
+	for _, k := range keys {
 		if classical && rank(k) != 0 {
 			continue
 		}
@@ -78,6 +79,10 @@ func newRecipient(c *Certificate, hidden bool, o *EncryptOptions) (*recipient, e
 		if best == nil || rank(k) > rank(best.key) || rank(k) == rank(best.key) && k.Public.Created >= best.key.Public.Created {
 			best = &recipient{key: k, pub: pub, hidden: hidden}
 		}
+	}
+	// A key left unjudged may be the one to use, above all a post-quantum one.
+	if len(unjudged) > 0 && (best == nil || rank(best.key) == 0 && !classical && slices.ContainsFunc(unjudged, func(k *Key) bool { return rank(k) != 0 })) {
+		return nil, errs.Wrap(errs.ErrLimit, "openpgp: too many signatures to check", errNoEncryptionKey)
 	}
 	if best == nil {
 		if refused != nil {
