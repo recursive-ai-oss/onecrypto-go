@@ -401,21 +401,36 @@ func isPadding(data []byte, used int) bool {
 	return len(rest) < blockSize && len(data)%blockSize == 0 && len(bytes.TrimLeft(rest, "\x00")) == 0
 }
 
+// The offsets of the marks of other formats, and how much of a file holds them
+// all.
+const (
+	tarChecksumAt = 148
+	imageMarkAt   = 32769
+	markedLength  = imageMarkAt + 5
+)
+
 // checkOtherFormats refuses a file that is also an archive or a disk image of
 // another format, told by marks away from its first octet, where a ZIP file has
-// its own. Some programs prefer the other format and unpack what it holds.
-func checkOtherFormats(data []byte) error {
+// its own. Some programs prefer the other format and unpack what it holds. The
+// offset returned with the error is that of the mark.
+func checkOtherFormats(data []byte) (int, error) {
 	if len(data) >= 512 && isTarHeader(data[:512]) {
-		return formatError("the file is a tar archive too")
+		return tarChecksumAt, formatError("the file is a tar archive too")
 	}
 	// The first volume descriptor of an ISO 9660 image (CD001) or of a UDF
 	// volume (BEA01, ECMA-167 2/9.2) follows 32 KiB that the format leaves free.
-	if len(data) >= 32774 {
-		if mark := string(data[32769:32774]); mark == "CD001" || mark == "BEA01" {
-			return formatError("the file is a disk image too")
+	if len(data) >= markedLength {
+		if mark := string(data[imageMarkAt:markedLength]); mark == "CD001" || mark == "BEA01" {
+			return imageMarkAt, formatError("the file is a disk image too")
 		}
 	}
-	return nil
+	return 0, nil
+}
+
+// expandsTooMuch reports whether inflating packed octets to size is more growth
+// than is allowed an entry larger than free.
+func expandsTooMuch(size, packed, ratio, free int64) bool {
+	return size > free && (ratio < 0 || size/ratio > packed)
 }
 
 // isTarHeader reports whether the 512 octets carry their own tar checksum, with
@@ -537,18 +552,49 @@ func (r *zipRecord) local(data []byte, limit uint64) (packed []byte, end uint64,
 	return packed, end, int(m), nil
 }
 
-// checkPaths refuses a name whose path goes through the name of a file: no file
-// system holds both, and some programs keep the folder and lose the file. The
-// names are folded and without a trailing slash; files are among them.
-func checkPaths(names, files []string) error {
-	slices.Sort(names)
-	for _, f := range files {
-		below := f + "/"
-		if i, _ := slices.BinarySearch(names, below); i < len(names) && strings.HasPrefix(names[i], below) {
-			return formatError("an entry is below a file")
-		}
+// foldName is the form in which two entry names are the same to a file system
+// that takes no account of case or of a trailing slash.
+func foldName(name string) string {
+	return strings.ToLower(strings.ToUpper(strings.TrimSuffix(name, "/")))
+}
+
+// entryNames holds the names of the entries of one container, to refuse those
+// that cannot be unpacked side by side.
+type entryNames struct {
+	seen         map[string]string // the name, by its folded form
+	folded, file []string          // all the folded names, and those of files
+}
+
+// add refuses a name that differs from an earlier one in case only, or not at
+// all.
+func (e *entryNames) add(name string) error {
+	folded := foldName(name)
+	if _, ok := e.seen[folded]; ok {
+		return formatError("two entries have the same name")
+	}
+	if e.seen == nil {
+		e.seen = map[string]string{}
+	}
+	e.seen[folded] = name
+	e.folded = append(e.folded, folded)
+	if !strings.HasSuffix(name, "/") {
+		e.file = append(e.file, folded)
 	}
 	return nil
+}
+
+// checkPaths refuses a name whose path goes through the name of a file: no file
+// system holds both, and some programs keep the folder and lose the file. It
+// returns the name of that file with the error.
+func (e *entryNames) checkPaths() (string, error) {
+	slices.Sort(e.folded)
+	for _, f := range e.file {
+		below := f + "/"
+		if i, _ := slices.BinarySearch(e.folded, below); i < len(e.folded) && strings.HasPrefix(e.folded[i], below) {
+			return e.seen[f], formatError("an entry is below a file")
+		}
+	}
+	return "", nil
 }
 
 // ReadASiC reads a container. It refuses a duplicate name, also one differing
@@ -575,13 +621,12 @@ func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkOtherFormats(data); err != nil {
+	if _, err := checkOtherFormats(data); err != nil {
 		return nil, err
 	}
 	a := &ASiC{limits: limits, comment: comment}
 	slices.SortStableFunc(records, func(x, y zipRecord) int { return cmp.Compare(x.start, y.start) })
-	seen := map[string]bool{}
-	var names, files []string
+	var names entryNames
 	var next uint64
 	var total, metadata int64
 	for i, r := range records {
@@ -596,14 +641,8 @@ func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 		if err := r.checkKind(); err != nil {
 			return nil, err
 		}
-		folded := strings.ToLower(strings.ToUpper(strings.TrimSuffix(r.name, "/")))
-		if seen[folded] {
-			return nil, formatError("two entries have the same name")
-		}
-		seen[folded] = true
-		names = append(names, folded)
-		if !strings.HasSuffix(r.name, "/") {
-			files = append(files, folded)
+		if err := names.add(r.name); err != nil {
+			return nil, err
 		}
 		if r.flags&(1|1<<6|1<<13) != 0 {
 			return nil, unsupported("an encrypted entry")
@@ -629,7 +668,7 @@ func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 				return nil, limited("metadata size")
 			}
 		}
-		if size > limits.RatioFreeBytes && (limits.Ratio < 0 || size/limits.Ratio > int64(len(packed))) {
+		if expandsTooMuch(size, int64(len(packed)), limits.Ratio, limits.RatioFreeBytes) {
 			return nil, limited("expansion ratio")
 		}
 		content := packed
@@ -667,7 +706,7 @@ func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 	if next != directory {
 		return nil, formatError("data outside the entries, or entries over each other")
 	}
-	if err := checkPaths(names, files); err != nil {
+	if _, err := names.checkPaths(); err != nil {
 		return nil, err
 	}
 	switch a.MimeType {
@@ -687,43 +726,135 @@ func ReadASiC(data []byte, limits ASiCLimits) (*ASiC, error) {
 	return a, nil
 }
 
-// Bytes writes the container, the mimetype entry first and stored.
+// Bytes writes the container, the mimetype entry first and stored. It fails on
+// what [ReadASiC] would refuse for its names or for looking like another format,
+// as [NewASiC] does. A file that deflates further than ReadASiC allows by
+// default is stored as it is.
 func (a *ASiC) Bytes() ([]byte, error) {
+	if err := a.checkEntries(); err != nil {
+		return nil, err
+	}
 	var out bytes.Buffer
-	w := zip.NewWriter(&out)
+	entries, err := a.write(&out)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkWritten(out.Bytes(), entries); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// writtenEntry is where the local header of a file starts in what was written.
+type writtenEntry struct {
+	name string
+	at   int
+}
+
+type countingWriter struct {
+	w io.Writer
+	n int
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += n
+	return n, err
+}
+
+// deflateLevel is the one archive/zip compresses with.
+const deflateLevel = 5
+
+// method is deflate, unless ReadASiC would take the entry for a decompression
+// bomb.
+func method(data []byte) (uint16, error) {
+	size := int64(len(data))
+	// A stored entry of 4 GiB or more would need a form that is not written.
+	if size <= defaultRatioFree || uint64(size) >= 0xffffffff {
+		return zip.Deflate, nil
+	}
+	packed := &countingWriter{w: io.Discard}
+	w, err := flate.NewWriter(packed, deflateLevel)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := w.Write(data); err != nil {
+		return 0, err
+	}
+	if err := w.Close(); err != nil {
+		return 0, err
+	}
+	if expandsTooMuch(size, int64(packed.n), defaultRatio, defaultRatioFree) {
+		return zip.Store, nil
+	}
+	return zip.Deflate, nil
+}
+
+// write writes the ZIP file to out, and returns where its files start. It
+// stops at the first error of out, with what it has found so far.
+func (a *ASiC) write(out io.Writer) (entries []writtenEntry, err error) {
+	counted := &countingWriter{w: out}
+	w := zip.NewWriter(counted)
+	// started notes the entry whose header was just written.
+	started := func(name string) error {
+		err := w.Flush()
+		entries = append(entries, writtenEntry{name, counted.n - 30 - len(name)})
+		return err
+	}
+	stored := func(name string, data []byte) error {
+		h := &zip.FileHeader{
+			Name: name, Method: zip.Store, CRC32: crc32.ChecksumIEEE(data),
+			CompressedSize64: uint64(len(data)), UncompressedSize64: uint64(len(data)),
+		}
+		if strings.ContainsFunc(name, func(c rune) bool { return c >= utf8.RuneSelf }) {
+			h.Flags = 1 << 11
+		}
+		e, err := w.CreateRaw(h)
+		if err != nil {
+			return err
+		}
+		if err := started(name); err != nil {
+			return err
+		}
+		_, err = e.Write(data)
+		return err
+	}
 	mime := mimeASiCE
 	if a.Type == ASiCSimple {
 		mime = mimeASiCS
 	}
-	first, err := w.CreateRaw(&zip.FileHeader{
-		Name: mimetypeName, Method: zip.Store, CRC32: crc32.ChecksumIEEE([]byte(mime)),
-		CompressedSize64: uint64(len(mime)), UncompressedSize64: uint64(len(mime)),
-	})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := io.WriteString(first, mime); err != nil {
-		return nil, err
+	if err := stored(mimetypeName, []byte(mime)); err != nil {
+		return entries, err
 	}
 	for _, f := range a.Files {
 		if f.Name == mimetypeName {
 			continue
 		}
+		m, err := method(f.Data)
+		if err != nil {
+			return entries, err
+		}
+		if m == zip.Store {
+			if err := stored(f.Name, f.Data); err != nil {
+				return entries, err
+			}
+			continue
+		}
 		e, err := w.CreateHeader(&zip.FileHeader{Name: f.Name, Method: zip.Deflate})
 		if err != nil {
-			return nil, err
+			return entries, err
+		}
+		if err := started(f.Name); err != nil {
+			return entries, err
 		}
 		if _, err := e.Write(f.Data); err != nil {
-			return nil, err
+			return entries, err
 		}
 	}
 	if err := w.SetComment(a.comment); err != nil {
-		return nil, formatError("container comment")
+		return entries, formatError("container comment")
 	}
-	if err := w.Close(); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
+	return entries, w.Close()
 }
 
 // ASiCManifest is an ASiCManifest file (EN 319 162-1 annex A.4): what a
@@ -850,21 +981,28 @@ func NewASiCManifest(signature, signatureMimeType string, files []ASiCFile, hash
 		return nil, formatError("a manifest lists between one and " + strconv.Itoa(maxManifestObjects) + " files")
 	}
 	if err := checkName(signature, defaultNameLength); err != nil {
-		return nil, err
+		return nil, naming(err, signature)
 	}
-	seen := map[string]bool{}
+	var names entryNames
+	for _, f := range files {
+		if err := checkName(f.Name, defaultNameLength); err != nil {
+			return nil, naming(err, f.Name)
+		}
+		if err := names.add(f.Name); err != nil {
+			return nil, naming(err, f.Name)
+		}
+	}
+	if file, err := names.checkPaths(); err != nil {
+		return nil, naming(err, file)
+	}
+	if rootfile != "" && names.seen[foldName(rootfile)] != rootfile {
+		return nil, formatError("the root file is not among the files")
+	}
 	w := &xmlWriter{}
 	w.open("asic:ASiCManifest", "xmlns:asic", nsASiC, "xmlns:ds", xmldsig.Namespace)
 	w.open("asic:SigReference", "URI", entryURI(signature), "MimeType", signatureMimeType)
 	w.close("asic:SigReference")
 	for _, f := range files {
-		if err := checkName(f.Name, defaultNameLength); err != nil {
-			return nil, err
-		}
-		if seen[f.Name] {
-			return nil, formatError("two files of one name")
-		}
-		seen[f.Name] = true
 		root := ""
 		if f.Name == rootfile {
 			root = "true"
@@ -872,9 +1010,6 @@ func NewASiCManifest(signature, signatureMimeType string, files []ASiCFile, hash
 		w.open("asic:DataObjectReference", "URI", entryURI(f.Name), "MimeType", mimeTypeOf(f.Name), "Rootfile", root)
 		w.digest(hash, digest(hash, f.Data))
 		w.close("asic:DataObjectReference")
-	}
-	if rootfile != "" && !seen[rootfile] {
-		return nil, formatError("the root file is not among the files")
 	}
 	w.close("asic:ASiCManifest")
 	return w.b, nil
