@@ -3,6 +3,7 @@ package gnupg
 import (
 	"fmt"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"unicode/utf8"
 )
@@ -11,7 +12,11 @@ import (
 // 9580 8, which is Henry Spencer's: branches, the repetitions * + ?, groups,
 // ".", "^", "$", bracketed ranges, and "\" before a literal character. Matching
 // takes time linear in the text for a given expression.
-type Regexp struct{ re *regexp.Regexp }
+type Regexp struct {
+	re *regexp.Regexp
+	// size is the number of instructions of the compiled expression.
+	size int
+}
 
 // MatchString reports whether the expression matches anywhere in s.
 func (r *Regexp) MatchString(s string) bool { return r.re.MatchString(s) }
@@ -107,5 +112,13 @@ func CompileRegexp(pattern string, maxLength int) (*Regexp, error) {
 		// Too large or too deeply nested.
 		return nil, limited("regular expression size")
 	}
-	return &Regexp{re}, nil
+	parsed, err := syntax.Parse(out.String(), syntax.Perl)
+	if err != nil {
+		return nil, limited("regular expression size")
+	}
+	program, err := syntax.Compile(parsed.Simplify())
+	if err != nil {
+		return nil, limited("regular expression size")
+	}
+	return &Regexp{re, len(program.Inst)}, nil
 }
