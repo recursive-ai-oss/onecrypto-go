@@ -79,7 +79,7 @@ func TestDefaultResources(t *testing.T) {
 		{name: "made a reference", form: helv, field: amount, new: dr("/Font << /Helv 90 0 R >>"), more: map[int]string{90: font("")}},
 		{name: "category made a reference", form: helv, field: amount, new: "/DR << /Font 90 0 R >>", more: map[int]string{90: "<< /Helv " + font("") + " >>"}},
 		{name: "made direct", form: dr("/Font << /Helv 6 0 R >>"), field: amount, new: helv},
-		{name: "same under another number", form: dr("/Font << /Helv 6 0 R >>"), field: amount, new: dr("/Font << /Helv 90 0 R >>"), more: map[int]string{90: helvetica}, ok: true},
+		{name: "same under another number", form: dr("/Font << /Helv 6 0 R >>"), field: amount, new: dr("/Font << /Helv 90 0 R >>"), more: map[int]string{90: helvetica}},
 		{name: "other under another number", form: dr("/Font << /Helv 6 0 R >>"), field: amount, new: dr("/Font << /Helv 90 0 R >>"), more: map[int]string{90: font("/Encoding /MacRomanEncoding")}},
 
 		// New names.

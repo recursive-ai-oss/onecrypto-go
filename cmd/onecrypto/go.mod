@@ -7,7 +7,7 @@ require (
 	recursiveai.org/go/onecrypto/pdf v0.0.0
 )
 
-require recursiveai.org/go/onepdf v1.0.2 // indirect
+require recursiveai.org/go/onepdf v1.0.3 // indirect
 
 // The modules are not published yet: build against the copies around this one.
 // These lines must go, for real versions above, before the release: go install
