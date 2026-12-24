@@ -10,6 +10,8 @@ This is a cryptography library. It has nothing to do with cryptocurrency.
 go get recursiveai.org/go/onecrypto
 ```
 
+It needs Go 1.24 or later.
+
 Encrypting to an OpenPGP key, with `import "recursiveai.org/go/onecrypto/openpgp"`:
 
 ```go
@@ -44,20 +46,23 @@ usually come from a separate package each, with different keys, errors and limit
 - **Careful defaults.** Decryption refuses content that could have been altered unnoticed, unless you ask for it.
   Outdated algorithms are flagged when read, and the few that can still be written have to be asked for by name.
 - **Keys can stay where they are.** Sign with a key in memory, gpg-agent, ssh-agent or a remote signing service. The
-  separate `hwkeys` module adds smartcards and the Windows and macOS key stores.
+  separate [`hwkeys`](hwkeys) module adds smartcards and the Windows and macOS key stores.
 - **Fast for pure Go.** In 110 of 134 measured operations it is level with or faster than another Go library doing the
   same work without assembly. Libraries with assembly are faster at basic ciphers, curves and post-quantum algorithms.
   [All results](docs/performance.md)
-- **Made for untrusted input.** Every parser has limits on memory and work. Only the `online` and `agent` packages and
+- **Checked against others' work.** Its tests use published vectors from NIST, the RFCs and Wycheproof, and exchange
+  files with OpenSSL. Every parser is fuzzed.
+- **Made for untrusted input.** Every parser has limits on memory and work, which you can change. Only the `online` and `agent` packages and
   the command-line tool open connections.
 
-The main module needs only the standard library. PDF signing is a separate module that adds our PDF library, onepdf,
-and `hwkeys` adds a small module of ours for calling system libraries.
+The main module needs only the standard library. Signing and verifying PDF files is a separate module, [`pdf`](pdf),
+because it adds our PDF library, [onepdf](https://github.com/recursive-ai-oss/onepdf-go).
 
-Unlike our C# library, onecrypto cannot sign with DSA keys for SSH. It only checks existing signature blobs and
-certificates made with them, and refuses such signature files (`sshsig`).
+**onecrypto has not been independently audited.**
 
-onecrypto has not been independently audited.
+onecrypto has a sister for .NET, [OneCrypto for C#](https://github.com/recursive-ai-oss/onecrypto-csharp). One
+difference: the Go library cannot sign with DSA keys for SSH. It only checks existing signature blobs and certificates
+made with them, and refuses such signature files (`sshsig`).
 
 ## More
 
