@@ -15,6 +15,12 @@ import (
 // TrustLimits bounds a trust computation. A zero field means the default given
 // beside it. A computation that reaches a limit fails: it never answers from
 // part of the data.
+//
+// Checks and FailedChecks bound the building of a [Network] over all its
+// certificates together. A signature check counts 1; by an RSA key over 4096
+// bits, or with an exponent longer than that of 65537, it counts for as much
+// more as it costs. Anyone can add certifications that do not check to a
+// keyring, so enough of them make building its network fail.
 type TrustLimits struct {
 	// Certificates is the most certificates of a network. Default 50000.
 	Certificates int
@@ -22,10 +28,18 @@ type TrustLimits struct {
 	Certifications int
 	// Roots is the most roots or keys with owner trust. Default 10000.
 	Roots int
-	// Work is the most search and matching steps. Default 200000000.
+	// Work is the most search and matching steps. Matching a regular
+	// expression counts its compiled size times the length of the user ID.
+	// Default 200000000.
 	Work int
 	// RegexLength is the longest regular expression. Default 1024.
 	RegexLength int
+	// Checks is the most signature checks made to build a network, those of
+	// the keys' own signatures counted from above. Default 4000000.
+	Checks int
+	// FailedChecks is the most certifications and their revocations that may
+	// fail to check. Default 8192.
+	FailedChecks int
 }
 
 func (l TrustLimits) withDefaults() TrustLimits {
@@ -39,6 +53,8 @@ func (l TrustLimits) withDefaults() TrustLimits {
 	def(&l.Roots, 10000)
 	def(&l.Work, 200000000)
 	def(&l.RegexLength, 1024)
+	def(&l.Checks, 4000000)
+	def(&l.FailedChecks, 8192)
 	return l
 }
 
@@ -165,6 +181,8 @@ func NewNetwork(certs openpgp.Keyring, opts *NetworkOptions) (*Network, error) {
 		}
 	}
 	slices.Sort(n.order)
+	b := &builder{n: n, o: o, certs: byFingerprint, validAt: map[validKey]bool{}, boundaries: map[string][]int64{}, states: map[string]int{},
+		meter: meter{checks: n.limits.Checks, failures: n.limits.FailedChecks}, keyCosts: map[string]int{}, signed: map[string]int{}}
 	byID := map[string][]string{} // fingerprint or key ID to fingerprints
 	for _, fp := range n.order {
 		c := byFingerprint[fp]
@@ -174,6 +192,11 @@ func NewNetwork(certs openpgp.Keyring, opts *NetworkOptions) (*Network, error) {
 	}
 	for _, fp := range n.order {
 		c := byFingerprint[fp]
+		// One judgement of the key and one of each of its user IDs.
+		signed := b.signedCost(c)
+		if err := b.meter.check(min(signed, maxJudgementCost) + signed); err != nil {
+			return nil, err
+		}
 		state := c.Primary.State(o.Time, o.Policy, revokers(c, byFingerprint)...)
 		x := &node{cert: c, revoked: state.Revoked, userIDs: map[string]openpgp.UserIDState{}}
 		x.expired = !state.Valid && !state.Revoked
@@ -188,7 +211,7 @@ func NewNetwork(certs openpgp.Keyring, opts *NetworkOptions) (*Network, error) {
 		}
 		n.nodes[fp] = x
 	}
-	b := &builder{n: n, o: o, certs: byFingerprint, byID: byID, validAt: map[validKey]bool{}, boundaries: map[string][]int64{}, states: map[string]int{}}
+	b.byID = byID
 	for _, fp := range n.order {
 		x := n.nodes[fp]
 		if !x.valid() {
@@ -226,6 +249,10 @@ type builder struct {
 	boundaries map[string][]int64
 	states     map[string]int
 	examined   int
+	meter      meter
+	// keyCosts and signed keep, for each certificate, what one check by its
+	// primary key counts, and what signedCost found.
+	keyCosts, signed map[string]int
 }
 
 // issuerValid reports whether the issuer's key was valid at the instant. The
@@ -243,6 +270,9 @@ func (b *builder) issuerValid(fp string, at uint32) (bool, error) {
 		// A key stuffed with signatures would make every certification dear.
 		if b.states[fp]++; b.states[fp] > maxStates {
 			return false, limited("issuer state")
+		}
+		if err := b.meter.check(min(b.signedCost(b.n.nodes[fp].cert), maxJudgementCost)); err != nil {
+			return false, err
 		}
 		v = b.n.nodes[fp].cert.Primary.State(time.Unix(int64(at), 0), b.o.Policy, revokers(b.n.nodes[fp].cert, b.certs)...).Valid
 		b.validAt[k] = v
@@ -326,7 +356,9 @@ func (b *builder) edge(issuer, target string, u *openpgp.UserID, group []*packet
 		if i >= maxGroupChecks {
 			break
 		}
-		if to.cert.VerifyCertification(u, s, from.cert, b.o.Policy) != nil {
+		if good, err := b.certification(to.cert, u, s, from.cert); err != nil {
+			return nil, err
+		} else if !good {
 			continue
 		}
 		created, _ := s.CreationTime()
@@ -357,8 +389,11 @@ func (b *builder) edge(issuer, target string, u *openpgp.UserID, group []*packet
 				continue
 			}
 			// Bad revocations must not crowd out a good one.
-			if checks++; checks > maxGroupChecks || to.cert.VerifyCertification(u, r, from.cert, b.o.Policy) == nil {
+			if checks++; checks > maxGroupChecks {
 				return nil, nil
+			}
+			if good, err := b.certification(to.cert, u, r, from.cert); err != nil || good {
+				return nil, err
 			}
 		}
 	}
@@ -385,6 +420,13 @@ type scopes struct {
 	limits   TrustLimits
 	work     int
 	compiled map[string]*Regexp
+	// matched keeps each answer, so that asking again costs a step.
+	matched map[scoped]bool
+}
+
+type scoped struct {
+	re     *Regexp
+	userID string
 }
 
 func (s *scopes) step(n int) error {
@@ -411,17 +453,33 @@ func (s *scopes) covers(e *Edge, userID string) (bool, error) {
 			s.compiled = map[string]*Regexp{}
 		}
 		s.compiled[pattern] = re
-		if err := s.step(len(pattern)); err != nil {
+		cost := len(pattern)
+		if re != nil {
+			cost += re.size
+		}
+		if err := s.step(cost); err != nil {
 			return false, err
 		}
 	}
 	if re == nil {
 		return false, nil
 	}
-	if err := s.step((len(pattern) + 1) * (len(userID)/64 + 1)); err != nil {
-		return false, err
+	k := scoped{re, userID}
+	if ok, known := s.matched[k]; known {
+		return ok, s.step(1)
 	}
-	return re.MatchString(userID), nil
+	// Matching may visit every instruction of the compiled expression at every
+	// octet of the text. The division keeps the product from overflowing.
+	if len(userID) >= (s.limits.Work-s.work)/re.size {
+		return false, limited("trust computation work")
+	}
+	s.work += re.size * (len(userID) + 1)
+	if s.matched == nil {
+		s.matched = map[scoped]bool{}
+	}
+	ok = re.MatchString(userID)
+	s.matched[k] = ok
+	return ok, nil
 }
 
 // distinctUserIDs returns the user IDs of the certificate, one for each text.
@@ -450,15 +508,10 @@ const maxIssuerNames = 8
 // key may change: those its own signatures are made or end at.
 func boundaries(c *openpgp.Certificate) []int64 {
 	primary := c.Primary
-	fingerprint, id := string(primary.Fingerprint()), primary.KeyID()
 	var out []int64
 	collect := func(sigs []*packet.Signature) {
 		for _, s := range sigs {
-			fps, ids := s.Issuers()
-			own := len(fps)+len(ids) == 0
-			for _, name := range append(fps, ids...) {
-				own = own || string(name) == fingerprint || string(name) == string(id[:])
-			}
+			own := ownSignature(primary, s)
 			created, ok := s.CreationTime()
 			if !own || !ok {
 				continue
