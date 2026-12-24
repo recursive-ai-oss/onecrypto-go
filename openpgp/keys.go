@@ -135,7 +135,8 @@ func certificates(data []byte, l policy.Limits) (Keyring, error) {
 
 // WriteTo writes the certificate that may be given to others, in binary form:
 // without secret key data, whatever c holds, and without the signatures marked
-// as not to be exported (see [Certificate.WithoutSecrets]).
+// as not to be exported (see [Certificate.WithoutSecrets]). A secret subkey of
+// a version that is not known is left out with its signatures.
 // [Certificate.WriteSecretTo] writes the secret key.
 func (c *Certificate) WriteTo(w io.Writer) (int64, error) { return c.writeTo(w, false, false) }
 
@@ -164,14 +165,26 @@ func (c *Certificate) writeTo(w io.Writer, secret, local bool) (int64, error) {
 func (c *Certificate) encode(secret, local bool) ([]byte, error) {
 	var b []byte
 	var err error
+	leftOut := false // behind a subkey that is left out
 	for _, f := range c.packets {
+		switch f.Packet.Tag() {
+		case packet.TagPublicSubkey, packet.TagUserID, packet.TagUserAttribute:
+			leftOut = false
+		case packet.TagSecretKey, packet.TagSecretSubkey:
+			// A key of an unknown version: the public part cannot be told
+			// apart. Its signatures go with it, or they would follow, and so
+			// belong to, the component before it (RFC 9580 10.1.5).
+			_, known := f.Packet.(*packet.SecretKey)
+			leftOut = !known && !secret
+		}
+		if leftOut {
+			continue
+		}
 		if s, ok := f.Packet.(*packet.Signature); ok && !local && !exportable(s) {
 			continue
 		}
 		if s, ok := f.Packet.(*packet.SecretKey); ok && !secret {
 			b, err = packet.AppendPacket(b, &s.PublicKey)
-		} else if t := f.Packet.Tag(); !secret && (t == packet.TagSecretKey || t == packet.TagSecretSubkey) {
-			continue // an unknown version: the public part cannot be told apart
 		} else {
 			b, err = packet.Append(b, f)
 		}

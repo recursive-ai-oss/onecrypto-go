@@ -8,6 +8,7 @@ import (
 
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/openpgp"
+	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -124,5 +125,39 @@ func TestEditAndRevoke(t *testing.T) {
 	}
 	if _, err := openpgp.EncryptBytes(nil, openpgp.Keyring{c}, &openpgp.EncryptOptions{Time: at, Policy: policy.Standard()}); !errors.Is(err, onecrypto.ErrPolicy) {
 		t.Errorf("encrypting to a revoked key: %v", err)
+	}
+}
+
+// The signatures of a secret subkey that is left out do not pass to the user ID
+// before it (RFC 9580 10.1.5).
+func TestWriteToLeavesUnknownSecretSubkeyOutWithItsSignatures(t *testing.T) {
+	key, err := openpgp.Generate(&openpgp.GenerateOptions{UserIDs: []string{"a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var public bytes.Buffer
+	if _, err := key.WriteTo(&public); err != nil {
+		t.Fatal(err)
+	}
+	packets, err := packet.Parse(public.Bytes(), policy.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := packet.Append(nil, packets[len(packets)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A secret subkey of version 99, which is not defined, and a signature.
+	data := append(bytes.Clone(public.Bytes()), 0xc7, 2, 99, 0)
+	ring, err := openpgp.ParseCertificates(append(data, binding...), policy.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := ring[0].WriteTo(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out.Bytes(), public.Bytes()) {
+		t.Errorf("wrote %d octets, want %d", out.Len(), public.Len())
 	}
 }
