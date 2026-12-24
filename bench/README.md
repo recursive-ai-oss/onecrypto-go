@@ -64,6 +64,22 @@ go run ./timing -run '^mlkem' -time 10m
 go run ./timing -dry                  # run every input once, time nothing
 ```
 
-It stops if its two controls, a comparison that leaks and one that does not,
-are not told apart. It ends with status 1 when a target is reported as LEAK.
-"suspect" (|t| between 4.5 and 10) calls for a longer run.
+Each line gives a target, its verdict, the largest |t| of Welch's t-test and
+the test that gave it, the number of measurements of each class, and the mean
+of the second class less that of the first.
+
+- **ok** (|t| below 4.5): no difference was seen with this many measurements on
+  this machine. It is not a proof that there is none.
+- **suspect** (4.5 to 10): run the target longer, and again. A difference that
+  stays is one to explain, whatever its size.
+- **LEAK** (10 and above): the two classes take different times. That the
+  secret is the cause still has to be shown: the classes may also differ in
+  what the untimed preparation did, or in where their inputs lie in memory.
+  The program ends with status 1.
+
+A run counts only if both controls come out right: the comparison that stops at
+the first difference must be reported, and the constant-time one must be "ok".
+Otherwise the program stops. The constant-time control can fail on some cores
+of a machine and pass on others, by less than a nanosecond and for reasons not
+known; pin the program to one core (`taskset -c 2 go run ./timing`) and try
+another if it does.
