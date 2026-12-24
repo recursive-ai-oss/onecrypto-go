@@ -81,7 +81,8 @@ func (v *verifier) passKeys(r io.Reader) error {
 		return err
 	}
 	packets := packet.NewReader(armor)
-	for first := true; ; first = false {
+	first := true
+	for {
 		h, body, err := packets.Next()
 		if err == io.EOF {
 			if first {
@@ -95,10 +96,13 @@ func (v *verifier) passKeys(r io.Reader) error {
 		if v.packets++; v.packets > v.limits.MaxPackets {
 			return limited("packet count")
 		}
-		switch h.Tag {
-		case packet.TagPublicKey:
-		case packet.TagPublicSubkey, packet.TagUserID, packet.TagUserAttribute, packet.TagSignature,
-			packet.TagTrust, packet.TagMarker, packet.TagPadding:
+		switch {
+		case h.Tag == packet.TagMarker || h.Tag == packet.TagPadding || h.Tag == packet.TagTrust || !h.Tag.Critical():
+			// Ignored wherever they stand (RFC 9580 4.3, 5.8, 5.10, 5.14).
+		case h.Tag == packet.TagPublicKey:
+			first = false
+		case h.Tag == packet.TagPublicSubkey || h.Tag == packet.TagUserID || h.Tag == packet.TagUserAttribute ||
+			h.Tag == packet.TagSignature:
 			if first {
 				return malformed("signature: a public key block that does not begin with a key")
 			}

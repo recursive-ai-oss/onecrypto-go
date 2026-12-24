@@ -152,6 +152,23 @@ func TestDetachedSignatureWithKey(t *testing.T) {
 			t.Errorf("%d keys: %+v, %v", keys, res, err)
 		}
 	}
+	var marked bytes.Buffer
+	w, err := packet.NewArmorWriter(&marked, packet.ArmorPublicKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("\xca\x03PGP")); err != nil { // a marker packet
+		t.Fatal(err)
+	}
+	if _, err := ann.WriteTo(w); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := verify(s + marked.String()); err != nil || res.IgnoredKeyBlocks != 1 {
+		t.Errorf("marker before the key: %+v, %v", res, err)
+	}
 	if _, err := verify(sign(bob) + bobKey); err == nil {
 		t.Error("a key in the signature file was trusted")
 	}
