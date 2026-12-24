@@ -4,7 +4,6 @@ name: quick
 on:
   push:
     branches-ignore: [main, 'ci-check/**', 'release/**']
-    paths-ignore: ['README.md', 'docs/**']
 
 permissions:
   contents: read
