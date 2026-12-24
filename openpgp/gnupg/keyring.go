@@ -63,8 +63,11 @@ func ParseKeyring(data []byte, l Limits) (*LegacyKeyring, error) {
 }
 
 // WriteTo writes the public part of the keyring: what was read, trust packets
-// included, with secret keys as their public keys. A keyring that holds no
-// secret key data is written byte for byte.
+// included, with secret keys as their public keys. A secret key or subkey of a
+// version that is not known has no public part that can be told apart: it is
+// left out with everything that belongs to it, its signatures and, for a
+// primary key, its user IDs and subkeys. A keyring that holds no secret key
+// data is written byte for byte.
 func (k *LegacyKeyring) WriteTo(w io.Writer) (int64, error) { return k.writeTo(w, false) }
 
 // WriteSecretTo writes the keyring as it was read, secret key data included.
@@ -73,11 +76,28 @@ func (k *LegacyKeyring) WriteSecretTo(w io.Writer) (int64, error) { return k.wri
 func (k *LegacyKeyring) writeTo(w io.Writer, secret bool) (int64, error) {
 	var b []byte
 	var err error
+	// What is left out runs to the next key, or for a subkey to the next
+	// component (RFC 9580 10.1.5): anything written from behind it would belong
+	// to what comes before.
+	var noPrimary, noComponent bool
 	for _, f := range k.packets {
-		if s, ok := f.Packet.(*packet.SecretKey); ok && !secret {
+		t := f.Packet.Tag()
+		switch t {
+		case packet.TagPublicKey, packet.TagSecretKey:
+			noPrimary, noComponent = false, false
+		case packet.TagPublicSubkey, packet.TagSecretSubkey, packet.TagUserID, packet.TagUserAttribute:
+			noComponent = false
+		}
+		s, known := f.Packet.(*packet.SecretKey)
+		if !secret && !known {
+			noPrimary = noPrimary || t == packet.TagSecretKey
+			noComponent = noComponent || t == packet.TagSecretSubkey
+		}
+		if noPrimary || noComponent {
+			continue
+		}
+		if known && !secret {
 			b, err = packet.AppendPacket(b, &s.PublicKey)
-		} else if t := f.Packet.Tag(); !secret && (t == packet.TagSecretKey || t == packet.TagSecretSubkey) {
-			continue // an unknown version: the public part cannot be told apart
 		} else {
 			b, err = packet.Append(b, f)
 		}
