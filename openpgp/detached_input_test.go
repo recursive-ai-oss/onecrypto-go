@@ -8,6 +8,7 @@ import (
 
 	"recursiveai.org/go/onecrypto"
 	"recursiveai.org/go/onecrypto/openpgp"
+	"recursiveai.org/go/onecrypto/openpgp/packet"
 	"recursiveai.org/go/onecrypto/policy"
 )
 
@@ -107,5 +108,65 @@ func TestDetachedSignatureBlocks(t *testing.T) {
 	one.Limits.MaxSigners = 1
 	if _, err := verify(bad, openpgp.VerifyOptions{Signers: trustBob.Signers, Policy: one}); !errors.Is(err, onecrypto.ErrLimit) {
 		t.Error("signer limit over two blocks:", err)
+	}
+}
+
+// Senders append their key to a signature. It is passed over: it neither makes
+// a signature count nor hides another block.
+func TestDetachedSignatureWithKey(t *testing.T) {
+	generate := func(name string) (*openpgp.Certificate, string) {
+		key, err := openpgp.Generate(&openpgp.GenerateOptions{UserIDs: []string{name}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var public bytes.Buffer
+		w, err := packet.NewArmorWriter(&public, packet.ArmorPublicKey, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := key.WriteTo(w); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return key, public.String()
+	}
+	ann, annKey := generate("Ann")
+	bob, bobKey := generate("Bob")
+	sign := func(key *openpgp.Certificate) string {
+		var sig bytes.Buffer
+		if err := openpgp.SignDetached(&sig, strings.NewReader("pay 100"), []openpgp.Signer{{Certificate: key}},
+			&openpgp.SignOptions{Armor: true}); err != nil {
+			t.Fatal(err)
+		}
+		return sig.String()
+	}
+	verify := func(signature string) (*openpgp.Result, error) {
+		return openpgp.VerifyDetached(strings.NewReader(signature), strings.NewReader("pay 100"),
+			&openpgp.VerifyOptions{Signers: openpgp.Keyring{ann}})
+	}
+	s := sign(ann)
+	for signature, keys := range map[string]int{s: 0, s + annKey: 1, s + annKey + s + bobKey: 2} {
+		if res, err := verify(signature); err != nil || res.IgnoredKeyBlocks != keys {
+			t.Errorf("%d keys: %+v, %v", keys, res, err)
+		}
+	}
+	if _, err := verify(sign(bob) + bobKey); err == nil {
+		t.Error("a key in the signature file was trusted")
+	}
+	var message bytes.Buffer
+	if err := openpgp.Sign(&message, strings.NewReader("pay 999"), []openpgp.Signer{{Certificate: ann}},
+		&openpgp.SignOptions{Armor: true}); err != nil {
+		t.Fatal(err)
+	}
+	for name, signature := range map[string]string{
+		"key before": annKey + s, "message after a key": s + annKey + message.String(),
+		"message inside a key block": s + strings.Replace(annKey, "\n\n", "\n\n"+message.String(), 1),
+		"private key":                s + strings.ReplaceAll(annKey, "PUBLIC", "PRIVATE"),
+	} {
+		if _, err := verify(signature); !errors.Is(err, onecrypto.ErrFormat) {
+			t.Error(name, err)
+		}
 	}
 }
