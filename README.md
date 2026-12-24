@@ -1,8 +1,8 @@
 # onecrypto
 
 **A Go library for signed and encrypted mail, documents, certificates and keys.** It reads, writes and verifies
-S/MIME (CMS), OpenPGP, X.509, PKCS#12, signed XML and PDF, age and SSH signatures, with post-quantum algorithms
-included. It is pure Go, without cgo.
+S/MIME (CMS), OpenPGP, X.509, PKCS#12, signed XML and PDF, age and SSH signatures, also with the post-quantum
+algorithms ML-KEM, ML-DSA and SLH-DSA. It is pure Go, without cgo.
 
 This is a cryptography library. It has nothing to do with cryptocurrency.
 
@@ -47,8 +47,9 @@ usually come from a separate package each, with different keys, errors and limit
   Outdated algorithms are flagged when read, and the few that can still be written have to be asked for by name.
 - **Keys can stay where they are.** Sign with a key in memory, gpg-agent, ssh-agent or a remote signing service. The
   separate [`hwkeys`](hwkeys) module adds smartcards and the Windows and macOS key stores.
-- **Fast for pure Go.** In 110 of 134 measured operations it is level with or faster than another Go library doing the
-  same work without assembly. Libraries with assembly are faster at basic ciphers, curves and post-quantum algorithms.
+- **Fast without assembly.** We timed 134 operations against libraries such as `golang.org/x/crypto`,
+  `ProtonMail/go-crypto` and `smallstep/pkcs7`, with assembly turned off on both sides. In 110 of them onecrypto was
+  as fast or faster. With assembly on, some of those libraries are faster at ciphers, curves and post-quantum algorithms.
   [All results](docs/performance.md)
 - **Checked against others' work.** Its tests use published vectors from NIST, the RFCs and Wycheproof, and exchange
   files with OpenSSL. Every parser is fuzzed.
@@ -61,8 +62,8 @@ because it adds our PDF library, [onepdf](https://github.com/recursive-ai-oss/on
 **onecrypto has not been independently audited.**
 
 onecrypto has a sister for .NET, [OneCrypto for C#](https://github.com/recursive-ai-oss/onecrypto-csharp). One
-difference: the Go library cannot sign with DSA keys for SSH. It only checks existing signature blobs and certificates
-made with them, and refuses such signature files (`sshsig`).
+difference concerns old DSA keys for SSH. The Go library cannot sign with them. It can check existing certificates and
+plain signatures made with DSA, but not signature files (`sshsig`).
 
 ## More
 
