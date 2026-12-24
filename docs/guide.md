@@ -252,7 +252,7 @@ func signPGP(file string, signers []openpgp.Signer, trusted openpgp.Keyring) err
 }
 ```
 
-For a secret key with a passphrase, set `SignOptions.Passphrase`. A nil error from verification means at least one valid signature and no invalid one; signatures by unknown keys don't count either way. Set `AllSignatures` to require every one. `openpgp.Sign`, `SignCleartext`, `Verify` and `VerifyCleartext` handle inline and cleartext signed messages.
+For a secret key with a passphrase, set `SignOptions.Passphrase`. A nil error from verification means at least one valid signature and no invalid one; signatures by unknown keys don't count either way. Set `AllSignatures` to require every one. A detached signature file may hold several `PGP SIGNATURE` blocks; all their signatures are read and judged together. A public key block after them is ignored, and `Result.IgnoredKeyBlocks` counts it. `openpgp.Sign`, `SignCleartext`, `Verify` and `VerifyCleartext` handle inline and cleartext signed messages.
 
 ## Certificates
 

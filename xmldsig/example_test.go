@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"log"
+	"slices"
 
 	"recursiveai.org/go/onecrypto/xmldsig"
 )
@@ -208,4 +209,42 @@ func ExampleObject() {
 	// Output:
 	// a.xml true
 	// b.png true
+}
+
+// Whether the file at hand is what was signed is a question to the references.
+// A signature over data of its own passes without asking for the file.
+func ExampleResolver() {
+	key := exampleKey()
+	file := []byte("pay 100")
+	read := func(uri string) (xmldsig.External, error) {
+		if uri != "order.txt" {
+			return xmldsig.External{}, fmt.Errorf("no file %q", uri)
+		}
+		return xmldsig.External{Data: file}, nil
+	}
+	fileSigned := func(document []byte) bool {
+		result, err := xmldsig.Verify(document, &xmldsig.VerifyOptions{Keys: []crypto.PublicKey{key.Public()}, Resolver: read})
+		if err != nil {
+			return false
+		}
+		for _, s := range result.Signatures {
+			if !slices.ContainsFunc(s.References, func(r *xmldsig.Reference) bool { return r.External && r.URI == "order.txt" }) {
+				return false
+			}
+		}
+		return true
+	}
+
+	overFile, err := xmldsig.Sign(nil, xmldsig.Signer{Key: key}, &xmldsig.SignOptions{
+		References: []xmldsig.SignReference{{URI: "order.txt"}}, Resolver: read,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	overOwnData, err := xmldsig.Sign([]byte("<order>pay 999</order>"), xmldsig.Signer{Key: key}, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(fileSigned(overFile), fileSigned(overOwnData))
+	// Output: true false
 }

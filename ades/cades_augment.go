@@ -25,7 +25,8 @@ type cadesAugmenter struct {
 // AugmentCAdES raises every signature of a CMS SignedData to a level and
 // returns the new message. Only unsigned attributes, certificates and
 // revocation data are added. A signature that already has the level is left as
-// it is. opts.Content is the content of a detached signature.
+// it is. opts.Content is the content of a detached signature; for a signature
+// that holds its own it must be nil, as for [VerifyCAdES].
 //
 // Each signature must be sound and, for LevelLT and above, its certificate and
 // those of the time-stamps must chain to a root with revocation data for each.
@@ -67,6 +68,9 @@ func AugmentCAdES(ctx context.Context, message []byte, level Level, opts *Augmen
 		content = bytes.NewReader(a.opts.Content)
 		err = a.doc.verifyIntegrity(content, &a.verify, given, a.opts.TimestampHash)
 	} else {
+		if a.opts.Content != nil {
+			return nil, formatError("content was supplied for a signature that holds its own")
+		}
 		err = a.doc.verifyIntegrity(nil, &a.verify, given, a.opts.TimestampHash)
 	}
 	if err != nil {

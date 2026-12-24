@@ -14,12 +14,24 @@ each reads what the other wrote, or both give the same bytes.
 go run ./cmd/compare -o speed.txt -raw speed.raw   # every row, 6 repetitions
 go run ./cmd/compare -count 0                      # every side once
 go run ./cmd/compare -bench 'CMS|Age'              # some groups
+go run ./cmd/compare -tags purego                  # both sides without assembly
 go test .                                          # only the agreement checks
 ```
 
-The report gives the machine, Go version, load and the ratio ours/theirs of the
-median times. The large OpenPGP rows use 1 GiB; `ONECRYPTO_BENCH_LARGE` sets
-another number of bytes. A whole run takes well over half an hour.
+The report gives the machine, Go version, load, what else the machine was doing
+(`-conditions`) and the ratio ours/theirs of the median times. The two sides of
+a row run in turn within each repetition, so that both see the same machine.
+The large OpenPGP rows use 1 GiB; `ONECRYPTO_BENCH_LARGE` sets another number
+of bytes. A whole run takes well over half an hour.
+
+Runs on a shared machine differ, so each side has a spread: the width of its
+repetitions' times without the one furthest from their median, which keeps one
+disturbed run from deciding. A row is a **tie** if the two medians differ by no
+more than the larger of the two spreads, or if a side ran fewer than three
+times; otherwise ours is **faster** or **slower**.
+
+`-tags purego` builds both sides without assembly. The tag also turns off the
+assembly of the standard library, which both sides use.
 
 | Rows | Against |
 |---|---|

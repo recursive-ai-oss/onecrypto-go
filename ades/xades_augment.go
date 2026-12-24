@@ -29,7 +29,10 @@ type AugmentOptions struct {
 	// TimestampHash is the hash of the time-stamp requests. Zero means
 	// SHA-256.
 	TimestampHash crypto.Hash
-	// Content is that of a detached CMS signature.
+	// Content is that of a detached CMS signature, for [AugmentCAdES].
+	// Supplying it for a signature that holds its own content, even the same
+	// octets, to [AugmentXAdES] or to a method of [ASiC], which has its own
+	// data, is an error matching onecrypto.ErrFormat.
 	Content []byte
 	// ValidationAttributes puts new validation data of a CMS signature in the
 	// certificate-values and revocation-values attributes.
@@ -68,6 +71,9 @@ func AugmentXAdES(ctx context.Context, data []byte, level Level, opts *AugmentOp
 	}
 	if a.opts.TimestampHash == 0 {
 		a.opts.TimestampHash = crypto.SHA256
+	}
+	if a.opts.Content != nil {
+		return nil, formatError("content was supplied for an XML signature, whose references say what it signs")
 	}
 	if level < LevelT || level > LevelLTA {
 		return nil, unsupported("signatures are raised to B-T, B-LT or B-LTA")

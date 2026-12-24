@@ -430,3 +430,36 @@ func TestKeyFileCBC(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A secret key of an unknown version is left out of the public form with all
+// that follows it up to the next key, so that nothing of it passes to the
+// certificate before (RFC 9580 10.1.5).
+func TestKeyringLeavesUnknownSecretKeyOutWhole(t *testing.T) {
+	pub := read(t, "rsa.pub")
+	// New format packets: tag, length, body. Version 99 is not defined.
+	primary := []byte{0xc5, 2, 99, 0}
+	subkey := []byte{0xc7, 2, 99, 0}
+	userID := []byte{0xcd, 1, 'x'}
+	data := []byte{0xca, 1, 'x'} // a marker stands for what follows a key
+	for _, c := range []struct {
+		name string
+		tail [][]byte
+		want [][]byte
+	}{
+		{"primary key", [][]byte{primary, userID, data, subkey, userID}, nil},
+		{"subkey", [][]byte{subkey, data, userID}, [][]byte{userID}},
+		{"next certificate", [][]byte{primary, userID, pub}, [][]byte{pub}},
+	} {
+		k, err := gnupg.ParseKeyring(bytes.Join(append([][]byte{pub}, c.tail...), nil), gnupg.Limits{})
+		if err != nil {
+			t.Fatal(c.name, err)
+		}
+		var out bytes.Buffer
+		if _, err := k.WriteTo(&out); err != nil {
+			t.Fatal(c.name, err)
+		}
+		if want := bytes.Join(append([][]byte{pub}, c.want...), nil); !bytes.Equal(out.Bytes(), want) {
+			t.Errorf("%s: wrote %d octets, want %d", c.name, out.Len(), len(want))
+		}
+	}
+}

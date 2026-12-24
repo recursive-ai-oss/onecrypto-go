@@ -1,60 +1,239 @@
 name: ci
 
-# Linux only, on the oldest supported Go release and on the current one:
-#   - gofmt (current release), vet, build and tests of the main module and of the
-#     nested modules cmd/onecrypto and hwkeys;
-#   - tests run with the race detector, except those of the openpgp package, which
-#     need more memory under it than a hosted runner has and run without it;
-#   - the pdf module is not tested here, nor are interop and bench.
-# Some tests also check messages with the runner's openssl command. A check that
-# needs a newer OpenSSL than the runner has is left out ("go test -v" says so).
-# No PKCS#11 token is installed, so the hwkeys tests that need one are skipped.
+# Every supported Go release on Linux, Windows and macOS: for main, ci-check/** and release/** branches, pull
+# requests to main, manual runs and once a week. Other branches run quick.yml.
+# The race detector runs on Linux, except on the openpgp package. No PKCS#11 token is installed, so the hwkeys
+# tests that need one are skipped. interop and bench are not tested here.
 on:
-  pull_request:
   push:
+    branches: [main, 'ci-check/**', 'release/**']
+  pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '37 3 * * 3'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push replaces a running one, except on main, where every commit keeps its own run.
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GOTOOLCHAIN: local
 
 jobs:
   test:
-    name: test (linux, go ${{ matrix.go }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    name: go ${{ matrix.go }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        go: ["1.24.x", stable]
+        go: ['1.24', '1.25', '1.26', '1.27']
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
+      - name: keep line endings as committed
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ matrix.go }}
-          cache-dependency-path: cmd/onecrypto/go.sum
+          check-latest: true
+      - name: OpenSSL 3.5, for the checks against the openssl command
+        run: |
+          set -eu
+          case "$RUNNER_OS" in
+            Linux) p=linux-64/openssl-3.5.10-h781a0a9_0.conda; h=57e4df9df78560e0399ed0c43d13889f9f3196a7d34da00b804dd22477dbf735 ;;
+            macOS) p=osx-arm64/openssl-3.5.10-hbc83236_0.conda; h=f0505bc05209132b50f7256f3c8a379748fcbe5b0d22bf5c7b08825adca28322 ;;
+            Windows) p=win-64/openssl-3.5.10-hcddeb53_0.conda; h=9573f874b2873e225e42fff83afa3c37dadab6d4cdf7b511385dbcaef3248d61 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/openssl"
+          cd "$RUNNER_TEMP/openssl"
+          mkdir -p u root
+          curl -fsSL --retry 3 -o p.conda "https://conda.anaconda.org/conda-forge/$p"
+          if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum < p.conda); else got=$(shasum -a 256 < p.conda); fi
+          [ "${got%% *}" = "$h" ] || { echo "sha256 mismatch: $p"; exit 1; }
+          if [ "$RUNNER_OS" = Windows ]; then tar=/c/Windows/System32/tar.exe; $tar -xf p.conda -C u; else tar=tar; unzip -q p.conda -d u; fi
+          $tar -xf u/pkg-*.tar.zst -C root
+          if [ "$RUNNER_OS" = Windows ]; then o="$RUNNER_TEMP/openssl/root/Library"; conf=NUL; else o="$RUNNER_TEMP/openssl/root"; conf=/dev/null; fi
+          echo "$o/bin" >> "$GITHUB_PATH"
+          { echo "OPENSSL_CONF=$conf"; echo "OPENSSL_MODULES=$o/lib/ossl-modules"; } >> "$GITHUB_ENV"
       - name: gofmt
-        if: matrix.go == 'stable'
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "gofmt differs:"; echo "$out"; exit 1; fi
       - name: vet
         run: |
+          openssl version
           go vet ./...
+          go -C pdf vet ./...
           go -C cmd/onecrypto vet ./...
           go -C hwkeys vet ./...
-      - name: build
-        run: |
-          go build ./...
-          go -C cmd/onecrypto build ./...
-          go -C hwkeys build ./...
       - name: test
+        if: ${{ !cancelled() }}
         run: |
-          packages=$(go list ./... | grep -vx recursiveai.org/go/onecrypto/openpgp)
-          # shellcheck disable=SC2086 # one argument per package
-          go test -race -count=1 $packages
-          go test -count=1 ./openpgp
-          go -C cmd/onecrypto test -race -count=1 ./...
-          go -C hwkeys test -race -count=1 ./...
+          case "$RUNNER_OS" in
+            Linux)
+              race=-race; p=2
+              # shellcheck disable=SC2046 # one argument per package
+              go test -race -p 2 -count=1 -timeout 20m $(go list ./... | grep -vx recursiveai.org/go/onecrypto/openpgp)
+              go test -count=1 -timeout 20m ./openpgp ;;
+            macOS) race=; p=1; go test -p 1 -count=1 -timeout 20m ./... ;;
+            *) race=; p=2; go test -p 2 -count=1 -timeout 20m ./... ;;
+          esac
+          for m in pdf cmd/onecrypto hwkeys; do
+            go -C $m test $race -p $p -count=1 -timeout 20m ./...
+          done
+
+  # One macOS job runs the Go releases one after another, each in its own steps: few macOS jobs run at once.
+  test-macos:
+    name: go 1.24 to 1.27 (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - name: keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: OpenSSL 3.5, for the checks against the openssl command
+        run: |
+          set -eu
+          case "$RUNNER_OS" in
+            Linux) p=linux-64/openssl-3.5.10-h781a0a9_0.conda; h=57e4df9df78560e0399ed0c43d13889f9f3196a7d34da00b804dd22477dbf735 ;;
+            macOS) p=osx-arm64/openssl-3.5.10-hbc83236_0.conda; h=f0505bc05209132b50f7256f3c8a379748fcbe5b0d22bf5c7b08825adca28322 ;;
+            Windows) p=win-64/openssl-3.5.10-hcddeb53_0.conda; h=9573f874b2873e225e42fff83afa3c37dadab6d4cdf7b511385dbcaef3248d61 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/openssl"
+          cd "$RUNNER_TEMP/openssl"
+          mkdir -p u root
+          curl -fsSL --retry 3 -o p.conda "https://conda.anaconda.org/conda-forge/$p"
+          if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum < p.conda); else got=$(shasum -a 256 < p.conda); fi
+          [ "${got%% *}" = "$h" ] || { echo "sha256 mismatch: $p"; exit 1; }
+          if [ "$RUNNER_OS" = Windows ]; then tar=/c/Windows/System32/tar.exe; $tar -xf p.conda -C u; else tar=tar; unzip -q p.conda -d u; fi
+          $tar -xf u/pkg-*.tar.zst -C root
+          if [ "$RUNNER_OS" = Windows ]; then o="$RUNNER_TEMP/openssl/root/Library"; conf=NUL; else o="$RUNNER_TEMP/openssl/root"; conf=/dev/null; fi
+          echo "$o/bin" >> "$GITHUB_PATH"
+          { echo "OPENSSL_CONF=$conf"; echo "OPENSSL_MODULES=$o/lib/ossl-modules"; } >> "$GITHUB_ENV"
+      - name: set up Go 1.24
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.24'
+          check-latest: true
+      - name: vet (Go 1.24)
+        if: ${{ !cancelled() }}
+        run: |
+          openssl version
+          go vet ./...
+          go -C pdf vet ./...
+          go -C cmd/onecrypto vet ./...
+          go -C hwkeys vet ./...
+      - name: test (Go 1.24)
+        if: ${{ !cancelled() }}
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              race=-race; p=2
+              # shellcheck disable=SC2046 # one argument per package
+              go test -race -p 2 -count=1 -timeout 20m $(go list ./... | grep -vx recursiveai.org/go/onecrypto/openpgp)
+              go test -count=1 -timeout 20m ./openpgp ;;
+            macOS) race=; p=1; go test -p 1 -count=1 -timeout 20m ./... ;;
+            *) race=; p=2; go test -p 2 -count=1 -timeout 20m ./... ;;
+          esac
+          for m in pdf cmd/onecrypto hwkeys; do
+            go -C $m test $race -p $p -count=1 -timeout 20m ./...
+          done
+      - name: set up Go 1.25
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.25'
+          check-latest: true
+      - name: vet (Go 1.25)
+        if: ${{ !cancelled() }}
+        run: |
+          openssl version
+          go vet ./...
+          go -C pdf vet ./...
+          go -C cmd/onecrypto vet ./...
+          go -C hwkeys vet ./...
+      - name: test (Go 1.25)
+        if: ${{ !cancelled() }}
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              race=-race; p=2
+              # shellcheck disable=SC2046 # one argument per package
+              go test -race -p 2 -count=1 -timeout 20m $(go list ./... | grep -vx recursiveai.org/go/onecrypto/openpgp)
+              go test -count=1 -timeout 20m ./openpgp ;;
+            macOS) race=; p=1; go test -p 1 -count=1 -timeout 20m ./... ;;
+            *) race=; p=2; go test -p 2 -count=1 -timeout 20m ./... ;;
+          esac
+          for m in pdf cmd/onecrypto hwkeys; do
+            go -C $m test $race -p $p -count=1 -timeout 20m ./...
+          done
+      - name: set up Go 1.26
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26'
+          check-latest: true
+      - name: vet (Go 1.26)
+        if: ${{ !cancelled() }}
+        run: |
+          openssl version
+          go vet ./...
+          go -C pdf vet ./...
+          go -C cmd/onecrypto vet ./...
+          go -C hwkeys vet ./...
+      - name: test (Go 1.26)
+        if: ${{ !cancelled() }}
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              race=-race; p=2
+              # shellcheck disable=SC2046 # one argument per package
+              go test -race -p 2 -count=1 -timeout 20m $(go list ./... | grep -vx recursiveai.org/go/onecrypto/openpgp)
+              go test -count=1 -timeout 20m ./openpgp ;;
+            macOS) race=; p=1; go test -p 1 -count=1 -timeout 20m ./... ;;
+            *) race=; p=2; go test -p 2 -count=1 -timeout 20m ./... ;;
+          esac
+          for m in pdf cmd/onecrypto hwkeys; do
+            go -C $m test $race -p $p -count=1 -timeout 20m ./...
+          done
+      - name: set up Go 1.27
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.27'
+          check-latest: true
+      - name: vet (Go 1.27)
+        if: ${{ !cancelled() }}
+        run: |
+          openssl version
+          go vet ./...
+          go -C pdf vet ./...
+          go -C cmd/onecrypto vet ./...
+          go -C hwkeys vet ./...
+      - name: test (Go 1.27)
+        if: ${{ !cancelled() }}
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              race=-race; p=2
+              # shellcheck disable=SC2046 # one argument per package
+              go test -race -p 2 -count=1 -timeout 20m $(go list ./... | grep -vx recursiveai.org/go/onecrypto/openpgp)
+              go test -count=1 -timeout 20m ./openpgp ;;
+            macOS) race=; p=1; go test -p 1 -count=1 -timeout 20m ./... ;;
+            *) race=; p=2; go test -p 2 -count=1 -timeout 20m ./... ;;
+          esac
+          for m in pdf cmd/onecrypto hwkeys; do
+            go -C $m test $race -p $p -count=1 -timeout 20m ./...
+          done

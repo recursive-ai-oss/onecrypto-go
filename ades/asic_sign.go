@@ -8,8 +8,10 @@ import (
 	"context"
 	"crypto"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"recursiveai.org/go/onecrypto/cms"
 	"recursiveai.org/go/onecrypto/xmldsig"
@@ -17,6 +19,18 @@ import (
 
 // NewASiC returns a container of the files, to be signed or time-stamped. typ
 // zero means ASiC-S for one file and ASiC-E for more.
+//
+// A file is refused, with its name in the error, if [ReadASiC] would refuse the
+// container for it: a name that is not a plain relative path, or has a part
+// ending in a dot, a space, or a semicolon and digits; two names that differ in
+// case only, or not at all; a name below the name of another file; and names or
+// content that would make the container look like a tar archive or a disk image
+// too. Also refused are the names "mimetype" and "META-INF" in any case, and
+// what is below them. The signing methods and [ASiC.Bytes] check the names and
+// the format again, since Files can be changed.
+//
+// The size limits of [ASiCLimits] are not applied: a container larger than its
+// defaults is read with larger limits.
 func NewASiC(typ ASiCType, files []ASiCFile) (*ASiC, error) {
 	if typ == 0 {
 		typ = ASiCExtended
@@ -31,18 +45,107 @@ func NewASiC(typ ASiCType, files []ASiCFile) (*ASiC, error) {
 	if typ == ASiCSimple {
 		a.MimeType = mimeASiCS
 	}
-	seen := map[string]bool{}
 	for _, f := range files {
-		if err := checkName(f.Name, a.limits.NameLength); err != nil {
-			return nil, err
+		top, _, _ := strings.Cut(foldName(f.Name), "/")
+		if top == mimetypeName || top == foldName(metaInf) {
+			return nil, naming(formatError("a data file has a reserved name"), f.Name)
 		}
-		if !isDataName(f.Name) || f.Name[len(f.Name)-1] == '/' || seen[f.Name] {
-			return nil, formatError("a data file has a reserved or repeated name")
-		}
-		seen[f.Name] = true
 		a.Files = append(a.Files, f)
 	}
+	if err := a.check(); err != nil {
+		return nil, err
+	}
 	return a, nil
+}
+
+// naming adds the name of the file at fault to an error.
+func naming(err error, name string) error { return fmt.Errorf("%w: %q", err, name) }
+
+// checkEntries checks the names of the files, and of those about to be added,
+// as ReadASiC does.
+func (a *ASiC) checkEntries(adding ...string) error {
+	limits := a.limits.withDefaults()
+	var names entryNames
+	if err := names.add(mimetypeName); err != nil {
+		return err
+	}
+	add := func(name string) error {
+		err := checkName(name, limits.NameLength)
+		if err == nil && strings.HasSuffix(name, "/") {
+			err = formatError("a file has the name of a folder")
+		}
+		if err == nil {
+			err = names.add(name)
+		}
+		if err != nil {
+			return naming(err, name)
+		}
+		return nil
+	}
+	for _, f := range a.Files {
+		if f.Name != mimetypeName {
+			if err := add(f.Name); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range adding {
+		// A file of exactly this name is replaced, not joined.
+		if _, ok := a.File(name); name != "" && !ok {
+			if err := add(name); err != nil {
+				return err
+			}
+		}
+	}
+	if file, err := names.checkPaths(); err != nil {
+		return naming(err, file)
+	}
+	return nil
+}
+
+var errHeadFull = errors.New("ades: enough of the container written")
+
+// headWriter keeps the first markedLength octets and then fails.
+type headWriter struct{ data []byte }
+
+func (h *headWriter) Write(p []byte) (int, error) {
+	if room := markedLength - len(h.data); len(p) >= room {
+		h.data = append(h.data, p[:room]...)
+		return room, errHeadFull
+	}
+	h.data = append(h.data, p...)
+	return len(p), nil
+}
+
+// check refuses, ahead of signing, what would give a container that ReadASiC
+// refuses. The marks of other formats lie near the start of the file, ahead of
+// what signing appends; Bytes looks again at what it wrote.
+func (a *ASiC) check(adding ...string) error {
+	if err := a.checkEntries(adding...); err != nil {
+		return err
+	}
+	head := &headWriter{}
+	entries, err := a.write(head)
+	if err != nil && !errors.Is(err, errHeadFull) {
+		return err
+	}
+	return checkWritten(head.data, entries)
+}
+
+// checkWritten runs checkOtherFormats over what was written, and names the file
+// at whose place the mark is.
+func checkWritten(data []byte, entries []writtenEntry) error {
+	at, err := checkOtherFormats(data)
+	if err == nil {
+		return nil
+	}
+	name := ""
+	for _, e := range entries {
+		if e.at <= at {
+			name = e.name
+		}
+	}
+	return naming(err, name)
 }
 
 // objects returns the data files to be signed: those named, or all.
@@ -81,9 +184,13 @@ func (a *ASiC) add(name string, data []byte) {
 // freeName returns the next unused name of the pattern, numbered from 001. An
 // ASiC-S container has one evidence file, without a number.
 func (a *ASiC) freeName(stem, extension string) (string, error) {
+	taken := make(map[string]bool, len(a.Files))
+	for _, f := range a.Files {
+		taken[foldName(f.Name)] = true
+	}
 	for i := 1; i <= 1000; i++ {
 		name := fmt.Sprintf("%s%s%03d%s", metaInf, stem, i, extension)
-		if _, ok := a.File(name); !ok {
+		if !taken[foldName(name)] {
 			return name, nil
 		}
 	}
@@ -133,6 +240,9 @@ func (a *ASiC) SignCAdES(ctx context.Context, names []string, signer cms.Signer,
 	if err != nil {
 		return err
 	}
+	if err := a.check(name, manifest); err != nil {
+		return err
+	}
 	signature, err := SignCAdES(ctx, content, signer, &o)
 	if err != nil {
 		return err
@@ -158,6 +268,13 @@ func (a *ASiC) SignXAdES(ctx context.Context, names []string, signer xmldsig.Sig
 	}
 	name, err := a.evidenceName("signature", "s", ".xml")
 	if err != nil {
+		return err
+	}
+	odf := ""
+	if a.Type == ASiCExtended {
+		odf = odfManifestName
+	}
+	if err := a.check(name, odf); err != nil {
 		return err
 	}
 	o.Form, o.URI, o.References, o.ParentID, o.Objects = Enveloped, "", nil, "", nil
@@ -203,6 +320,10 @@ func (a *ASiC) writeODFManifest() {
 	a.add(odfManifestName, w.b)
 }
 
+// A container signs its own files: content from the caller would be passed
+// over.
+var errASiCContent = formatError("content was supplied for a container, which holds what it signs")
+
 // requestToken obtains a time-stamp over data and checks it, and its authority
 // too when the options have trust anchors.
 func requestToken(ctx context.Context, opts *AugmentOptions, data []byte) ([]byte, error) {
@@ -245,12 +366,18 @@ func (a *ASiC) Timestamp(ctx context.Context, names []string, opts *AugmentOptio
 	if opts != nil {
 		o = *opts
 	}
+	if o.Content != nil {
+		return errASiCContent
+	}
 	name, err := a.evidenceName("timestamp", "", ".tst")
 	if err != nil {
 		return err
 	}
 	content, manifest, err := a.signedContent(name, mimeToken, names, o.TimestampHash)
 	if err != nil {
+		return err
+	}
+	if err := a.check(name, manifest); err != nil {
 		return err
 	}
 	token, err := requestToken(ctx, &o, content)
@@ -273,8 +400,14 @@ func (a *ASiC) Augment(ctx context.Context, level Level, opts *AugmentOptions) e
 	if opts != nil {
 		o = *opts
 	}
+	if o.Content != nil {
+		return errASiCContent
+	}
 	if _, ok := a.File(latestArchive); ok {
 		return unsupported("the signatures of an archived container are not changed")
+	}
+	if err := a.check(); err != nil {
+		return err
 	}
 	// The new files are kept back until all are made.
 	changed := map[string][]byte{}
@@ -353,6 +486,9 @@ func (a *ASiC) Archive(ctx context.Context, opts *AugmentOptions) error {
 	if opts != nil {
 		o = *opts
 	}
+	if o.Content != nil {
+		return errASiCContent
+	}
 	if o.Timestamper == nil {
 		return ErrValidationData
 	}
@@ -381,6 +517,9 @@ func (a *ASiC) Archive(ctx context.Context, opts *AugmentOptions) error {
 	}
 	name, err := next.freeName("timestamp", ".tst")
 	if err != nil {
+		return err
+	}
+	if err := next.check(name, latestArchive); err != nil {
 		return err
 	}
 	var files []ASiCFile

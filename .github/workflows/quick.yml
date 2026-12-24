@@ -1,0 +1,48 @@
+name: quick
+
+# One Linux job for pushes to branches that ci.yml does not cover.
+on:
+  push:
+    branches-ignore: [main, 'ci-check/**', 'release/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quick:
+    name: quick (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "gofmt differs:"; echo "$out"; exit 1; fi
+      - name: vet
+        run: |
+          go vet ./...
+          go -C pdf vet ./...
+          go -C cmd/onecrypto vet ./...
+          go -C hwkeys vet ./...
+      - name: test
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              race=-race; p=2
+              # shellcheck disable=SC2046 # one argument per package
+              go test -race -p 2 -count=1 -timeout 20m $(go list ./... | grep -vx recursiveai.org/go/onecrypto/openpgp)
+              go test -count=1 -timeout 20m ./openpgp ;;
+            macOS) race=; p=1; go test -p 1 -count=1 -timeout 20m ./... ;;
+            *) race=; p=2; go test -p 2 -count=1 -timeout 20m ./... ;;
+          esac
+          for m in pdf cmd/onecrypto hwkeys; do
+            go -C $m test $race -p $p -count=1 -timeout 20m ./...
+          done

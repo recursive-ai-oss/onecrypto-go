@@ -191,6 +191,10 @@ type Result struct {
 	// message. No signature covers them.
 	FileName string
 	ModTime  time.Time
+	// IgnoredKeyBlocks is the number of PGP PUBLIC KEY BLOCK armored blocks
+	// that a detached signature file holds after a signature. Their keys are
+	// not read, and no signature counts because of them.
+	IgnoredKeyBlocks int
 }
 
 // Valid returns the signatures that are valid, in the order of Signatures.

@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log"
+	"slices"
 
 	"recursiveai.org/go/onecrypto/ades"
 	"recursiveai.org/go/onecrypto/pkix"
@@ -58,6 +59,63 @@ func ExampleVerifyXAdES() {
 	fmt.Println(err)
 	// Output:
 	// ades: the document has no signature, nothing was verified
+}
+
+// Whether the file at hand is what was signed is a question to the references:
+// a signature over data of its own passes without asking for the file.
+func ExampleVerifyXAdES_externalFile() {
+	ca, err := pkix.NewCA("Example Root")
+	if err != nil {
+		log.Fatal(err)
+	}
+	id, err := ca.IssueSigner("signer@example.org")
+	if err != nil {
+		log.Fatal(err)
+	}
+	crl, err := ca.Revoke(0)
+	if err != nil {
+		log.Fatal(err)
+	}
+	certificate, err := id.Certificate.X509()
+	if err != nil {
+		log.Fatal(err)
+	}
+	root, err := ca.Certificate.X509()
+	if err != nil {
+		log.Fatal(err)
+	}
+	file := []byte("pay 100")
+	opts := &ades.VerifyOptions{Roots: []*x509.Certificate{root}, CRLs: []*pkix.CRL{crl},
+		Resolver: func(uri string) (xmldsig.External, error) {
+			if uri != "order.txt" {
+				return xmldsig.External{}, fmt.Errorf("no file %q", uri)
+			}
+			return xmldsig.External{Data: file}, nil
+		}}
+	fileSigned := func(document []byte) bool {
+		result, err := ades.VerifyXAdES(document, opts)
+		if err != nil {
+			return false
+		}
+		for _, s := range result.Signatures {
+			if !slices.ContainsFunc(s.Signature.References, func(r *xmldsig.Reference) bool { return r.External && r.URI == "order.txt" }) {
+				return false
+			}
+		}
+		return true
+	}
+
+	signer := xmldsig.Signer{Key: id.PrivateKey, Certificate: certificate}
+	overFile, err := ades.SignXAdES(context.Background(), file, signer, &ades.XAdESOptions{Form: ades.Detached, URI: "order.txt"})
+	if err != nil {
+		log.Fatal(err)
+	}
+	overOwnData, err := ades.SignXAdES(context.Background(), []byte("<order>pay 999</order>"), signer, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(fileSigned(overFile), fileSigned(overOwnData))
+	// Output: true false
 }
 
 func ExampleAugmentXAdES() {

@@ -15,7 +15,7 @@ import (
 
 // VerifyCAdES verifies every signer of a CMS SignedData as a CAdES signature
 // (EN 319 122-1). For a detached signature content is the signed octets, read
-// once; for an attached one it must be nil. Counter-signatures are not
+// once; for an attached one it must be nil, also when it holds the same octets. Counter-signatures are not
 // evaluated.
 //
 // The error is nil only when each signature is TotalPassed. The result is

@@ -35,6 +35,12 @@ type External struct {
 // the signature. It decides what a URI may reach: the library opens no files
 // and no connections itself. It may be called before the signature is known to
 // be trusted.
+//
+// A signature over data in its own document never asks the resolver, so a nil
+// error from [Verify] does not say that the caller's file was signed. To check
+// that, look in each signature relied on for a [Reference] with External set
+// and the file's URI, and have the resolver return that file for that URI, as
+// the example does. With transforms, what is signed is their output.
 type Resolver func(uri string) (External, error)
 
 // nodeSet is a part of the document a same-document reference selects.
