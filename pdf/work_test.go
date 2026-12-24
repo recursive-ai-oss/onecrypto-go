@@ -393,3 +393,39 @@ func TestParentValueReachesEveryWidget(t *testing.T) {
 		}
 	}
 }
+
+// Many widgets, each below its own parent over one long chain, do not have the
+// chain read again for each of them.
+func TestParentChainCost(t *testing.T) {
+	p := newParty(t)
+	const depth, widgets = 1000, 5000
+	for name, c := range map[string]struct{ entry, last string }{
+		"named":    {"/T (a)", ""},
+		"nameless": {"", ""},
+		"circle":   {"/T (a)", "/Parent 5 0 R"},
+	} {
+		bodies := []string{
+			"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+			"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "",
+			"<< /FT /Tx /T (z) >>"}
+		for i := range depth - 1 {
+			bodies = append(bodies, fmt.Sprintf("<< %s /Parent %d 0 R >>", c.entry, 6+i))
+		}
+		bodies = append(bodies, "<< "+c.entry+" "+c.last+" >>")
+		var annots strings.Builder
+		for range widgets {
+			fmt.Fprintf(&annots, "%d 0 R ", len(bodies)+2)
+			bodies = append(bodies, "<< /Parent 5 0 R >>", fmt.Sprintf("<< /Subtype /Widget /Parent %d 0 R >>", len(bodies)+1))
+		}
+		bodies[2] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [" + annots.String() + "] >>"
+		signed := p.sign(t, objects("", bodies...), ades.LevelB, nil)
+		file := update(signed, "", map[int]string{4: "<< /FT /Tx /T (z) /V (9) >>"})
+		var err error
+		n := allocated(func() { _, err = p.verifyUnder(file, pdf.ChangeOptions{AllowFormFilling: true}) })
+		t.Logf("%s: %d MB, %v", name, n>>20, err)
+		// Reading the chain for every widget took some gigabytes.
+		if n > 300<<20 || errors.Is(err, onecrypto.ErrLimit) {
+			t.Errorf("%s: %d MB allocated, %v", name, n>>20, err)
+		}
+	}
+}

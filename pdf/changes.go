@@ -268,6 +268,9 @@ type analysis struct {
 	// unsure is set when a field has a name that cannot be compared, so that
 	// any two fields of s may be one.
 	unsure bool
+	// above keeps what a field and those over it give, so that no chain of
+	// parents is read twice, however many fields lead into it.
+	above map[onepdf.Ref]inherited
 	// left is what s leaves to the default resources, read when first asked.
 	left *leftNames
 }
@@ -597,18 +600,6 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 	// strays are fields that name a parent other than the one they are listed
 	// under; they inherit from it all the same.
 	var strays []*onepdf.Dict
-	// above keeps what was read under each parent, so that many fields naming
-	// one parent do not read it again and again.
-	above := map[onepdf.Ref]inherited{}
-	fromAbove := func(d *onepdf.Dict) inherited {
-		r, _ := d.Raw("Parent").(onepdf.Ref)
-		n, known := above[r]
-		if !known || r == (onepdf.Ref{}) {
-			n = a.readAbove(d)
-			above[r] = n
-		}
-		return n
-	}
 	for len(stack) > 0 && a.step() {
 		it := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -641,12 +632,12 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		if d.Has("Parent") {
 			p, ok := d.Raw("Parent").(onepdf.Ref)
 			if it.parent < 0 {
-				state.name = fromAbove(d).name
+				state.name = a.readAbove(d).name
 				parentName = state.name
 			} else if ok && p.Number == tree[it.parent].number {
 				parentName = state.parentName
 			} else {
-				parentName = fromAbove(d).name
+				parentName = a.readAbove(d).name
 			}
 			if it.parent < 0 || !ok || p.Number != tree[it.parent].number {
 				state.blocked = true
@@ -740,7 +731,7 @@ func (a *analysis) formFields(x *exclusive, form *onepdf.Dict, annots []onepdf.O
 		}
 		var up inherited
 		if d.Has("Parent") {
-			up = fromAbove(d)
+			up = a.readAbove(d)
 		}
 		partial := a.partialName(d)
 		if !a.charge(len(partial)/64 + len(up.name)/64) {
@@ -934,6 +925,8 @@ type inherited struct {
 	kind  onepdf.Name
 	flags int64
 	held  bool
+	// depth is the number of fields read.
+	depth int
 }
 
 // inherit adds to what is inherited from above what d says itself. The type is
@@ -954,15 +947,32 @@ func (a *analysis) inherit(d *onepdf.Dict, up inherited) inherited {
 // readAbove reads the fields that d is below, following /Parent (ISO 32000-2
 // 12.7.4.1 and 12.7.4.2).
 func (a *analysis) readAbove(d *onepdf.Dict) inherited {
-	var chain []*onepdf.Dict
-	seen := map[onepdf.Ref]bool{}
+	type link struct {
+		ref onepdf.Ref // zero for a direct dictionary
+		d   *onepdf.Dict
+	}
+	var (
+		chain []link
+		out   inherited
+		ref   onepdf.Ref
+	)
+	seen := map[onepdf.Ref]int{} // the position of each in chain
+	// Where the parents run in a circle, what a field on it gives depends on
+	// where the circle was entered: only what leads to the entry is kept.
+	keep := -1
+	circle := false
 	for next := d.Raw("Parent"); next != nil && a.step(); {
 		if p, ok := next.(onepdf.Ref); ok {
-			if seen[p] {
+			if known, ok := a.above[p]; ok {
+				out = known
 				break
 			}
-			seen[p] = true
-			next = resolve(a.s, p)
+			if i, ok := seen[p]; ok {
+				keep, circle = i, true
+				break
+			}
+			seen[p] = len(chain)
+			ref, next = p, resolve(a.s, p)
 			continue
 		}
 		up := dictOf(next)
@@ -974,17 +984,24 @@ func (a *analysis) readAbove(d *onepdf.Dict) inherited {
 			a.unsure = true
 			break
 		}
-		chain = append(chain, up)
-		next = up.Raw("Parent")
+		chain = append(chain, link{ref, up})
+		ref, next = onepdf.Ref{}, up.Raw("Parent")
 	}
-	var out inherited
+	if out.depth+len(chain) > maxName {
+		a.unsure = true
+	}
 	for i := len(chain) - 1; i >= 0; i-- {
-		partial := a.partialName(chain[i])
+		l := chain[i]
+		partial := a.partialName(l.d)
 		if !a.charge(1 + len(partial)/64 + len(out.name)/64) {
 			break
 		}
-		out = a.inherit(chain[i], out)
+		out = a.inherit(l.d, out)
 		out.name = a.joinName(out.name, partial)
+		out.depth++
+		if l.ref != (onepdf.Ref{}) && (!circle || i <= keep) {
+			a.above[l.ref] = out
+		}
 	}
 	return out
 }
@@ -1301,7 +1318,7 @@ func analyse(b *budget, opts ChangeOptions, file []byte, s, n *onepdf.Document, 
 		budget: b, opts: opts, s: s, n: n,
 		roles: map[int]role{}, fields: map[int]fieldState{}, fillable: map[int]verdict{},
 		inS: map[int]bool{}, referenced: map[int]bool{}, reached: map[int]bool{}, added: map[int]bool{},
-		names: map[string]bool{},
+		names: map[string]bool{}, above: map[onepdf.Ref]inherited{},
 	}
 	// A damaged file, which can be read in more than one way, is refused
 	// rather than compared.
